@@ -459,3 +459,23 @@ also due before drawing anything else, puts the last picture into the frame buff
 * Status bar polling uses `cz_battery_get`, `cz_wifi_status`, `cz_net_info`, `cz_bt_state` and
   `cz_player_status` once per second while the screen is on. Missing modules are weak
   references.
+
+### RGB565 color-key blits
+
+At scale one, clipped rows use NEON selection in 32-pixel groups and a
+scalar remainder. Overlap with the destination starting inside the input
+row uses forward scalar traversal. Scaled targets keep the existing pixel
+expansion. For a kernel DMA-pool source and a cached framebuffer, clipped
+widths from 64 through one LCD row use a 64-byte-aligned 640-byte stack
+row. This lets memcpy issue consecutive reads before the blend without a
+frame-sized intermediate or persistent allocation. Shadow and dirty-region
+handling are unchanged. The GUI host suite checks clipped rows and tails.
+The Maps hardware benchmark exercises the DMA path.
+
+### Colour-key composition
+
+For non-overlapping RGB565 rows the AArch64 NEON path tests groups of
+32 pixels. A transparent group leaves the destination untouched. An
+opaque group only writes it. Mixed groups select pixels against the
+previous background. Clipping preserves the original source pitch.
+Forward overlap that requires sequential writes uses the scalar loop.

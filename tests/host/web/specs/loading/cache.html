@@ -1,0 +1,72 @@
+<!doctype html><meta charset=utf-8><title>What is asked for again</title>
+<script src="../kit.js"></script><script src="_kit.js"></script>
+<script>
+// Twice the same address: what comes, and how often the server was asked, with what.
+let round = 0;
+const twice = async (head, init = {}, first = {}) => {
+    const key = "c" + ++round, url = f(key, {stamp: 1, head});
+    const got = [await text(url, first), await text(url, init)], seen = await log(key);
+    return [got.join(), seen.length, ...seen.slice(1).map(e => e.inm ?? e.ims ?? "")];
+};
+const HOUR = "Cache-Control: max-age=3600", TAG = 'ETag: "a"', OLD = "Last-Modified: Fri, 01 Jan 2021 00:00:00 GMT";
+kit.run(async function fresh() {
+    kit.is("max-age", await twice([HOUR]), ["1,1", 1]);
+    kit.is("private", await twice(["Cache-Control: private, max-age=3600"]), ["1,1", 1]);
+    kit.is("Expires", await twice([`Expires: ${new Date(Date.now() + 3600e3).toUTCString()}`]), ["1,1", 1]);
+    kit.is("nothing said", await twice([]), ["1,2", 2, ""]);
+    kit.is("no-store", await twice(["Cache-Control: no-store, max-age=3600", TAG]), ["1,2", 2, ""]);
+    kit.is("max-age=0", await twice(["Cache-Control: max-age=0"]), ["1,2", 2, ""]);
+    kit.is("Expires: 0", await twice(["Expires: 0"]), ["1,2", 2, ""]);
+    kit.is("Age", await twice([HOUR, "Age: 7200"]), ["1,2", 2, ""]);
+}, async function asked() {
+    kit.is("ETag", await twice(["Cache-Control: max-age=0", TAG]), ["1,1", 2, '"a"']);
+    kit.is("Last-Modified", await twice(["Cache-Control: max-age=0", OLD]), ["1,1", 2, OLD.slice(15)]);
+    kit.is("no-cache", await twice(["Cache-Control: no-cache, max-age=3600", TAG]), ["1,1", 2, '"a"']);
+    const key = "status", url = f(key, {body: "text", head: ["Cache-Control: no-cache", TAG, "X-Mine: 1"]});
+    await fetch(url);
+    const r = await fetch(url);
+    kit.is("a 304 is not seen", [r.status, r.headers.get("etag"), r.headers.get("x-mine"), await r.text()], [200, '"a"', "1", "text"]);
+    const own = await fetch(url, {headers: {"If-None-Match": '"a"'}});
+    kit.is("but by who asks for it", own.status, 304);
+}, async function modes() {
+    kit.is("cache: no-store", await twice([HOUR], {cache: "no-store"}), ["1,2", 2, ""]);
+    kit.is("cache: reload", await twice([HOUR, TAG], {cache: "reload"}), ["1,2", 2, ""]);
+    kit.is("cache: no-cache", await twice([HOUR, TAG], {cache: "no-cache"}), ["1,1", 2, '"a"']);
+    kit.is("cache: force-cache", await twice(["Cache-Control: max-age=0", TAG], {cache: "force-cache"}), ["1,1", 1]);
+    kit.is("cache: only-if-cached", await twice(["Cache-Control: max-age=0"], {cache: "only-if-cached", mode: "same-origin"}), ["1,1", 1]);
+    kit.is("no-store keeps nothing", await twice([HOUR], {}, {cache: "no-store"}), ["1,2", 2, ""]);
+    await kit.rejects("nothing in the cache", fetch(f("none"), {cache: "only-if-cached", mode: "same-origin"}), "TypeError");
+    kit.is("and nobody asked", (await log("none")).length, 0);
+    kit.throws("only-if-cached for cors", () => new Request("/x", {cache: "only-if-cached"}), "TypeError");
+    kit.throws("no such mode", () => new Request("/x", {cache: "always"}), "TypeError");
+    kit.is("Request.cache", [new Request("/x").cache, new Request("/x", {cache: "reload"}).cache], ["default", "reload"]);
+    const key = "again", url = f(key, {stamp: 1, head: [HOUR]});
+    await text(url);
+    await text(url, {cache: "reload"});
+    kit.is("reload puts the new one there", [await text(url), (await log(key)).length], ["2", 2]);
+}, async function vary() {
+    const key = "vary", url = f(key, {stamp: 1, head: [HOUR, "Vary: Accept"]}), as = a => text(url, {headers: {Accept: a}});
+    kit.is("the same header", [await as("text/a"), await as("text/a")], ["1", "1"]);
+    kit.is("another one", await as("text/b"), "2");
+    kit.is("Vary: *", await twice([HOUR, "Vary: *"]), ["1,2", 2, ""]);
+}, async function methods() {
+    const key = "post", url = f(key, {stamp: 1, head: [HOUR]});
+    kit.is("POST is never kept", [await text(url, {method: "POST"}), await text(url, {method: "POST"})], ["1", "2"]);
+    kit.is("nor used for GET", [await text(url), await text(url)], ["3", "3"]);
+    await text(url, {method: "POST"});
+    kit.is("and makes what is kept old", await text(url), "5");
+}, async function files() {
+    // a script, a sheet and a picture twice
+    const add = (tag, url) => new Promise(done => { const e = document.createElement(tag); e.onload = e.onerror = done; if (tag === "link") { e.rel = "stylesheet"; e.href = url; } else e.src = url; document.head.append(e); });
+    for (const [tag, more, what] of [["script", {js: "x"}, "f"], ["img", {}, "picture"], ["link", {type: "text/css", body: "p{}"}, "f"]]) {
+        const url = f("tag-" + tag, {...more, head: [HOUR]}, what);
+        await add(tag, url);
+        await add(tag, url);
+        kit.is(tag, (await log("tag-" + tag)).length, 1);
+    }
+}, async function hostile() {
+    // nonsense is asked for again, and breaks nothing
+    for (const v of ["max-age=1e99", "max-age=-5", "max-age=", "\"", ",,,=,", "max-age=\"\\"]) kit.is(v, await twice(["Cache-Control: " + v]), ["1,2", 2, ""]);
+    kit.is("a very large number", await twice(["Cache-Control: max-age=99999999999999999999999"]), ["1,1", 1]);
+});
+</script>

@@ -45,9 +45,13 @@ on a real Cardputer Zero; the notes are under "実機の記録" in [docs/HW_BRIN
 | Music | MP3 / FLAC / ALAC / WAV / Ogg Vorbis / Opus / AAC (M4A), gapless also between sample rates; the sound of other apps is mixed in. `.m3u` playlists, cover art (embedded or `cover.jpg` in the folder), shuffle, repeat and a spectrum view. Keeps playing with the display off | ✅ WAV, MP3, Opus and AAC with cover art, no dropouts (1–4 % of the CPU at 600 MHz); ALAC, gapless between sample rates and mixing only in the emulator so far |
 | WiFi | Scan, WPA2 / WPA3, DHCP, DNS, NTP, ping, IPv4 and IPv6 (SLAAC, RDNSS; incoming IPv6 only from the local network). Joins a saved network about 7–8 s after power-on. Answers as `cardputer.local` (mDNS) | ✅ (IPv6: address, DNS, ping, HTTPS) |
 | HTTPS | TLS 1.3 and 1.2 with certificate checks against the Mozilla root list on the card: `wget`, `curl` (any method, bodies, gzip/deflate, kept connections), `tls` | ✅ TLS 1.2, about 700 KiB/s over WiFi; TLS 1.3 handshakes with public servers |
-| More apps | Tour (things to try), czgit (Git on the card, with clone, pull and push for GitHub) and Shader Lab are built in; Bambuddy (3D printers), CHIMERA (a simulated voice that speaks and sings, with a view into the head) and V3D 3D Bench are ELF apps on the card | V3D 3D Bench and Bambuddy not checked as ELF apps yet, CHIMERA not on the device |
+| More apps | Tour (things to try), czgit (Git on the card, with clone, pull and push for GitHub) and Shader Lab are built in; Web (pages, with simple scripts) in kernels [built with it](docs/modules/web.md); Bambuddy (3D printers), CHIMERA (a simulated voice that speaks and sings, with a view into the head) and V3D 3D Bench are ELF apps on the card | V3D 3D Bench and Bambuddy not checked as ELF apps yet, CHIMERA not on the device, Web there only with test pages and three sites |
 | H.264 video | `h264 bench|play|info`: Annex-B decodes on the VideoCore to I420, the CPU converts it to RGB565 (BT.601) with letterbox or crop-to-fill. About 26 fps at 320x176 | ✅ 60 frames decoded, ~26 fps bench |
 | Hardware 3D (V3D) | GPU triangle rendering on the VideoCore's V3D: tile binning, 12 QPUs, hardware Z-buffer. `v3d info tri gltest dump`, and a TinyGL front end (`glBegin`/`glEnd`, matrices, lighting) that rasterises on the GPU | ✅ 12-QPU chip renders triangle and cube on hardware |
+| [TinyGL and WebGL C API in `cz/gl.h`](docs/modules/webgl.md) | Kernel and ELF programs share the shader compiler. Eligible kernel draws use native QPU shaders. ELF apps use CPU shaders and can dispatch QPU compute | Offscreen tests on QEMU and hardware, including Compute followed by drawing |
+| [V3D Lab](docs/V3D_LAB_PLAN.md) | `v3dlab list` lists 26 direct GPU experiments including five procedural QPU shaders | Host tests and QEMU command checks only |
+| [QPU Lab](docs/modules/qpu-lab.md) | `qpulab list` shows 30 standalone SIMD experiments with CPU reference checks | Host simulation and QEMU shell tests only |
+| [V3D Profiler](docs/modules/v3d-profiler.md) | `v3d events` lists 30 hardware events. Both labs support `profile core` and `profile raster` | Mock counters and QEMU command tests only |
 | Optional [ZClaw build](examples/zclaw/README.md) | Two-pane Home, Japanese SKK chat with Sora, zcode and czgit integration. Sora writes, runs and corrects TinyGL sketches on the device | QEMU |
 | Wired LAN | The RJ45 port (USB switch on Host): USB host mode with the internal hub, USB Ethernet (CDC ECM) as `eth0`, DHCP, preferred over WiFi. `lsusb`, `usbhost` | ✅ 11.5 MB/s download |
 | Bluetooth | Power on/off, scan, pairing (classic and LE), AAC or SBC audio to A2DP headphones, which reconnect by themselves; their buttons, volume (AVRCP) and microphone; keyboards and mice (US layout) | ✅ scan, pairing, A2DP (SBC, AAC), reconnecting, buttons, volume link; the microphone; LE, keyboards and mice: only in the emulator so far |
@@ -197,7 +201,7 @@ typing. Details: [docs/USAGE.md](docs/USAGE.md) and [docs/modules/input.md](docs
   in WFI until the next timer (over 99 % idle). On the device, idle timer wakeups are about 0.2 per
   second.
 - **One core, usually:** the OS runs on one of the four cores. The other three help only during heavy computations
-  (camera pictures, shrinking the HDMI desktop) and sleep otherwise (`cores`, setting `power.cores`).
+  (drawing Web pages and their scripts, ELF apps that compute, camera pictures) and sleep otherwise (`cores`, setting `power.cores`).
 - **CPU clock:** 600 MHz when idle, 1 GHz only under load (ondemand governor, via the mailbox).
 - **Display:** dims after 20 s; after 60 s the backlight goes off and the ST7789 sleeps. Music keeps
   playing with the display off.

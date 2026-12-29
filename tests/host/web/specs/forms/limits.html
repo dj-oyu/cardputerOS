@@ -1,0 +1,45 @@
+<!doctype html><meta charset=utf-8><title>Limits</title><script src=../kit.js></script>
+<body><form id=f><input id=a name=a><textarea id=t name=t></textarea><select id=s name=s></select></form>
+<script>
+for (const e of document.querySelectorAll("[id]")) globalThis["$" + e.id] = e;
+const names = () => [...new FormData($f)].map(([k]) => k).join();
+kit.run(function odd() {
+    kit.throws("selection out of place", () => $a.setSelectionRange(), "TypeError");
+    $a.value = "ab"; $a.setSelectionRange(9, 99); kit.is("clamped", [$a.selectionStart, $a.selectionEnd], [2, 2]);
+    $a.setSelectionRange(2, 1); kit.is("backwards", [$a.selectionStart, $a.selectionEnd], [1, 1]);
+    $a.value = null; kit.is("null", $a.value, "");
+    $a.value = "\u0000\u{1F600}\u200b"; kit.is("odd characters", $a.value.length, 4);
+    kit.throws("maxLength", () => { $a.maxLength = -5; }, "IndexSizeError");
+    $a.setAttribute("maxlength", "99999999999999999999"); kit.is("a huge maxlength", $a.maxLength, -1);
+    $a.type = "NUMBER"; kit.is("type", [$a.type, $a.value], ["number", ""]); $a.type = "text";
+    kit.throws("another's option", () => $s.add(new Option("x"), document.createElement("option")), "NotFoundError");
+}, function moved() {
+    const g = document.createElement("form"), i = document.createElement("input");
+    i.name = "i"; g.append(i); kit.is("a form outside the page", [...new FormData(g)], [["i", ""]]);
+    $a.setAttribute("form", "nowhere"); kit.is("form= of nothing", [$a.form, names()], [null, "t"]);
+    $a.removeAttribute("form"); kit.is("back", names(), "a,t");
+    $a.focus(); $a.remove(); kit.is("the focused one is gone", document.activeElement, document.body);
+    $f.prepend($a); kit.is("back", names(), "a,t");
+    $a.focus(); $a.disabled = true; $a.disabled = false;
+    $a.onfocus = () => $a.blur(); $a.blur(); $a.focus(); kit.is("blur in focus", document.activeElement, document.body); $a.onfocus = null;
+}, function many() {
+    const all = document.createDocumentFragment();
+    for (let i = 0; i < 1000; i++) all.append(new Option("o" + i, i));
+    $s.append(all);
+    $s.value = "999"; kit.is("many options", [$s.length, $s.selectedIndex], [1000, 999]);
+    $s.length = 2; kit.is("cut", [$s.length, $s.selectedIndex], [2, 0]);
+    $t.value = "x".repeat(300000); kit.is("a long text", [$t.value.length, new FormData($f).get("t").length], [300000, 300000]);
+    $t.value = "";
+}, function nested() {
+    let depth = 0;
+    $f.addEventListener("reset", () => { depth++; $f.reset(); });
+    $f.reset(); kit.is("reset in reset", depth, 1);
+    let submits = 0;
+    $f.addEventListener("submit", e => { submits++; e.preventDefault(); $f.requestSubmit(); });
+    $f.requestSubmit(); kit.is("submit in submit", submits, 1);
+    kit.throws("a button of another form", () => $f.requestSubmit(document.createElement("button")), "NotFoundError");
+    kit.throws("no button", () => $f.requestSubmit($a), "TypeError");
+    $f.action = "javascript:globalThis.bad = 1"; $f.id = "q";
+    kit.is("no script ran", globalThis.bad, undefined);
+});
+</script>

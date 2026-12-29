@@ -289,6 +289,8 @@ static void test_boot(void)
               vendor_cfg[r].cmd, vendor_cfg[r].n);
     }
     CHECK(P.madctl == 0xA0 && P.colmod == 0x55 && P.inv == 1, "madctl %02x colmod %02x inv %d", P.madctl, P.colmod, P.inv);
+    CHECK(cmds[i].cmd == 0xB0 && cmds[i].n == 2 && cmds[i].p[1] == 0xF8, "little-endian pixels: sent from memory as it is");
+    i++;
     /* splash window: whole screen at RAM rows 35..204 */
     CHECK(cmds[i].cmd == 0x2A && cmds[i].n == 4 && !memcmp(cmds[i].p, "\x00\x00\x01\x3f", 4), "CASET 0..319");
     CHECK(cmds[i + 1].cmd == 0x2B && cmds[i + 1].n == 4 && !memcmp(cmds[i + 1].p, "\x00\x23\x00\xcc", 4), "RASET 35..204");
@@ -299,8 +301,8 @@ static void test_boot(void)
     size_t dn = cmd_data(cmds[i + 2].first_xfer, data, sizeof(data));
     int bad = 0;
     for (int k = 0; k < W * H && 2 * k + 1 < (int)dn; k++)
-        bad += data[2 * k] != (splash[k] >> 8) || data[2 * k + 1] != (splash[k] & 0xFF);
-    CHECK(dn == sizeof(data) && bad == 0, "splash pixels: %d wrong (big-endian RGB565 expected)", bad);
+        bad += data[2 * k + 1] != (fb[k] >> 8) || data[2 * k] != (fb[k] & 0xFF);   /* with the early flush: newer is fine */
+    CHECK(dn == sizeof(data) && bad == 0, "splash pixels: %d wrong (little-endian RGB565 expected)", bad);
     CHECK(cmds[i + 3].cmd == 0x29, "DISPON after the splash");
     double t_dispon = cmds[i + 3].t;
     int on_idx = -1;
@@ -358,20 +360,21 @@ static void test_byte_order_and_rects(void)
         model_sync();
         cz_rect_t win[16];
         int nw = windows_since(mark, win, 16);
-        CHECK(nw == 1 && win[0].x0 == rc->x0 && win[0].y0 == rc->y0 && win[0].x1 == rc->x1 && win[0].y1 == rc->y1,
+        /* even columns: DMA moves two pixels at a time */
+        CHECK(nw == 1 && win[0].x0 == (rc->x0 & ~1) && win[0].y0 == rc->y0 && win[0].x1 == ((rc->x1 + 1) & ~1) && win[0].y1 == rc->y1,
               "rect %zu: %d windows, first (%d,%d)-(%d,%d)", r, nw, win[0].x0, win[0].y0, win[0].x1, win[0].y1);
         CHECK(visible_mismatch(fb, "rect") == 0, "rect %zu content", r);
     }
-    /* raw byte order: pixel 0x1234 at (7,3) -> 0x12 0x34 on the wire */
-    fb[3 * W + 7] = 0x1234;
-    fb[3 * W + 8] = 0xABCD;
+    /* raw byte order: pixel 0x1234 at (8,3) -> 0x34 0x12 on the wire, the panel swaps */
+    fb[3 * W + 8] = 0x1234;
+    fb[3 * W + 9] = 0xABCD;
     int mark = mock_nxfers;
-    cz_rect_t r2 = { 7, 3, 9, 4 };
+    cz_rect_t r2 = { 8, 3, 10, 4 };
     cz_display_flush(fb, &r2);
     cz_display_wait_idle();
     int n = decode(mark, mock_nxfers);
     int k = find_cmd(n, 0x2C, 0);
-    CHECK(k >= 0 && cmds[k].n == 4 && !memcmp(cmds[k].p, "\x12\x34\xab\xcd", 4), "byte order %02x %02x %02x %02x",
+    CHECK(k >= 0 && cmds[k].n == 4 && !memcmp(cmds[k].p, "\x34\x12\xcd\xab", 4) && P.little, "byte order %02x %02x %02x %02x",
           cmds[k].p[0], cmds[k].p[1], cmds[k].p[2], cmds[k].p[3]);
     model_sync();
     /* clipping: out-of-range rect, two changed corners -> two small windows */
@@ -384,8 +387,8 @@ static void test_byte_order_and_rects(void)
     model_sync();
     cz_rect_t win[16];
     int nw = windows_since(mark, win, 16);
-    CHECK(nw == 2 && win[0].x0 == 0 && win[0].y0 == 0 && win[0].x1 == 1 && win[0].y1 == 1 &&
-          win[1].x0 == 319 && win[1].y0 == 169 && win[1].x1 == 320 && win[1].y1 == 170, "corner windows (%d)", nw);
+    CHECK(nw == 2 && win[0].x0 == 0 && win[0].y0 == 0 && win[0].x1 == 2 && win[0].y1 == 1 &&
+          win[1].x0 == 318 && win[1].y0 == 169 && win[1].x1 == 320 && win[1].y1 == 170, "corner windows (%d)", nw);
     CHECK(visible_mismatch(fb, "corners") == 0, "corner content");
     /* empty / inverted rects send nothing */
     mark = mock_nxfers;
@@ -416,10 +419,10 @@ static void test_diff(void)
     model_sync();
     cz_rect_t win[16];
     int nw = windows_since(mark, win, 16);
-    CHECK(nw == 1 && win[0].x0 == 123 && win[0].x1 == 124 && win[0].y0 == 45 && win[0].y1 == 46, "1-pixel window");
+    CHECK(nw == 1 && win[0].x0 == 122 && win[0].x1 == 124 && win[0].y0 == 45 && win[0].y1 == 46, "1-pixel window");
     int n = decode(mark, mock_nxfers);
     int k = find_cmd(n, 0x2C, 0);
-    CHECK(k >= 0 && cmds[k].n == 2, "1 pixel = 2 bytes (got %zu)", k >= 0 ? cmds[k].n : 0);
+    CHECK(k >= 0 && cmds[k].n == 4, "1 pixel = its pair, 4 bytes (got %zu)", k >= 0 ? cmds[k].n : 0);
 
     /* two distant changes -> two bands; two close narrow ones -> one band */
     for (int x = 10; x < 20; x++) fb[5 * W + x] ^= 0x1111;
@@ -451,7 +454,7 @@ static void test_diff(void)
 
 static void test_async(void)
 {
-    printf("async: flush returns early, next flush waits, staging not touched during DMA\n");
+    printf("async: flush returns early, next flush waits, the shadow not touched during DMA\n");
     fill_random(fb);
     int mark = mock_nxfers;
     double t0 = mock_now_ms();
@@ -645,6 +648,40 @@ static void test_dma_failure_fallback(void)
     st7789_test_reenable_dma();
 }
 
+/* A thread that keeps the CPU delays the news that a transfer has ended: no failure, nothing is sent twice. */
+static void test_dma_told_late(void)
+{
+    printf("a busy CPU: the end of a DMA is told late -> no error, nothing resent\n");
+    cz_display_stats_t s0, s1;
+    cz_display_get_stats(&s0);
+    int mark = mock_nxfers, polled = 0;
+    mock_dma_fail = 3;
+    fill_random(fb);
+    cz_display_flush(fb, NULL);
+    cz_display_wait_idle();
+    mock_dma_fail = 0;
+    model_sync();
+    cz_display_get_stats(&s1);
+    for (int i = mark; i < mock_nxfers; i++)
+        polled += !mock_xfers[i].dma && mock_xfers[i].len > 100;
+    CHECK(s1.errors == s0.errors, "told late: %u errors", s1.errors - s0.errors);
+    CHECK(polled == 0, "told late: %d resent", polled);
+    CHECK(visible_mismatch(fb, "told late") == 0, "content");
+}
+
+static void test_sleep_wake_content(void)
+{
+    cz_display_set_power(false);
+    fill_random(fb);
+    cz_display_flush(fb, NULL);
+    cz_display_set_power(true);
+    fill_random(fb);
+    cz_display_flush(fb, NULL);
+    cz_display_wait_idle();
+    model_sync();
+    CHECK(visible_mismatch(fb, "after a wake") == 0, "strips after a wake");
+}
+
 static void test_no_dma_fallback(void)
 {
     printf("fallback: SPI DMA unavailable -> polled transfers\n");
@@ -655,6 +692,99 @@ static void test_no_dma_fallback(void)
     model_sync();
     CHECK(visible_mismatch(fb, "polled") == 0, "polled content");
     mock_dma_enosys = 0;
+}
+
+/* Tall changes go out in strips from the right edge, whole, once, and by DMA; everything else as before. */
+static void test_strips(void)
+{
+    st7789_test_reenable_dma();
+    printf("strips: a tall change goes out column by column\n");
+    CHECK(cz_st7789_set_strips(CZ_ST7789_STRIPS_ASK) == 0, "asking changes nothing");
+    static const cz_rect_t rects[] = {
+        { 0, 0, 320, 170 }, { 3, 11, 320, 170 }, { 0, 50, 101, 99 }, { 7, 0, 250, 48 },
+    };
+    static const int widths[] = { 16, -16, 32, 2, -6, 100 };
+    cz_rect_t win[200];
+    for (size_t k = 0; k < CZ_ARRAY_SIZE(widths); k++) {
+        const int w = widths[k] < 0 ? -widths[k] : widths[k];
+        CHECK(cz_st7789_set_strips(widths[k]) == widths[k], "strips %d", widths[k]);
+        for (size_t r = 0; r < CZ_ARRAY_SIZE(rects); r++) {
+            const cz_rect_t *rc = &rects[r];
+            for (int y = rc->y0; y < rc->y1; y++)
+                for (int x = rc->x0; x < rc->x1; x++)
+                    fb[y * W + x] ^= (u16)(1 + rnd16() % 0xFFFF);
+            int mark = mock_nxfers, dma = 0;
+            cz_display_flush(fb, rc);
+            cz_display_wait_idle();
+            model_sync();
+            CHECK(visible_mismatch(fb, "strips") == 0, "strips %d, rect %zu", widths[k], r);
+            int width = rc->x1 - rc->x0, want = width > 2 * w ? (width + w - 1) / w : 1, nw = windows_since(mark, win, 200);
+            CHECK(nw == want, "strips %d, rect %zu: %d windows, not %d", widths[k], r, nw, want);
+            for (int i = 0; i < nw; i++) {
+                CHECK(win[i].y0 == rc->y0 && win[i].y1 == rc->y1, "the full height");
+                if (i)
+                    CHECK(widths[k] > 0 ? win[i].x1 == win[i - 1].x0 : win[i].x0 == win[i - 1].x1, "side by side, strip %d", i);
+            }
+            for (int i = mark; i < mock_nxfers; i++)
+                dma += mock_xfers[i].dma;
+            CHECK(dma == want, "%d DMA transfers, not %d", dma, want);
+        }
+    }
+    CHECK(P.overflow == 0 && P.bad_window == 0, "protocol");
+    cz_st7789_set_strips(16);
+    int mark = mock_nxfers;                 /* low changes stay whole */
+    for (int i = 0; i < 40 * W; i++) fb[i] ^= 0x1111;
+    cz_display_flush(fb, NULL);
+    cz_display_wait_idle();
+    CHECK(windows_since(mark, win, 200) == 1, "a low band in one piece");
+    test_dma_failure_fallback();
+    test_dma_told_late();
+    test_no_dma_fallback();
+    st7789_test_reenable_dma();
+    test_sleep_wake_content();
+    cz_st7789_set_strips(0);
+}
+
+/* From the shadow: random rectangles one right after the other (the mock catches a shadow that changes
+ * under the DMA), windows on even columns, a picture shown in strips, the panic screen. */
+static void test_direct(void)
+{
+    printf("direct: 2D DMA from the shadow, strips %d\n", cz_st7789_set_strips(CZ_ST7789_STRIPS_ASK));
+    cz_rect_t win[300];
+    int mark = mock_nxfers;
+    for (int k = 0; k < 60; k++) {
+        cz_rect_t r = { rnd16() % W, rnd16() % H, 0, 0 };
+        r.x1 = r.x0 + 1 + rnd16() % (W - r.x0);
+        r.y1 = r.y0 + 1 + rnd16() % (H - r.y0);
+        for (int y = r.y0; y < r.y1; y++)
+            for (int x = r.x0; x < r.x1; x++)
+                fb[y * W + x] = rnd16();
+        cz_display_flush(fb, &r);
+        if (k % 7 == 0)
+            cz_display_wait_idle();
+    }
+    cz_display_wait_idle();
+    model_sync();
+    CHECK(visible_mismatch(fb, "direct") == 0, "random rectangles");
+    int nw = windows_since(mark, win, 300);
+    for (int i = 0; i < nw && i < 300; i++)
+        CHECK(!(win[i].x0 & 1) && !(win[i].x1 & 1), "window %d on odd columns", i);
+
+    u16 *a = cz_dma_alloc(W * H * 2, 64);
+    fill_random(a);
+    CHECK(cz_display_show(a) == 0, "show");
+    cz_display_wait_idle();
+    model_sync();
+    CHECK(visible_mismatch(a, "show") == 0, "a shown picture");
+    fb[5] ^= 1;
+    cz_display_flush(fb, NULL);
+    fb[6] ^= 1;
+    cz_display_flush(fb, NULL);
+    cz_display_wait_idle();
+    model_sync();
+    CHECK(visible_mismatch(fb, "after show") == 0, "after a shown picture");
+    test_panic_path();
+    test_sleep_wake_content();
 }
 
 /* A DMA chain has the panel (cz/v3d_chain.h): flushes neither reach the bus
@@ -705,7 +835,7 @@ static void test_show(void)
     model_sync();
     CHECK(visible_mismatch(b, "show b") == 0, "second picture");
     int n = decode(mark, mock_nxfers);
-    CHECK(count_cmd(n, 0xB0) == 1 && count_cmd(n, 0x2C) == 2 && cz_st7789_shows() == shows + 2, "RAMCTRL once: %d", count_cmd(n, 0xB0));
+    CHECK(count_cmd(n, 0xB0) == 0 && count_cmd(n, 0x2C) == 2 && cz_st7789_shows() == shows + 2, "no RAMCTRL: %d", count_cmd(n, 0xB0));
     for (int i = 0; i < n; i++)
         CHECK(cmds[i].cmd != 0x2C || (cmds[i].n == W * H * 2 && cmds[i].dma_chunks == 1), "one DMA for a picture");
 
@@ -718,7 +848,7 @@ static void test_show(void)
         cz_display_flush(fb, &r);
         cz_display_wait_idle();
         model_sync();
-        CHECK(visible_mismatch(fb, "flush after show") == 0 && !P.little, "flush after show %d", k);
+        CHECK(visible_mismatch(fb, "flush after show") == 0 && P.little, "flush after show %d", k);
     }
     /* and then only what changes is sent again */
     mark = mock_nxfers;
@@ -726,7 +856,7 @@ static void test_show(void)
     cz_display_flush(fb, NULL);
     cz_display_wait_idle();
     model_sync();
-    CHECK(windows_since(mark, win, 16) == 1 && win[0].x1 == 1 && win[0].y1 == 1, "one pixel again");
+    CHECK(windows_since(mark, win, 16) == 1 && win[0].x1 == 2 && win[0].y1 == 1, "one pixel again");
 
     /* a DMA chain sends the panel's order */
     cz_display_show(a);
@@ -789,6 +919,8 @@ int main(void)
     cz_display_splash_render(splash, NULL);
 
     test_boot();
+    CHECK(cz_st7789_set_strips(CZ_ST7789_STRIPS_ASK) == 16, "strips are the default");
+    cz_st7789_set_strips(0);     /* the tests of windows, one by one */
     test_byte_order_and_rects();
     test_diff();
     test_async();
@@ -798,7 +930,13 @@ int main(void)
     test_show();
     test_panic_path();
     test_dma_failure_fallback();
+    test_dma_told_late();
     test_no_dma_fallback();
+    test_strips();
+    st7789_test_reenable_dma();
+    test_direct();
+    cz_st7789_set_strips(16);
+    test_direct();
 
     model_sync();
     CHECK(P.overflow == 0 && P.bad_window == 0, "overflow %ld bad windows %ld", P.overflow, P.bad_window);

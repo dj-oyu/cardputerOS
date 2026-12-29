@@ -1,0 +1,544 @@
+# WebGL C profile
+
+Include [cz/gl.h](../../include/cz/gl.h) for fixed-function drawing, recording,
+shaders and compute. The old `cz/webgl.h` forwards to it. Kernel and ELF code can use
+both paths in one translation unit. The calling thread's binding selects the
+target for each GL call. Use `cz_gl_create` for a regular context and
+`cz_gl_create_recorder` for an object-space draw list. Switch with `cz_gl_bind`
+or `cz_gl_begin_frame`. End a recorded frame before switching recording off
+with `cz_gl_set_recording(ctx, false)`. Regular buffer objects survive the switch.
+Recorder contexts support the classic drawing subset. ELF apps require `CZ_PERM_GPU` for a regular context. See the
+[ELF execution paths](elf.md) and run `-k elfgl` for a standalone app. Run `glcompat` to check both destruction orders and
+reuse of a buffer after recording.
+
+## Canvas size and output
+
+Programmable targets are 1–512 pixels on each axis. Between frames,
+`cz_gl_resize(ctx, w, h)` changes the bound, drained context's default
+surface, preserving objects, viewport and scissor. Set the new viewport
+explicitly. A failed allocation leaves the old picture intact. Unaligned
+widths (including 150×110) use software coverage to keep RGB565 stores
+within the allocation. This applies to offscreen attachments too. The
+150×110 test on hardware wrote as many bytes as 152×110 into oversized
+diagnostic buffers. The excess was 440 bytes for RGB565 and 880 bytes
+for each RGBA8 or Z/S plane. A 16-byte-aligned base alone is insufficient.
+Use `webgltest stride` for repeated create/draw/destroy cycles with heap
+checks on the safe 150×110 path and a native 152×110 control.
+
+For transparent canvases use `cz_gl_create_rgba(w, h)`. The application
+supplies premultiplied values, e.g. (0.5, 0, 0, 0.5) for half-opacity red.
+`cz_gl_output_rgba(ctx)` returns the top-down RGBA8 surface after the
+frame without conversion. Readback uses GL's bottom-left coordinates.
+The RGB565 accessor and swap operation return NULL for RGBA contexts.
+Classic recording and multisampling require the RGB565 format. Supplying
+a destination to `cz_gl_end_frame` explicitly requests a RGB565 export.
+
+## Shader path
+
+The stage entry point in [lib/tgl](../../lib/tgl/shader_stage.h) uses the same
+parser and intermediate representation as the fullscreen shader compiler.
+The graphics linker matches varying names and types across stages even when
+their declaration orders differ. The CPU evaluator runs vertex programs before
+rasterization and evaluates fragment programs with perspective-correct inputs.
+A discarded fragment cannot update color, depth or stencil.
+
+Shader source may span 4,096 strings and total up to 65,536 bytes.
+Token, instruction and run-time cost checks still apply.
+This is a subset of GLSL ES. Scalar and vector varyings and numeric uniforms
+can be fixed-size arrays. The linker matches their element type, array shape
+and length across stages. Query a uniform array by base name or element name
+and use a counted setter to update consecutive elements. Matrix uniforms
+support mat2, mat3 and mat4. Integer uniform setters preserve the original
+integer for readback. Shader arithmetic uses the numeric FP32 representation
+and can round integers beyond the exact range of that format. Attribute and sampler arrays remain unsupported.
+Use up to eight fragment `sampler2D` uniforms at level zero. Each lookup
+can compute its own UVs. The sketch profile retains its four channels.
+For `GL_POINTS` the vertex shader can write `gl_PointSize` (default 1,
+clamped to 1–64 pixels). Query `GL_ALIASED_POINT_SIZE_RANGE` for these limits.
+Fragment `gl_PointCoord` starts at the upper left and increases downwards.
+Eligible sprites and multi-sampler draws use the native path below.
+Cube maps share the eight units and use CPU evaluation at level zero.
+A cube and a 2D sampler cannot reference the same unit during a draw.
+Scalar bool uniforms accept float or integer setters and read back as 0 or 1.
+
+The [ThreeRT material examples](https://github.com/meshy-dev/ThreeRT/blob/main/console/vc4/materials.ts)
+inspired `webgltest materials`. This independent offscreen probe checks
+distance-scaled round sprites, reflected UVs, all eight texture bindings
+and feedback rejection on the last sampler. Run `webgltest arrays` for
+linking, reflection, partial updates and an offscreen pixel comparison.
+General GLSL ES conformance remains open. Browser JavaScript
+bindings and a canvas context are outside this C profile.
+
+## Native linked programs
+
+On hardware, linking also builds [coordinate and vertex programs](vsnative.md)
+and a fragment program using the fullscreen compiler's register allocator
+and emitter. Generated code belongs to the linked executable. Link failure
+in the optional backend leaves the CPU implementation available. Applications
+cannot pass in machine code through the GL API.
+
+A full-viewport triangle or point draw on the RGB565 or RGBA8 default
+target can take this path. The driver honours triangle face culling.
+Consecutive draws can reload colour when depth testing is off. The path
+requires normal depth range, no polygon offset, MSAA, blend or stencil,
+and writes to all active colour channels. On VC4, linear RGBA8 uses format
+1 in tile rendering mode configuration and format 0 in a general tile load
+(AG100-R, pp. 67 and 71). The device test draws two triangles in separate
+calls and checks both premultiplied colours and the transparent background. Depth testing needs fresh
+depth, writes enabled and LESS or LEQUAL. Draws with queued geometry or
+too many vertices use the existing path. The hardware record consumes eight
+FP32 slots per vertex. A matching interleaved VBO is read in place from
+shared DRAM. Other layouts and indexed draws use the existing vertex queue.
+The driver cleans the code and vertex ranges and fills the CS, VS and FS
+uniform streams in its GL arena. Up to eight RGBA images share the existing 256 KiB
+TMU atlas. Each distinct image starts at a 4 KiB boundary. Repeated bindings
+share the same pages, and unchanged revisions can reuse tiled data.
+Larger sets fall back to CPU evaluation. Early depth rejection is disabled for conditional discard.
+The depth plane occupies complete cache lines and receives Z/S tile stores
+before the color store. Bits 31 through 8 contain the 24-bit depth,
+which is normalized in place.
+
+Limits include eight scalar attributes, eight scalar interpolants, equal
+minification and magnification filters per sampler, 512 instructions
+and 128 uniform words per stage. Unsupported programs (including fragment
+coordinate reads) and unsupported state use the CPU stage evaluator. On
+hardware the reference path still uses V3D for coverage.
+
+Point draws reserve two attribute and two varying scalars for corners.
+The first eligible draw compiles the sprite variant. Six records per point
+are gathered into the existing queue. The QPU computes size, clip offsets
+and sprite UVs. The hardware materials probe requires a native submission.
+The hardware probe checks two sizes and eight independent texture bindings.
+
+## Additional WebGL 1 operations
+
+* One depth/stencil renderbuffer owns separate depth and stencil storage.
+  Framebuffer copies read directly into the destination image.
+* VAOs retain attribute state, divisors and the element buffer. Instanced
+  draws repeat primitive assembly per instance without a new expanded VBO.
+* When coverage masks are active, the default multisample surface retains
+  four software samples per pixel until multisampling is disabled. Single
+  sample FBOs remain unaffected. The extra storage counts against the context.
+* State and object queries read the frontend tables. No compressed image
+  formats are advertised. Compressed uploads return `GL_INVALID_ENUM`.
+* `v3d waits` reports the latest bin and render attempt including checks,
+  sleep requests and elapsed microseconds. This does not enable V3D IRQs.
+
+## Draw optimizations
+
+* An unmasked full default RGB565 color clear without depth, stencil or
+  sample planes uses a vector fill. It remains visible immediately.
+* A linked pass-through xy vertex shader and constant or uniform RGB
+  output can use the same CPU fill for a pair of triangles that exactly
+  cover an integer-aligned rectangle. The check requires a shared diagonal,
+  no culling, depth, discard, textures or blending and a full viewport.
+* Adjacent direct 32-byte VBO triangle ranges on the default RGB565
+  surface can share a submission. The queue holds a range, never client
+  pointers. It excludes depth and textures. State changes, buffer edits,
+  readback and frame submission drain it. Logical draw counts are distinct
+  from physical submissions.
+* Small level-zero RGBA8 edits retain a bounding box and the previous
+  revision. A matching tiled cache slot only needs the edited pixels
+  copied and the touched microtiles cleaned. A stale revision, changed
+  layout or area above one quarter of the image triggers a full conversion.
+* Straight-line fragment arithmetic uses the QPU dual-issue scheduler
+  at link time if it shortens the program. Control flow, discard and TMU
+  instructions stay on the original path.
+
+## Animated mesh comparison
+
+The optional ZClaw build flag `-D CZ_AVATAR_CAT_GL` selects a linked GL
+shader for the cat mesh on hardware. The default remains direct V3D. Both
+paths share animation, silhouette tests, lighting and steam. A single
+interleaved VBO holds XYZ and RGB in six floats (24 bytes). The native
+vertex shader reads just those six words. The cat invalidates GL_DEPTH
+after drawing so the pending draw can skip the depth store and conversion. Workers write disjoint ranges
+between `glMapBufferRange` and `glUnmapBuffer` calls. Write-only mappings
+accept INVALIDATE_RANGE, INVALIDATE_BUFFER and UNSYNCHRONIZED hints.
+The direct mapping preserves pending store lifetime barriers and needs
+no staging copy. FLUSH_EXPLICIT requires write access. Flush offsets are
+relative to the mapping. The GPU submission cleans the fetched span once.
+The mapping state, flags, offset and length are queryable. Idle kernel
+STREAM_DRAW vertex stores are cache-line aligned and may be reused on
+same-size replacement. Do not draw, call buffer subdata or dispatch
+compute on mapped buffers. Reallocation invalidates the mapping. Direct
+triangle VBOs can submit up to 65535 vertices without expanding the CPU
+queue. Gathered streams retain the original queue limit.
+
+For a diagnostic kernel add `-D CZ_AVATAR_CAT_BENCH` and use
+`tests/device/catbench.czb` with the five cat meshes in `/sd/layers` and
+the two ZClaw shaders in `/sd/zclaw`. Run with the chat closed. The first
+test compares just the face and wires. The scene and reverse variants
+restart feedback for each renderer and include lighting and steam for
+skin 2. All captures are 304 by 108 RGB565 little-endian in RAM.
+`/tmp/cat-pair.565` holds the direct and GL faces consecutively.
+`/tmp/cat-direct.565` and `/tmp/cat-gl.565` hold the composite frames.
+
+## Native triangle link cache
+
+Before caching, the compiler schedules the coordinate and vertex programs
+separately in scratch space sized for the full scheduler output. Only
+shorter results replace the original code. The original program remains
+usable if scratch allocation or scheduling fails. The 16-lane simulation
+in tests/host/vsnative uses the real scheduler for both programs.
+
+The kernel caches up to 16 successful coordinate, vertex and fragment
+program sets in 512 KiB. Both stage sources and the varying map must
+match. Replaced but uncompiled sources bypass this cache. Each live
+context pays for its own copy under its existing payload budget. The
+shared copy has no owner pointer and may outlive the context. Point
+sprites and fullscreen QPU specializations use separate paths.
+See [shader cache inspection](shcache.md) for export and comparison.
+
+## Spring River comparison
+
+The WebGL 1 module in `examples/zclaw/avatar/sketch/spring_webgl.js` takes
+the text of spring.c and a dedicated context. Call `createSpring(gl, source,
+{seed:314159, start:1240})`, draw with elapsed seconds and dispose when done.
+See `tools/fox_webgl_test.py` for the standalone browser harness.
+
+On hardware, `-D CZ_FOX_GL` opts the chat backdrop into GL. The original
+VM drives the timeline. The private fullscreen path compiles fragment
+programs for the QPU and keeps intermediate render targets tiled.
+The diagnostic kernel uses `-D CZ_FOX_BENCH` and the existing
+`/sd/zclaw/spring.c`. With chat closed, run tests/device/foxbench.czb and
+foxbench_reverse.czb via czterm batch with separate --out directories.
+Run `python tools/foxbench.py first/log.txt second/log.txt --out report`
+to validate the paired frames and produce frame, pass, scene and stage CSVs.
+Frame zero includes lazy compilation. Bin and render times are included in
+the pass time. The last frame at 1240 seconds (or the requested single
+start) is saved as /tmp/fox-ref.565 and /tmp/fox-gl.565, 304 by 108 RGB565.
+These measurements exclude browser and JS overhead.
+
+## Validation
+
+Run `sh tests/host/webgl_stage/run.sh` for compiler, evaluation and triangle
+coverage tests. Run `sh tests/host/vsnative/run.sh` and
+`sh tests/host/webgl_fragment/run.sh` to compare generated code with the
+scalar evaluation in a 16-lane model. The V3D host suite checks the command
+lists, Z24 conversion and uniform records. Run the integration suite with `-k webgl` on a strict build.
+The emulator uses single-sample software coverage. Hardware uses the V3D path.
+Emulator timings do not measure GPU performance.
+
+* `webgltest` checks a textured draw, varying order, discard and a link error.
+* `webgltest fast` measures normal routing for 14 solid rectangles,
+  modifies and restores texels across a microtile boundary, and changes
+  VBO contents between two draws to check ordering. Run with
+  `tests/device/webgl_fast.czb`. The native series of the separate
+  sweep forces QPU rendering even for solid rectangles.
+* `webgltest sweep` varies covered area, target size, vertex count, draw
+  calls, dependent fragment arithmetic and texture reuse on RGB565 targets.
+  It rotates the order of CPU, CPU shaders with hardware coverage, native
+  shaders and (single solid rectangles only) direct CPU fill. Each path
+  gets one warm-up and nine timed trials. The draw timer includes frame
+  completion. Total also includes the color clear. Both exclude setup,
+  texture uploads, validation and LCD transfer. Each result is checked
+  against the CPU image (one RGB565 step per channel allowed for arithmetic
+  and textures), with native draw counts and heap integrity checked too.
+  QEMU exercises reference paths only. On hardware run
+  `python tools/czterm.py --timeout 180 batch -f tests/device/webgl_sweep.czb --out build/s1`
+  with a new directory per set, then
+  `python tools/webgl_sweep.py build/s1/log.txt build/s2/log.txt --out build/report`
+  for two sets. The CSVs contain paired timings and the median and range
+  of set medians plus pooled p10/p90.
+* `webgltest native` compares four 128 × 96 draws. Each pair uses the
+  same program, matrix, geometry and VBO. After one warmup pair the timer
+  reports median microseconds for nine draws per path, from clear through
+  completion. It excludes linking, comparisons and console output.
+  `diff` counts changed pixels over all ten pairs. Only gradients allow
+  one RGB565 step per component. `bad` counts differences beyond that
+  tolerance and `zbad` counts depth errors in texture and discard cases.
+  On hardware every optimized draw must submit all three generated stages
+  and read the original interleaved VBO. QEMU exercises the reference only.
+* `webgltest cube` warms up for 17 frames to fill the scheduler's bounded thread graveyard and draws 50 offscreen frames. Each frame
+  creates and destroys its context. The test checks texture colors, a changing
+  image checksum, heap integrity and heap/DMA usage. The raw heap delta
+  includes padding in retained thread records. The test subtracts the
+  measured change in those records and independently checks outstanding
+  allocations in both pools. No byte tolerance is applied.
+* `v3d gltest pipeline` exercises drawing and compute in one context.
+* Build with `-D CZ_GL_HW_PROBE` for `glcheck all 1`. Multisampling requires
+  hardware. For normal device builds run
+  `python tools/czterm.py batch -f tests/device/webgl.czb`. Repeat the
+  sequence to exercise both textured and untextured draws after compute.
+  See the [device log](../HW_BRINGUP.md) for before and after results.
+
+The [API checklist](../TINYGL_API_CANDIDATES.md) tracks experiments and gaps.
+
+## Web workloads
+
+The [Web requirements](../TINYGL_API_CANDIDATES.md#requirement-checklist)
+are frontend experiments. They do not enable a WebGL context in the browser.
+
+* Use `cz_gl_set_limits(ctx, bytes, objects)` before the first upload.
+  Dynamic GL payloads have an 8 MiB ceiling per context. Replacement storage
+  must fit while the original is still live. Fixed context storage, display,
+  vertex queue, worker stacks and shared driver scratch are separate.
+  The object budget counts buffers, VAOs, textures, shaders, programs, FBOs and
+  renderbuffers. A page can hold eight 320×1024 RGB565 tiles (5 MiB).
+  Update exposed strips with unpack row length/skips and subimages.
+  A8 uses one byte per texel. Feedback from the active attachment is rejected.
+* For Web callers select `cz_gl_buffers_only(ctx)` before drawing. This
+  rejects CPU addresses for vertex arrays and element indices. Native upload
+  and readback pointers must still be validated by the caller. Check
+  `cz_gl_context_lost` after a driver fault, then destroy the context.
+  Hardware hangs can still affect other users of the same GPU.
+* Acquire with `cz_gl_begin_frame_wait(ctx, timeout_ms)`. Zero tries once,
+  -1 waits indefinitely for GL owners. A busy external V3D client returns
+  `-CZ_EBUSY` immediately. End normally or call `cz_gl_submit(ctx)` and
+  save its nonzero fence. A zero result leaves the frame with the caller.
+  `cz_gl_fence_wait(f, timeout_ms)` returns zero, a wait timeout or a
+  rendering error. A newer submit supersedes the old fence. The worker
+  drains before reuse, readback or destruction. The caller sleeps on a
+  wait queue. The underlying CT0/CT1 checks remain bounded and cooperative.
+  Keep FLDONE/FRDONE interrupts disabled. The driver on main records
+  firmware mailbox timeouts after several hundred IRQ-driven frames.
+* `glMaxShaderCompilerThreadsKHR(1)` opts into one shared compiler worker.
+  Query `GL_COMPLETION_STATUS_KHR` without blocking. Linking waits for
+  compilation. Linked programs use the shared stage compiler described above.
+* The TMU batch accepts a single atlas, no depth or stencil, full RGB mask,
+  optional scissor and straight or premultiplied source-over. A8 requires
+  fixed-function modulation. The tiled RGBA cache holds 256 KiB. Changing
+  the atlas requires conversion. Retained eight-pixel-aligned single-sample targets
+  reload colour tiles. Enable `GL_MULTISAMPLE` for four samples on direct
+  or fully cleared atlas draws. Hybrid draws and FBOs remain single-sample.
+* The hardware stencil pass needs a uniform initial stencil, equal front
+  and back operations, ALWAYS, full stencil masks, disabled colour writes,
+  no depth, scissor or MSAA and the default target. It returns stencil
+  bytes for later tests. Other cases use the hybrid path.
+* `v3d gltest web` draws 400 clipped 8×12 glyph quads offscreen. On hardware expect
+  2400 vertices and zero mismatched pixels. Upload measures the GL upload,
+  frame includes the first tiled conversion, drawing and fence wait, and
+  CPU measures an independent RGB565 reference. LCD transfer is excluded.
+  The host tests inspect command lists, inject individual covered samples,
+  simulate delayed workers and repeat context creation and destruction
+  50 times. They do not execute the TMU, stencil or MSAA hardware. Device
+  pixel comparisons, timing and Web page integration are still pending.
+
+## Shared-memory compute
+
+The same two-slot scheduler runs behind `glDispatchCompute` and in the
+[benchmark](#ping-pong-benchmark). Example compute shader:
+
+```glsl
+#version 310 es
+layout(local_size_x=16) in;
+layout(std430,binding=0) readonly buffer A { float a[]; };
+layout(std430,binding=1) readonly buffer B { float b[]; };
+layout(std430,binding=2) writeonly buffer C { float c[]; };
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    c[i] = a[i] * 0.25 + b[i];
+}
+```
+
+With the program linked and current, bind three existing buffers of at
+least 65,536 floats. No application-side worker selection is needed.
+
+```c
+glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, left);
+glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, right);
+glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, output);
+glDispatchCompute(4096, 1, 1);
+glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(float) * 65536, result);
+```
+
+For a scaled sum, NEON writes the scaled operand into alternating
+cache-line-aligned slots. The QPU reads the other SSBO directly. Plain
+binary expressions consume both original arrays directly. In either case
+the CPU cleans the next input range and fills the alternate uniform stream
+while the preceding group owns the queue. No payload repacking occurs.
+The default is two workers when available, one otherwise. Each worker
+uses two VPM stripes of up to eight rows. A batch contains at most 4,096
+elements. A single batch needs no CPU/QPU overlap. The CPU handles the
+last incomplete worker group, jobs under 256 elements and unavailable
+acceleration. All work drains before the GL call returns.
+
+Smaller reservations halve the stripe until both inputs fit. The first
+scheduler sleep depends on the total uniform word count. Shared jobs get
+two short additional completion windows before the 60 µs, 300 µs and
+25 ms grace periods. Both SRQ counters must advance by the group size.
+
+The private `v3d gltest parallel` diagnostic submits groups of 1, 2 and 4
+programs if the reservation permits. Each worker has its own VPM rows,
+uniform stream and output range. A hardware mutex serializes DMA setup
+through completion. In overlap mode the next A load starts after both
+current stripes reach registers. Arithmetic writes into stripe B while
+A refills. Both DMA directions drain before B is reused (AG100-R p. 56).
+All outputs are compared with the CPU outside the timed interval. Timings
+include host preparation, scheduler sleeps and driver validation. They
+cannot establish physical QPU occupancy. Code and uniforms live in the
+non-cacheable DMA pool.
+
+The output has cache-line guards and remains private until completion. The
+driver cleans and invalidates each output slice before submitting it.
+With group N outstanding, the CPU invalidates and checks the completed
+output of N-1 (one sample per 16 lanes), then prepares N+1. The slices
+share no cache lines. The CPU checks the last slice and both guards after
+the last completion. A failed sample stops further launches and drains
+the outstanding ticket before cleanup. A full SSBO write replaces its backing storage,
+including when the destination aliases an input. The final CPU tail is
+evaluated before releasing either input. A shorter write copies the changed
+prefix to preserve the suffix. An ambiguous timeout retains the job and
+all DMA-visible allocations until reboot. No GL buffer mapping or new
+application-facing entry point is required.
+
+### Ping-pong benchmark
+
+Run `v3d gltest pingpong [workers [n]]` on the experimental kernel.
+Defaults are two workers and 65,536 elements. Valid worker counts are
+1, 2 and 4, subject to the VPM reservation. Sizes are 1 through 65,536.
+For repeated sweeps over the USB console use
+`python tools/v3d_pingpong.py --workers 2 --n 65536 --runs 20`.
+The runner reports median and nearest-rank p95 in microseconds.
+It neither installs a kernel nor modifies the SD card.
+
+The producer converts two signed 16-bit sample streams directly to scaled
+FP32 into alternating, cache-line-aligned slots. A batch holds at most
+4,096 elements. Each path processes the same zero-padded final group
+(workers × VPM rows per input × 16, normally 128 elements per worker).
+For a meaningful overlap measurement use multiple complete batches.
+The kernels are add, subtract, multiply, min, max and bitwise AND, OR,
+XOR on the FP32 representations. Inputs are finite binary fractions.
+All paths compare every output with an independent scalar computation,
+including padding. Logical comparisons use raw bits. The reported checked
+count excludes padding.
+
+| Field | Timed work |
+|---|---|
+| neon_us | CPU conversion and NEON operation |
+| serial_us | CPU conversion, cache maintenance, uniforms, QPU submission and completion for each batch before preparing the next |
+| ping_us | Same work, preparing the next slot after submission and before completion, including initial fill and final drain |
+| prep_us | Subset of ping_us spent preparing inputs and uniforms |
+| wait_us | Subset of ping_us spent finishing tickets, including any remaining sleeps |
+
+Both QPU paths use the same worker programs and VPM prefetch. One group
+owns the queue. The driver uses the completion counter and elapsed time
+since submission to avoid sleeping again for time spent preparing inputs.
+Each batch writes directly into a distinct slice of a guarded result.
+On ambiguous completion the GPU remains reserved and all referenced buffers
+stay allocated. The benchmark uses synthetic packed inputs. GL supplies real SSBOs.
+
+Allocation, program generation, reference generation, output poisoning,
+verification and console I/O are outside the timer. These are end-to-end
+batch comparisons, not hardware counters. The preprocessed workload differs
+from the older resident FP32 addition test. QEMU runs a NEON correctness
+check and reports absent V3D. The host mock delays consuming descriptors
+until completion to test reuse, tails, and failure handling. Actual VC4
+results and the speedup of overlap await hardware verification.
+
+### ELF full-surface clear
+
+The programmable ELF path can defer a full, unmasked RGB565
+colour clear on the single-sample default surface. A linked draw can
+then use the V3D tile clear without first writing the DMA surface from the
+CPU. The context saves the clear colour. Software rendering, readback
+and ending an empty frame must materialize a pending clear. No app
+pointer, executable code or additional framebuffer crosses the process
+boundary for this optimization.
+
+### Draw bounds and framebuffer operations
+
+After a full RGB565 colour clear the context accumulates a conservative
+envelope for the non-background pixels, including retained batches.
+Software assembly uses post-clip, viewport-transformed vertices for both
+indexed and sequential draws. Direct native triangles use the linked
+vertex IR when x and y are consecutive attributes with independent
+constant or uniform scales and w is one. The driver takes extrema from
+validated records without making a transformed copy. Perspective, large
+streams, unknown shaders, partial clears and output swaps fall back to
+unrestricted composition. The envelope is used only when the output,
+dimensions, calling thread and transparent key match the completed
+context. It does not change pixel readback or restrict later draws.
+
+The default programmable surface can defer a full RGB565 clear with
+independent depth and stencil updates, and coalesce successive colour
+clears. Scissored RGB565 colour clears use clipped spans. On the default
+target, glInvalidateFramebuffer can cancel an unobserved clear, elide
+queued linked draws when all their outputs are discarded, or omit a
+depth spill. Other valid attachment discards may remain advisory.
+
+glBindFramebuffer(GL_FRAMEBUFFER, ...) updates both bindings. READ and
+DRAW targets may also be set independently. glReadPixels and texture
+copies use READ. glBlitFramebuffer supports single-sample colour copies
+between distinct complete images with nearest and linear filtering,
+scaling, flips and destination scissoring. Compatible RGB565 spans copy
+directly on the CPU. Depth, stencil, multisample and same-image blits
+are unsupported. A blit replaces colour, so colour-key overlays still
+use the existing compositor. No GL call implicitly presents to the LCD.
+
+### Synchronization and scissored passes
+
+`glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)` inserts a marker within
+the current programmable context. Pending commands can run on a temporary
+worker while the caller prepares unrelated CPU work. A frame acquired with
+cz_gl_begin_frame_wait still needs cz_gl_end_frame. Markers do not present
+or schedule an LCD transfer. The original frame submission API remains
+available.
+
+Use glClientWaitSync with timeout zero for a nonblocking check, or a
+nanosecond timeout for an event-driven wait (rounded up to microseconds).
+The worker starts at insertion. Subsequent commands on the same stream
+are ordered, so glWaitSync only validates that dependency. Handles belong
+to one context. It supports 16 live markers subject to its object limit.
+Query with glIsSync and glGetSynciv, and release with glDeleteSync.
+Deleting a marker does not cancel its draw.
+
+For eligible linked draws the lower-left GL scissor box is clipped to
+the target and converted to top-down V3D coordinates. Empty boxes submit
+no triangles. When preserving colour, only intersecting tiles are loaded
+and stored. A pass that also clears the background writes the entire
+target. The grid dimensions stay fixed while tile_count reports the
+number of rendered tiles.
+
+### Pixel-space layers
+
+Create a cached RGB565 target with `cz_gl_create_layer(w,h)`. Set the projection
+with `glOrtho(0,w,h,0,-1,1)`, leave modelview at identity and disable depth and
+culling. Begin each frame, clear to black and draw ordinary colored GL_TRIANGLES.
+`cz_gl_present_layer(ctx,x,y)` ends the frame and composites onto the graphics
+framebuffer, skipping RGB565 zero. It does not start LCD transfer. Black cannot
+represent opaque ink on this surface. Use a regular surface for opaque black.
+
+On hardware, compatible panel-sized layers with width divisible by eight use
+a private linked shader and an initial 6,144-vertex stream (120 KiB).
+The first overflow drains the stream and attempts a single growth to 12,288
+vertices (240 KiB). Both allocations must fit at once. On failure the layer
+keeps its original capacity. No old vertices are copied. ELF returns the old
+block to the process-local reuse pool, where the kernel still counts it
+against the process GPU quota until exit.
+Integer vertical origins are supported. With only a client GL_VERTEX_ARRAY
+enabled (two contiguous GL_INT components), glDrawElements(GL_TRIANGLES, 3,
+GL_UNSIGNED_SHORT, indices) consumes the current color and indexed positions
+before it returns, so another mesh can reuse the same client memory. Flush
+or present to submit the accumulated triangles. The GL
+implementation rejects collapsed and wholly outside triangles, rounds positions
+to 1/16 pixel, and retains prior draws on overflow. Other state uses the usual
+pipeline. QEMU uses the software path. Layer creation can fail if the program
+or stream cannot be allocated. Call cz_gl_destroy after the last presentation.
+
+For frequent color, vertex and indexed draws the first live context is usable
+only if it belongs to this thread and has no worker. Other cases use the normal
+binding lookup and wait rules. Consecutive triangle draws can reuse a checked
+client layout until an array or state change. They still read the indices and
+positions on every call. Byte colors use a 1 KiB table of the original rounded
+float divisions. The immediate path waits for three vertices before writing the
+stream, preserving each vertex color and dropping rejected triangles before
+conversion. AArch64 packs the first two screen positions in one NEON vector.
+The entry points for glColor3ub, glVertex2f and glDrawElements keep context
+lookup misses and full streams on out-of-line paths. This lets the AArch64
+user library handle the common case without saving registers to the stack.
+The indexed path uses the center calculated during projection validation.
+The elfgl test crosses stream capacity for both immediate and indexed draws,
+switches contexts, changes the client pointer and moves the projection
+origin while drawing to check state isolation.
+
+For this layer path, glEnd discards incomplete triangles and keeps complete
+ones queued. Compatible immediate and indexed triangles share the stream in
+call order, including across glVertexPointer changes. A full stream, a draw
+with incompatible state, a bound output read, a flush or presentation drains
+it. A fence covers the pending layer even without a clear. Invalidating color
+can drop the queued layer, which has no depth, stencil or shader side effects.
+For large draws, the ARM damage scan stops once the prefix already spans the
+whole target in both dimensions. Otherwise it includes every vertex.

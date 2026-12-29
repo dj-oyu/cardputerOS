@@ -37,6 +37,33 @@ Because `linux.txt` sets `os_prefix=linux/`, the Raspberry Pi firmware loads the
   sudo reboot "0 tryboot"
   ```
 
+## Linux updates and `/linux/`
+
+Linux must not mount the root of partition 1 as `/boot/firmware`: a kernel update would then overwrite CardputerOS's `kernel8.img` and `config.txt`, and leave the kernel that really
+boots, in `/linux/`, old. Mount the partition elsewhere and bind its `linux/` folder (`/etc/fstab`, with the PARTUUID of the card):
+
+```
+PARTUUID=xxxxxxxx-01   /boot/cardputer  vfat  defaults,nofail  0  2
+/boot/cardputer/linux  /boot/firmware   none  bind,nofail,x-systemd.requires-mounts-for=/boot/cardputer  0  0
+```
+
+The files of CardputerOS are then under `/boot/cardputer` in Linux. The GPU firmware (`start*.elf`, `fixup*.dat`, `bootcode.bin`) in the root serves both systems; updates of it land in
+`/linux/`, where nothing reads them. The firmware reads Linux's settings from `/linux.txt`: after a change of `/boot/firmware/config.txt`, write it again, `os_prefix=linux/` first.
+
+A card can also be converted in place from the running Linux (run 90 in [HW_BRINGUP.md](HW_BRINGUP.md)): copy the boot files to `/linux/`, add those of the release folder below, change
+`/etc/fstab`, and put `kernel8.img` and `config.txt` in place last. Make an image of the whole card first.
+
+## Files of CardputerOS
+
+Make the release folder with `examples/zclaw/image.py`. It calls `tools/mkimage.py` and adds what that leaves out: the avatars' pictures and models (`/layers`), their scripts with
+compiled copies, and the chat (`/zclaw`). With `mkimage.py` alone the home screen has no avatar.
+
+```bash
+python3 examples/zclaw/image.py --release --no-img -B build/<task> -o build/<task>/release     # needs QEMU and mtools; --no-precompile without
+```
+
+A card that is already in use gets them over USB: [examples/zclaw/README.md](../examples/zclaw/README.md), "起動と設定". Restart afterwards: the home screen reads them only when it starts. An update package (`.czu`) does not contain them.
+
 ## Building a Multiboot Image
 
 On Linux or WSL2 (as root):
@@ -44,9 +71,8 @@ On Linux or WSL2 (as root):
 ```bash
 sudo tools/mkmultiboot.sh \
     --linux-img /path/to/existing-linux.img \
-    --cz-kernel build/default/kernel8.img \
-    --fw-dir    tools/cache/firmware \
+    --cz-files  build/<task>/release/sdcard \
     --out       /path/to/cardputer-multiboot.img
 ```
 
-The script copies the source Linux image (preserving the MBR Disk Signature / `PARTUUID` and Partition 2 ext4 byte-for-byte), moves the Linux boot files into `/linux/`, generates `/linux.txt`, installs CardputerOS into the FAT32 root, and verifies both partitions with `fsck.vfat -n` and `e2fsck -fn`.
+The script copies the source Linux image (preserving the MBR Disk Signature / `PARTUUID` and Partition 2 ext4 byte-for-byte), moves the Linux boot files into `/linux/`, generates `/linux.txt`, installs CardputerOS with all files of the release folder into the FAT32 root, and verifies both partitions with `fsck.vfat -n` and `e2fsck -fn`.

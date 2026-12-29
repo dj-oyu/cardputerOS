@@ -10,6 +10,14 @@ SECTIONS
     .text : {
         KEEP(*(.text.boot))
         *(.text.vectors)
+        /* the JavaScript engine, nothing of the kernel: a page's scripts may be stopped anywhere in it (lib/web/beside.c) */
+        __engine_start = .;
+        *libcz_source.a:*(.text .text.*)
+        __engine_end = .;
+        /* the page renderer, for the same reason (lib/web/engine.c) */
+        __web_text = .;
+        *czweb.a:*(.text .text.*)
+        __web_text_end = .;
         *(.text .text.*)
     }
 
@@ -19,6 +27,7 @@ SECTIONS
     __text_end = .;
     .rodata : {
         *(.rodata .rodata.*)
+        *(.blood_blame)
 
         /* init calls, sorted by level then name: CZ_INIT(fn, level) */
         . = ALIGN(8);
@@ -50,13 +59,36 @@ SECTIONS
 
     . = ALIGN(4096);
     __rodata_end = .;
+    /* the variables of the page renderer (lib/web/posix.c sets them back) */
+    .webdata : ALIGN(16) {
+        __web_data = .;
+        *czweb.a:*(.data .data.*)
+        . = ALIGN(16);
+        __web_data_end = .;
+    }
+
     .data : {
         *(.data .data.*)
     }
 
+    /* thread-local variables of a foreign library: the template (lib/web) */
+    .tdata : ALIGN(16) {
+        __tls_data = .;
+        *(.tdata .tdata.*)
+        __tls_data_end = .;
+    }
+    .tbss : ALIGN(16) {
+        *(.tbss .tbss.*)
+    }
+    __tls_end = ALIGN(ADDR(.tdata) + SIZEOF(.tdata), 16) + SIZEOF(.tbss);
+
     . = ALIGN(16);
     .bss (NOLOAD) : {
         __bss_start = .;
+        __web_bss = .;
+        *czweb.a:*(.bss .bss.* COMMON)
+        . = ALIGN(16);
+        __web_bss_end = .;
         *(.bss .bss.*)
         *(COMMON)
         . = ALIGN(16);
@@ -87,7 +119,7 @@ SECTIONS
     __image_end = .;
     __heap_start = .;
 
-    ASSERT(__rodata_end <= 0x1000000, "code and constants beyond 16 MiB: raise IMG_L3 in kernel/arch/mmu.c")
+    ASSERT(__rodata_end <= 0x1800000, "code and constants beyond 24 MiB: raise IMG_L3 in kernel/arch/mmu.c")
 
     /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
 }

@@ -41,6 +41,8 @@ static tgl_cell_t nat_p(const float *p, int n) { __builtin_memcpy(nat->vm.mem + 
 #define GL_LIGHTING 0x0B50
 #ifndef GL_COLOR_MATERIAL
 #define GL_COLOR_MATERIAL 0x0B57
+#endif
+#ifndef GL_LIGHT_MODEL_AMBIENT
 #define GL_LIGHT_MODEL_AMBIENT 0x0B53
 #endif
 #define tglWidth() 320

@@ -270,6 +270,63 @@ __attribute__((weak)) void cz_thread_join(cz_thread_t *t) { }
 __attribute__((weak)) cz_thread_t *cz_thread_self(void) { return NULL; }
 __attribute__((weak)) int cz_thread_get_prio(cz_thread_t *t) { return CZ_PRIO_NORMAL; }
 
+/* The mock has no rasterizer. Verify that the NV pass clips a single
+ * draw to the original target even for an oversized triangle. */
+static bool target_draw(u32 vertices)
+{
+    u32 len;
+    const u8 *b = cz_v3d_bcl_bytes(&len);
+    bool drawn = false;
+    u16 clip[4] = {0};
+    for (u32 i = 0; i < len;) {
+        switch (b[i++]) {
+        case 112: i += 15; break;                    /* binning config */
+        case 6: break;                               /* start binning */
+        case 103: case 64: case 65: i += 4; break;  /* viewport, shader */
+        case 96: i += 3; break;                      /* config bits */
+        case 102:
+            if (len - i < sizeof(clip)) return false;
+            memcpy(clip, b + i, sizeof(clip));
+            i += sizeof(clip);
+            break;
+        case 33: {
+            u32 count, first;
+            if (drawn || len - i < 9 || b[i] != CZ_V3D_PRIM_TRIANGLES) return false;
+            memcpy(&count, b + i + 1, 4);
+            memcpy(&first, b + i + 5, 4);
+            i += 9;
+            if (count != vertices || first || clip[0] || clip[1] ||
+                clip[2] != 320 || clip[3] != 128) return false;
+            drawn = true;
+            break;
+        }
+        case 5: return drawn;                        /* flush all */
+        default: return false;
+        }
+    }
+    return false;
+}
+
+static void target_geometry(const sl_prog_t *p)
+{
+    /* Pad a real texture-free shader to either side of the threshold. */
+    u64 code[1024];
+    CHECK(p && !p->lookups && p->words < 1024, "short fullscreen shader");
+    if (!p || p->lookups || p->words >= 1024) return;
+    const u32 inputs[CZ_V3D_MAX_UNIFORMS] = {0};
+    cz_v3d_pass_t pass = { .target = cz_v3d_target_create(320, 128),
+                           .uniforms = inputs, .num_uniforms = p->inputs };
+    CHECK(pass.target > 0, "fullscreen geometry target");
+    if (pass.target <= 0) return;
+    for (u32 i = 0; i < 1024 - p->words; i++) code[i] = v3d_qpu_nop(QPU_SIG_NONE);
+    memcpy(code + 1024 - p->words, p->code, p->words * sizeof(*code));
+    for (u32 skip = 0; skip < 2; skip++)
+        CHECK(!cz_v3d_user_shader(code + skip, 1024 - skip, p->inputs) &&
+              !cz_v3d_user_pass(&pass, NULL) && target_draw(skip ? 6 : 3),
+              "fullscreen geometry and clip coverage at %u words", 1024 - skip);
+    cz_v3d_tex_free(pass.target);
+}
+
 /* A sketch's own shader: the program, its inputs and the pixels' places reach the driver. */
 static void own_shader(void)
 {
@@ -299,6 +356,7 @@ static void own_shader(void)
         for (int k = 0; k < 6; k++) CHECK(q[k].r == (float)q[k].xs / 16 && q[k].g == 170 - (float)q[k].ys / 16, "own shader: gl_FragCoord in corner %d", k);
         CHECK(tgl_run_pixels(r) == cz_gl_output(r->gl), "own shader: the picture");
     }
+    target_geometry(r->shaders[1]);
     tgl_run_close(r);
 }
 

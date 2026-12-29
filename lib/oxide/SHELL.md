@@ -158,6 +158,8 @@ QEMU raspi3ap、CZ_FRAME_STATS 有効。両構成で同一の avatar_sora.js.oxc
   読んだ package.json も CZC の依存に含める。.cjs と node_modules 内の
   CommonJS パッケージの default import は node:module のキャッシュを共有する。
   SDK の型宣言と組み込み JS の変更は .oxc のポリシー照合で検出する。
+- Date.now() はシステムの時刻をミリ秒単位で返す（cz_wallclock_us）。SNTP や手動の時刻合わせで
+  前後に飛ぶため、経過時間は performance.now() で測る。テストは oxide.clock。
 - タイマーは既存の優先度キューを共有し、各コールバック後に process.nextTick と
   Promise ジョブを処理する。AbortSignal と EventTarget も既存の実装を共有する。
   依存先を含むトップレベル await の完了を待って GUI を開始する。

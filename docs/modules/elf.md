@@ -88,8 +88,9 @@ app, or whose id is taken, is skipped with a log line and shown by `elf`.
 
 **Starting.** The registered `cz_app_t` has `.run` instead of `.main`, so the UI starts it like any
 app, on its own thread. `elf_run` reads the file (at most 8 MiB), asks for permissions, and `proc_run`
-(`services/elf/proc.c`) makes the process. `elf_load` (`services/elf/elf_load.c`) loads first libcz, then the app,
-each into kernel memory but relocated for its address in the process:
+(`services/elf/proc.c`) makes the process. It maps an instance of libcz and loads the app at its
+own randomized address. The loader in `services/elf/elf_load.c` checks the embedded library once
+and each app on load. It
 
 1. checks the headers: ELF64, little-endian, AArch64, `ET_DYN`, program headers inside the file;
    refused: `PT_TLS`, `DT_NEEDED` (no shared libraries but libcz, which is implied), a `PT_LOAD` aligned to more than 4 KiB (link
@@ -110,11 +111,51 @@ runs the constructors, `main(arg)` and the destructors. A failure is logged, kep
 ("My App needs cz_foo").
 
 **libcz** (`lib/libcz`) is what the app is bound to: the public API as a shared object, embedded in the kernel image
-(`tools/build.py`, `"userlib"`) and loaded afresh for every app. Most of it is the tree's own code compiled a second time
+(`tools/build.py`, `"userlib"`). Most of it is the tree's own code compiled a second time
 with `-DCZ_USER_LIB`: the C library, the heap, `gfx`, ShapoGFX (`cz/shapo.h`), the appkit,
 image decoders, crypto, HTTP, cJSON. All apps share this one copy: they do not link the sources themselves. `lib/libcz/ucz_*.c`
 replaces the rest by system calls: threads and locks (`ucz_core.c`), the window (`ucz_gfx.c`: the app draws into its own
 surface, `cz_gfx_present` hands the changed rectangle over), files, sound, network and TLS (`ucz_io.c`).
+
+`libcz_image()` keeps one immutable template for the lifetime of the kernel.
+`elf_clone_library()` maps read-only and executable segments directly from
+the template when they contain no relocation destinations. Each process gets
+private pages for writable segments and any segment containing a fixup. Its
+RELA entries are applied again using that process's load address. Constructor
+tables, globals and the GOT therefore retain the same behavior as a full
+private load. Each process still pays for the whole virtual span against its
+64 MiB limit. The load log reports shared and private backing bytes separately.
+Only the private allocation is freed after the last thread exits. App images
+from SD remain private.
+
+### Oxide in an ELF process
+
+Build with `--oxide-el0` to include the optional interpreter in libcz. This
+uses the pinned QuickJS-Oxide submodule and an offline Cargo build targeting
+`aarch64-unknown-none`. Absolute pointer tables in the prebuilt bare-metal
+Rust sysroot go into private relocatable data. The linker still enforces
+`-z text`. The kernel shell option `--oxide` is independent. Enabling both
+includes both copies. Existing kernel JavaScript callers are unchanged.
+
+Call `cz_oxide_eval` from the main app thread. The first successful evaluation
+creates a process-local interpreter. Later calls compile new source in that
+realm and preserve its globals. A script may contain up to 64 KiB of source
+and must return an int32. Use `cz_oxide_eval_reset` at navigation or exit.
+A compilation, execution or result-type failure also discards the realm.
+The VM heap setting is 4 MiB. Execution has a cooperative 500 ms budget
+excluding compilation. This is not a hard deadline. This mode selects the
+bytecode interpreter and refuses native code publication.
+
+Run `-k oxide_el0` to keep two EL0 applications alive with separate globals,
+exercise a loop timeout and verify reset. For a single-process on-device
+measurement, build `tests/device/oxide_el0.c` with mkelfapp against that same
+kernel. Run the app as `oxelcheck` and read its `app.oxelcheck/` settings.
+`first`, `last` and `reset` are process heap deltas in bytes. `cold_us` includes
+runtime creation and `warm_us` averages 100 short source evaluations.
+
+This provides an isolation boundary per ELF process. It does not move a
+browser's existing page implementation, DOM or WebGL bindings into that
+process. Native code and JS in the same process still share its permissions.
 
 **System calls.** `svc #0` with the number in `x8`, arguments in `x0`–`x5`, the result in `x0`
 (`services/elf/usys.h`; the numbers may change with every build, since libcz comes with the kernel). `sys.c`
@@ -123,12 +164,73 @@ against its table, numbers against their range, paths and settings against `poli
 that certificate checks and the trust store are the system's.
 
 **The V3D** (`gpu.c`, `lib/libcz/ucz_gpu.c`). The chip has no memory protection: it reads and writes any address it is
-given. So an app never gives it one. The rest is as direct as in the kernel, one system call for a frame:
+given. So an app never gives it one. A classic frame takes one system call.
 
-* *Vertices and pictures* are pages of the DMA pool that the app and the V3D both see (`gpu_mem`, `CZ_PROT_NC`: mapped
+The loader checks the app's imports at bind time. On hardware, binaries using
+only the original TinyGL ABI retain the full object-space V3D vertex stream.
+Apps importing extended GL functions use the programmable frontend in libcz.
+The import check only selects a frontend. A regular context and every GPU
+system call require the GPU grant. QEMU uses CPU coverage. On hardware the
+frontend tries a linked V3D draw before using the private CPU evaluator.
+
+* Fast path: triangle lists from a single interleaved float VBO in declaration
+  order, an aligned RGB565 default target up to panel size, full viewport and
+  colour writes, no textures, MSAA, depth, blending, stencil or
+  polygon offset. Indices, unsupported layouts and shader features, and
+  unavailable shared storage keep the software path. Both paths account
+  for earlier draws to the same target. glGetError alone no longer implies
+  that a later eligible programmable draw will use software.
+* libcz snapshots linked GLSL while the attached source still matches its
+  compiled stage. On first eligible draw gpu_link copies two bounded strings
+  (4095 bytes each plus terminators). The kernel compiles its own straight-line
+  graphics stages on a separate stack without the shared stage cache.
+  No app-generated instructions, sampler configuration or bus addresses
+  are accepted. A successful replacement invalidates the previous
+  process-local handle. libcz retries a stale link once.
+* The shared vertex stream can remain queued until a mapping or GL state
+  barrier, frame end or fence submission. A worker can drain the stream
+  after glFenceSync. The kernel validates the optional top-down scissor
+  rectangle against the target before constructing the clip window.
+* gpu_linked snapshots the descriptor and only the uniform prefixes used by
+  the compiler. Vertices and pixels stay in distinct process-owned DMA
+  mappings. The kernel checks the complete strided input and padded target,
+  builds the control lists and waits for completion. VBO storage counts
+  against GL payload and existing process GPU limits. glMapBufferRange writes
+  directly into this storage. glBufferData with initial data still copies
+  the caller's bytes, and a final UI blit may copy pixels.
+* On an ambiguous hardware timeout or I/O failure the process cannot submit
+  further linked draws. Keep the participating DMA allocations and program
+  quarantined through exit. Unsupported state may use CPU rendering, but a
+  failed hardware submission is not silently replayed.
+
+Run the host ELF suite and integration tests elfgl and elf_attack for
+ownership, bounds, lifecycle and permission checks. The mapped-VBO test
+also checks V3D completion when launched on hardware.
+
+`glDispatchCompute` sends a fixed operation, scale and up to 65,536 floats per
+buffer to `gpu_ssbo`. The service checks the destination, snapshots both inputs
+in aligned kernel memory, runs the existing NEON/QPU dispatcher and copies the
+result back. This keeps app addresses out of DMA and permits aliased buffers.
+The DMA and heap reserves still apply. The kernel retains potentially active
+storage on an ambiguous hardware timeout. Run the integration suite with
+`-k elfgl` to check denial, relaunch, compute, textured drawing and a fence.
+
+* Linked draws may use cacheable, page-aligned memory allocated by the kernel
+  and mapped only into the owning process with matching cache attributes.
+  Streams are input-only and cached RGB565 targets are output-only for
+  linked submissions. Both count against the same 8 MiB GPU budget.
+  The driver cleans the vertex span before use, cleans and invalidates
+  cached output before submission and invalidates it after completion.
+  Use `cz_gl_create_cached` for CPU composition, with `cz_gl_create` as
+  fallback. Cached targets cannot be swapped or sent directly to the LCD.
+  The allocator reuses pages only within each role.
+* *Classic vertices and pictures* are pages of the DMA pool that the app and the V3D both see (`gpu_mem`, `CZ_PROT_NC`: mapped
   uncached like the kernel's mapping). Nothing is copied and nobody looks at the values: odd coordinates make an odd
   picture. The pages stay the app's until it ends; `cz_dma_free()` keeps them for the next `cz_dma_alloc()`.
-* *A frame* (`gpu_draw`) is a list of draws. Checked is only what turns into an address: the ranges lie in the app's
+* GPU operations that return results in a request check the entire writable span
+  before submission. Texture uploads check the destination mip rectangle and
+  all source rows before writing the first texel. Pitch padding is not read.
+* *A frame* (`gpu_draw`) is a list of draws. The service checks address inputs: the ranges lie in the app's
   vertex buffer, the picture in its memory, texture numbers are its own, booleans are 0 or 1 (the driver indexes with them).
   The driver writes control lists, shader records and addresses.
 * *Shader programs* can compute addresses, so the driver goes through one when it is new (`v3d_user_shader.h`) and knows
@@ -148,10 +250,21 @@ a name (8.3 aliases, trailing dots and spaces, letters that fold to ASCII); thos
 cooperative threads, so only one thread of an app is at EL0 at a time (`uproc_t.run`); it changes over in the calls marked `B` in
 `usys.h`, which may block. Timer callbacks run on a thread of libcz.
 
+### Cores
+An app has nothing to do for this. A thread that has computed for 300 us without a system call goes on on a worker core (`cz_user_go()`, `kernel/core/away.c`); its kernel
+thread waits on core 0, with `p->run`, so the threads of one app still take turns at EL0. A system call, a fault or the end of the app bring it home: the kernel's
+side is always on core 0. After two stretches of less than 100 us it stays there until it computes again. All apps together have two cores at most, and none if the power manager allows
+none or somebody else waits for one: then it is on core 0 as before. The log says at the end how often (`cores was on a worker core 129 times`).
+* **While one thread computes, core 0 may serve another one of the same app.** So a call that may block can no longer count on the app's memory to stay as it is, not even between two lines:
+  check a copy, use the copy.
+* A stop (`elf kill`, HOME) reaches it by a message to its core. An app that has been away for 100 ms without a call that may block counts as one that hangs when it is told to quit.
+* Rules and proofs: `formal/side/Trip.lean`. Tests: `elf_cores`, `elf_attack_far` (the break-outs from a worker), `elf_misbehave`.
+* On the device (docs/HW_BRINGUP.md, 2026-12-30): a call costs 0.79 us (0.71 us before), a yield 1.13 us (1.04 us).
+
 ### Adding a call
 
 1. Add it to `USYS_LIST` in `usys.h` (`B` if it can block) and write `SYS(name)` in `sys.c`. Copy structures in once and use
-   only the copy; clear structures that go out. Never keep a user address after the call. Ask `NEED(CZ_PERM_…)`.
+   only the copy (another thread of the app may change the original meanwhile, on another core); clear structures that go out. Never keep a user address after the call. Ask `NEED(CZ_PERM_…)`.
 2. Add the function to `lib/libcz/ucz_*.c` with the signature of the public header.
 3. Try to misuse it in `tests/integration/elf_attack.c`, use it in `elf_api.c`, and run `-k elf`.
 
@@ -196,7 +309,11 @@ recognised as installed by its file name. See docs/modules/update.md, "Online up
   relocation type (pointers into the app, a kernel data symbol, a weak undefined symbol, the GOT);
   a missing symbol; damaged headers (magic, machine, type, offsets, alignment); an unsupported
   relocation, an offset out of the image, a bad symbol index; out of memory; 4000 randomly damaged
-  copies (no out-of-bounds access, no leak); images placed at another address, page protections. `test_policy.c`: paths and settings.
+  copies (no out-of-bounds access, no leak); images placed at another address, page protections.
+  The loader test compares two instances with distinct virtual addresses against a full load,
+  checks that only immutable segments share backing, and tests independent teardown.
+  Set `LIBCZ=build/<task>/libcz.so` to repeat the sharing checks with the kernel's actual library.
+  `test_policy.c`: paths and settings.
 * `run_all.py -k elf` (`test_elf.py`): `hello.elf` is listed, `elf info` loads it, its launcher tile
   (`elf-launcher.png`); started twice (`elf-hello.png`, `elf-hello-moved.png`): it draws, the arrows
   move the dot, Esc unloads it, the heap is back to where it was; a garbage file and a copy with the
@@ -229,7 +346,9 @@ recognised as installed by its file name. See docs/modules/update.md, "Online up
 
 ## Limitations
 
-* **The V3D from an app has not run on the device yet**: neither its speed nor what odd coordinates do there.
+* See [hardware runs](../HW_BRINGUP.md) for the programmable VBO, framebuffer
+  and permission tests on the device. Arbitrary malformed geometry was not
+  part of the timing runs.
 
 * **On the device** (run 35 in [HW_BRINGUP.md](../HW_BRINGUP.md)): `hello` ran on the HDMI desktop
   (drawing, keys, the mouse, a dialog), six loads and unloads left the heap where it was, and two apps
@@ -239,8 +358,17 @@ recognised as installed by its file name. See docs/modules/update.md, "Online up
   installed and started a new project, replaced it while it ran, and `app quit` ended it. The app
   offsets in crash reports have run only in QEMU; `czapp.py`'s USB console path has not run at all.
 * At most 32 ELF apps, files up to 8 MiB.
-* No shared libraries between apps, no thread-local storage, no lazy binding.
+* Only libcz has shared read-only mappings. No thread-local storage or lazy binding.
 * Apps get the API that libcz has (`elf exports`), not the whole kernel: no player, decoders, shell or tty, SSH client, app
   launching, key injection, drivers or device control.
 * A thread in a system call that waits for something not interruptible delays the release of the app's memory, by at most 30 s.
 * The font files of `cz_vfont` are rendered by the kernel; the app gets the coverage bitmaps.
+
+### GL layers
+
+ELF applications importing cz_gl_create_layer or cz_gl_present_layer require the
+GPU permission. The layer stream follows the same process budget, registration,
+source validation and submission path as linked vertex buffers. No raw hardware
+addresses cross the application boundary. The elfgl test covers overflow,
+transparent presentation and clearing an empty frame in addition to permission
+revocation.

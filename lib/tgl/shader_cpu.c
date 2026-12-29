@@ -2,14 +2,15 @@
  * emulator, the PC), and what the tests hold the QPU code against.  16 pixels
  * at a time like the QPU, so loops end when the slowest of them is done. */
 #include "shader.h"
+#include "shader_eval.h"
+#ifndef CZ_USER_LIB
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <cz/v3d.h>
 #include <cz/smp.h>
+#endif
 #include <math.h>
 #include <string.h>
-
-typedef union { float f[16]; u32 u[16]; } lanes_t;
 
 /* The V3D's: towards zero, and past 32 bits the low ones stay (run 63). */
 static inline i32 to_int(float f) { return f < 2147483648.f && f >= -2147483648.f ? (i32)f : f < 9e18f && f > -9e18f ? (i32)(u32)(i64)f : 0; }
@@ -41,6 +42,7 @@ u32 sl_alu(u32 op, u32 x, u32 y)
     return r.u;
 }
 
+#ifndef CZ_USER_LIB
 #ifdef CZ_SELFTEST_TGL
 int sl_like_v3d;
 unsigned long long sl_steps;                    /* operations done, 16 pixels each */
@@ -79,8 +81,108 @@ static inline u32 lookup(int tex, u32 w, u32 h, bool linear, float s, float t)
     return out;
     #undef INSIDE
 }
+#endif
 
 static u32 to_byte(float f) { return (u32)((f > 0 ? f < 1 ? f : 1.f : 0) * 255.f + .5f); }
+
+static inline tgl_cell_t stage_value(const sl_prog_t *p, const u32 *v, i32 id)
+{
+    return (tgl_cell_t){ .u = id < 0 ? p->k[~id] : v[id] };
+}
+
+/* One invocation uses the original scalar register numbers. A vertex may
+ * leave several outputs alive and a discarded fragment must leave every
+ * attachment unchanged. Neither goes through run16's byte-packed output. */
+bool sl_eval_stage(const sl_prog_t *p, const sl_stage_t *stage, const sl_eval_t *args,
+                   float result[4], float *vary_out, bool *discard)
+{
+    if (!p || !stage || !args || !result || (p->nv && !args->scratch) ||
+        p->cost > SL_MAX_COST) return false;
+    u32 *v = args->scratch;
+    if (p->nv) memset(v, 0, p->nv * sizeof(*v));
+    const float coord[4] = { args->x, args->y, args->z, args->w };
+    const u32 slots = stage->vertex ? stage->attr_slots : stage->vary_slots;
+    /* Zero-cost region markers can add one step per branch or loop. */
+    u32 fuel = 2 * SL_MAX_COST;
+    for (u32 pc = 0; pc < p->nraw; pc++) {
+        if (!fuel--) return false;
+        const sl_ins_t *s = &p->raw[pc];
+        tgl_cell_t r;
+        switch (s->op) {
+        case SL_UNIF: {
+            u32 id = (u32)s->a;
+            if (id < SL_MAX_UNIFORMS) {
+                r.u = args->uniforms ? args->uniforms[id] : 0;
+            } else if (id >= SL_U_TEX && id < SL_U_TEX + 2 * SL_STAGE_UNITS) {
+                u32 size = args->size[(id - SL_U_TEX) / 2][id & 1];
+                r.f = (float)(size ? size : 1);
+            } else {
+                r.u = sl_input(id, NULL, 0, 0, NULL, args->width, args->height);
+            }
+            break;
+        }
+        case SL_VARY:
+            if ((u32)s->a < 4) r.f = coord[s->a];
+            else if (s->a == SL_POINT_COORD || s->a == SL_POINT_COORD + 1)
+                r.f = args->point_coord[s->a - SL_POINT_COORD];
+            else {
+                if (!args->input || (u32)s->a - 4 >= slots) return false;
+                r.f = args->input[s->a - 4];
+            }
+            break;
+        case SL_LOOP: case SL_ENDSKIP: case SL_NOP:
+        case SL_ALPHA: case SL_COLOR:
+            continue;
+        case SL_ENDLOOP:
+            if (stage_value(p, v, s->a).u) pc = (u32)s->b;
+            continue;
+        case SL_SKIP:
+            if (!sl_cond(s->cc, stage_value(p, v, s->a).u)) pc = (u32)s->b;
+            continue;
+        case SL_SEL:
+            r = stage_value(p, v, sl_cond(s->cc, stage_value(p, v, s->a).u) ? s->b : s->c);
+            break;
+        case SL_CUBE: case SL_TEX: {
+            if (s->cc >= stage->nsampler) return false;
+            float rgba[4] = {0};
+            float x = stage_value(p, v, s->a).f, y = stage_value(p, v, s->b).f;
+            if (s->op == SL_CUBE) {
+                if (!args->cube) return false;
+                args->cube(args->ctx, s->cc, x, y, stage_value(p, v, s->c).f, rgba);
+            } else {
+                if (!args->sample) return false;
+                args->sample(args->ctx, s->cc, x, y, rgba);
+            }
+            r.u = to_byte(rgba[0]) | to_byte(rgba[1]) << 8 |
+                  to_byte(rgba[2]) << 16 | to_byte(rgba[3]) << 24;
+            break;
+        }
+        case SL_BYTE:
+            r.f = (float)(stage_value(p, v, s->a).u >> (8 * s->cc) & 255) / 255.f;
+            break;
+        default: {
+            const bool one = s->op == SL_MOV || s->op == SL_FTOI || s->op == SL_ITOF ||
+                             (s->op >= SL_RCP && s->op <= SL_LOG2);
+            r.u = sl_alu(s->op, stage_value(p, v, s->a).u, one ? 0 : stage_value(p, v, s->b).u);
+            break;
+        }
+        }
+        v[s->d] = r.u;
+    }
+    for (u32 i = 0; i < 4; i++) result[i] = stage_value(p, v, stage->position[i]).f;
+    if (stage->vertex && vary_out)
+        for (u32 i = 0; i < stage->vary_slots; i++)
+            vary_out[i] = stage_value(p, v, stage->outputs[i]).f;
+    if (stage->vertex && args->point_size)
+        *args->point_size = stage_value(p, v, stage->point_size).f;
+    if (discard) *discard = !stage->vertex && stage_value(p, v, stage->discard).u != 0;
+    return true;
+}
+
+/* ELF programs evaluate individual linked stages with their own sampler.
+ * The sketch preview below uses kernel workers and V3D texture handles. */
+#ifndef CZ_USER_LIB
+typedef union { float f[16]; u32 u[16]; } lanes_t;
 
 static void run16(const sl_prog_t *p, lanes_t *v, const lanes_t *k, const u32 *in, const sl_bind_t *bind, const float *x, float y, u32 out[16])
 {
@@ -255,3 +357,4 @@ bool sl_filter_preview(const sl_prog_t *p, const u32 *u, float t, u32 frame,
 #endif
     return draw(p, u, t, frame, bind, target, px, w, h, 1);
 }
+#endif

@@ -1,0 +1,30 @@
+<!doctype html><meta charset=utf-8><title>Pictures of styles</title>
+<link rel=stylesheet href="pic/style.css">
+<style>
+body { margin: 0 } div { width: 40px; height: 20px } b { display: inline-block; font-size: 0 } li { font-size: 12px }
+#two { background: url(pic/mark.svg?two) no-repeat, linear-gradient(red, blue), url(pic/four.png?bg) }
+#gone { background: url(pic/none.png) }
+#before::before { content: url(pic/four.png?before) }
+#data::after { content: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI3IiBoZWlnaHQ9IjUiLz4=") }
+#li { list-style-image: url(pic/mark.svg?li) }
+@media print { #two { background: url(pic/four.png?print) } }
+</style>
+<body><div id=bg></div><div id=two></div><div id=gone></div><b id=before></b><b id=data></b><ul><li id=li>x</ul><img id=png src="pic/four.png?img"><img id=svg src="pic/mark.svg?img">
+<img id=inline src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='11' height='13'/%3E">
+<script src="../kit.js"></script>
+<script>
+const asked = async s => (await fetch("asked?" + s)).json();
+const box = e => { const r = (typeof e === "string" ? document.getElementById(e) : e).getBoundingClientRect(); return [r.width, r.height]; };
+kit.run(async function atOnce() {
+    await kit.until("a data: picture in content", () => box("data")[0] === 7);
+    kit.is("a data: img", box("inline"), [11, 13]);
+    const d = document.body.appendChild(document.createElement("p"));
+    d.innerHTML = `<img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='17' height='3'/%3E">`;
+    await kit.until("one that a script writes", () => box(d.firstChild)[0] === 17);
+}, async function network() {
+    await kit.act("key i", () => box("before")[0] === 16);
+    kit.is("content: url()", box("before"), [16, 8]);
+    kit.is("img", [box("png"), box("svg")], [[16, 8], [12, 9]]);
+    for (const [what, n] of [["four.png?bg", 1], ["mark.svg?two", 1], ["mark.svg?li", 1], ["none.png", 1], ["four.png?print", 0]]) kit.is(what, await asked(what), n);
+});
+</script>

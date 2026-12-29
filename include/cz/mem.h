@@ -11,6 +11,9 @@ void *cz_calloc(size_t n, size_t size);
 void *cz_realloc(void *p, size_t size);
 void  cz_free(void *p);
 void *cz_memalign(size_t align, size_t size);
+/* These bytes and no others (addr: a multiple of 32), for code that is linked to an address; NULL if any is in use.  The heap
+ * fills from below, so its upper end is free the longest.  Not for small pieces: it looks at all free blocks that are as large. */
+void *cz_alloc_at(uintptr_t addr, size_t size);
 
 typedef struct {
     size_t total, used, free, largest_free, peak_used;

@@ -1,0 +1,20 @@
+<!doctype html><meta charset=utf-8><title>The source of functions</title><script src="../kit.js"></script>
+<script src="source.js"></script>
+<script>
+// MediaWiki keeps the text of its modules in localStorage this way and runs them from there at the next visit.
+kit.run(function script() {
+    kit.is("a function", String(keeps), 'function keeps(a, b) { /* \u3042 */ return a + "\u{1f600}" + b; }');
+    kit.is("inner ones", [String(outer()), String(outer().call())], ["function () { return x => [x, {y: x}]; }", "x => [x, {y: x}]"]);
+    kit.is("a class", String(Thing), "class Thing { #p = 1; get p() { return this.#p; } }");
+    kit.is("an accessor", String(Object.getOwnPropertyDescriptor(Thing.prototype, "p").get), "get p() { return this.#p; }");
+    kit.is("of this page", String(() => 1 + 1), "() => 1 + 1");
+    kit.ok("built in", /\[native code\]/.test(String(Math.max)) && /\[native code\]/.test(String(document.createElement)));
+}, function stored() {
+    localStorage.setItem("module", "(" + String(keeps) + ")");
+    kit.is("runs from the store", (0, eval)(localStorage.getItem("module"))("p", "q"), keeps("p", "q"));
+    localStorage.removeItem("module");
+}, async function modules() {
+    const {f} = await import("./source-module.js");
+    kit.is("of a module", [String(f), String(f())], ["function f() { return async () => 7; }", "async () => 7"]);
+});
+</script>

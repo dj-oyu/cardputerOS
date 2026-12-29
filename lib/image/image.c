@@ -3,22 +3,13 @@
  * Portable: tests/host/image builds this file with a small shim.          */
 #include <string.h>
 #include <stdlib.h>
+#include <cz/away.h>
 #include <cz/kernel.h>
 #include <cz/vfs.h>
 #include <cz/image.h>
 
-/* Give up the CPU every 4 ms of decoding: other threads (the music player
- * filling the audio buffer, the UI) keep running while a picture decodes. */
-static u64 img_last_yield;
-static void img_yield(void)
-{
-    u64 now = cz_time_us();
-    if (now - img_last_yield >= 4000) {
-        cz_yield();
-        img_last_yield = cz_time_us();
-    }
-}
-
+/* A picture is decoded on another core if there is one (cz_away()): from here on nothing of the kernel but the heap and
+ * cz_breathe(), which also lets the other threads run while it decodes on core 0. */
 #define STBI_ONLY_JPEG
 #define STBI_ONLY_PNG
 #define STBI_ONLY_BMP
@@ -29,7 +20,7 @@ static void img_yield(void)
 #define STBI_NO_THREAD_LOCALS
 #define STBI_ASSERT(x) ((void)0)
 #define STBI_MAX_DIMENSIONS 16384
-#define STBI_YIELD() img_yield()
+#define STBI_YIELD() cz_breathe()
 #if defined(__aarch64__) && !defined(CZ_HOST_TEST)
 #define STBI_NEON
 #endif
@@ -122,15 +113,14 @@ static int scale(const u8 *src, int sw, int sh, int comp, int tw, int th, u16 bg
             u32 n = (u32)(x1 - x0) * (u32)(y1 - y0);
             out[ox] = rgb565((acc[3 * ox] + n / 2) / n, (acc[3 * ox + 1] + n / 2) / n, (acc[3 * ox + 2] + n / 2) / n);
         }
-        img_yield();
+        cz_breathe();
     }
     free(xb);
     free(acc);
     return 0;
 }
 
-int cz_image_decode_fit(const void *data, size_t len, int max_w, int max_h, bool upscale, u16 bg,
-                        cz_image_t *out)
+static int decode_fit(const void *data, size_t len, int max_w, int max_h, bool upscale, u16 bg, cz_image_t *out)
 {
     if (!out)
         return -CZ_EINVAL;
@@ -147,7 +137,6 @@ int cz_image_decode_fit(const void *data, size_t len, int max_w, int max_h, bool
         return -CZ_ENOSPC;
     }
     int want = comp == 2 || comp == 4 ? 4 : 3;
-    img_last_yield = cz_time_us();
     int w, h, c;
     u8 *px = stbi_load_from_memory(data, (int)len, &w, &h, &c, want);
     if (!px) {
@@ -181,6 +170,19 @@ int cz_image_decode_fit(const void *data, size_t len, int max_w, int max_h, bool
     out->src_w = w;
     out->src_h = h;
     return 0;
+}
+
+typedef struct { const void *data; size_t len; int max_w, max_h; bool upscale; u16 bg; cz_image_t *out; } fit_t;
+static int fit(void *arg)
+{
+    const fit_t *f = arg;
+    return decode_fit(f->data, f->len, f->max_w, f->max_h, f->upscale, f->bg, f->out);
+}
+
+int cz_image_decode_fit(const void *data, size_t len, int max_w, int max_h, bool upscale, u16 bg, cz_image_t *out)
+{
+    fit_t f = { data, len, max_w, max_h, upscale, bg, out };
+    return cz_away(fit, &f, 48u << 10);
 }
 
 int cz_image_load_fit(const char *path, int max_w, int max_h, bool upscale, u16 bg, cz_image_t *out)

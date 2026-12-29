@@ -60,8 +60,10 @@ static bool file_matches(const char *path, u64 size, const u8 sha[32])
     cz_sha256_init(&c);
     u8 *buf = malloc(4096), got[32];
     ssize_t r = buf ? 1 : -1;
-    while (buf && (r = cz_read(f, buf, 4096)) > 0)
+    while (buf && (r = cz_read(f, buf, 4096)) > 0) {
         cz_sha256_update(&c, buf, (size_t)r);
+        cz_yield();                      /* a package with the compiler has 40 MB */
+    }
     cz_close(f);
     free(buf);
     cz_sha256_final(&c, got);

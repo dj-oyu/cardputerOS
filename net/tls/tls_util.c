@@ -4,6 +4,7 @@
 #include <cz/kernel.h>
 #include <stdlib.h>
 #include <string.h>
+#include <cz/smp.h>
 #include "tls_priv.h"
 
 /* ---- X.509 engine that checks nothing -------------------------------------------- */
@@ -291,6 +292,52 @@ const char *tls_suite_name(unsigned suite)
     return "?";
 }
 
-/* br_ec_all_m31 picks the 64-bit P-256 and X25519 code itself when the
+/* ---- public-key arithmetic ----
+ * br_ec_all_m31 picks the 64-bit P-256 and X25519 code itself when the
  * compiler has __int128 (BR_INT128, aarch64 GCC); P-384 / P-521 use i31. */
-const br_ec_impl *tls_ec_impl(void) { return &br_ec_all_m31; }
+static const br_ec_impl *const ec = &br_ec_all_m31;
+
+/* The slow parts of a handshake (P-384 and long RSA keys take tens of ms) go to another core while the thread waits. */
+#define FAR(ret, name, ...) typedef struct { __VA_ARGS__; ret r; } name##_t; static void name##_far(void *p)
+#define GO(name, ...) name##_t a = { __VA_ARGS__, 0 }; cz_offload(name##_far, &a); return a.r
+
+FAR(uint32_t, mul, unsigned char *g; size_t glen; const unsigned char *x; size_t xlen; int curve)
+{ mul_t *a = p; a->r = ec->mul(a->g, a->glen, a->x, a->xlen, a->curve); }
+static uint32_t mul(unsigned char *g, size_t glen, const unsigned char *x, size_t xlen, int curve) { GO(mul, g, glen, x, xlen, curve); }
+
+FAR(size_t, mulgen, unsigned char *to; const unsigned char *x; size_t xlen; int curve)
+{ mulgen_t *a = p; a->r = ec->mulgen(a->to, a->x, a->xlen, a->curve); }
+static size_t mulgen(unsigned char *to, const unsigned char *x, size_t xlen, int curve) { GO(mulgen, to, x, xlen, curve); }
+
+FAR(uint32_t, muladd, unsigned char *g; const unsigned char *b; size_t len; const unsigned char *x; size_t xlen; const unsigned char *y; size_t ylen; int curve)
+{ muladd_t *a = p; a->r = ec->muladd(a->g, a->b, a->len, a->x, a->xlen, a->y, a->ylen, a->curve); }
+static uint32_t muladd(unsigned char *g, const unsigned char *b, size_t len, const unsigned char *x, size_t xlen, const unsigned char *y, size_t ylen, int curve)
+{ GO(muladd, g, b, len, x, xlen, y, ylen, curve); }
+
+FAR(uint32_t, ecdsa, const void *hash; size_t hlen; const br_ec_public_key *pk; const void *sig; size_t slen)
+{ ecdsa_t *a = p; a->r = br_ecdsa_vrfy_asn1_get_default()(ec, a->hash, a->hlen, a->pk, a->sig, a->slen); }
+uint32_t tls_ecdsa_vrfy(const br_ec_impl *impl, const void *hash, size_t hlen, const br_ec_public_key *pk, const void *sig, size_t slen)
+{ (void)impl; GO(ecdsa, hash, hlen, pk, sig, slen); }
+
+FAR(uint32_t, rsa, const unsigned char *x; size_t xlen; const unsigned char *oid; size_t hlen; const br_rsa_public_key *pk; unsigned char *out)
+{ rsa_t *a = p; a->r = br_rsa_pkcs1_vrfy_get_default()(a->x, a->xlen, a->oid, a->hlen, a->pk, a->out); }
+uint32_t tls_rsa_vrfy(const unsigned char *x, size_t xlen, const unsigned char *oid, size_t hlen, const br_rsa_public_key *pk, unsigned char *out)
+{ GO(rsa, x, xlen, oid, hlen, pk, out); }
+
+FAR(uint32_t, pss, const unsigned char *x; size_t xlen; const br_hash_class *h; const void *hash; size_t salt; const br_rsa_public_key *pk)
+{ pss_t *a = p; a->r = br_rsa_pss_vrfy_get_default()(a->x, a->xlen, a->h, a->h, a->hash, a->salt, a->pk); }
+uint32_t tls_pss_vrfy(const unsigned char *x, size_t xlen, const br_hash_class *h, const void *hash, size_t salt, const br_rsa_public_key *pk)
+{ GO(pss, x, xlen, h, hash, salt, pk); }
+
+const br_ec_impl *tls_ec_impl(void)
+{
+    static br_ec_impl far;
+    if (!far.mul) {
+        br_ec_impl e = *ec;
+        e.mul = mul;
+        e.mulgen = mulgen;
+        e.muladd = muladd;
+        far = e;
+    }
+    return &far;
+}

@@ -17,7 +17,7 @@ module zclaw {
     "help" -> Map("Right" -> "help", "Left" -> "help", "type" -> "avatar", "Tab" -> "home"),
     "sending" -> Map("reply" -> "avatar", "voice" -> "speaking", "error" -> "avatar", "Esc" -> "avatar", "Tab" -> "home"),
     "speaking" -> Map("Esc" -> "avatar", "done" -> "avatar", "Enter:message" -> "sending", "Tab" -> "home"),
-    "working" -> Map("tool:ask" -> "gate", "tool:auto" -> "working", "tool:read" -> "working", "Esc" -> "stop", "Tab" -> "home", "done" -> "avatar", "error" -> "avatar"),
+    "working" -> Map("tool:ask" -> "gate", "tool:auto" -> "working", "tool:read" -> "working", "tool:site" -> "gate", "Esc" -> "stop", "Tab" -> "home", "done" -> "avatar", "error" -> "avatar"),
     "stop" -> Map("yes" -> "avatar", "no" -> "working"),
     "gate" -> Map("y" -> "working", "n" -> "avatar", "Enter" -> "gate", "Esc" -> "gate", "Right" -> "gate", "Left" -> "gate", "Tab" -> "home"),
     "confirm" -> Map("y:create" -> "working", "y:edit" -> "proposing", "n" -> "avatar", "Enter" -> "confirm", "Esc" -> "confirm", "Tab" -> "home"),
@@ -31,10 +31,25 @@ module zclaw {
     "failed" -> Map("Esc" -> "home"),
     "home" -> Map("Tab" -> "loading", "icon" -> "loading", "CtrlH" -> "history", "CtrlK:file" -> "fileMenu",
       "CtrlK:repo" -> "repo", "CtrlO" -> "editor", "F5:ready" -> "homeSketch", "settings" -> "settings",
-      "installed" -> "app", "tour" -> "tour", "editor" -> "standalone", "Tab:move" -> "home"),
+      "installed" -> "app", "tour" -> "tour", "editor" -> "standalone", "web" -> "web", "Tab:move" -> "home"),
     "homeSketch" -> Map("Esc" -> "home"),
     "tour" -> Map("ask" -> "working", "Esc" -> "home"),
     "app" -> Map("Esc" -> "home"),
+    // The Web app (lib/web). "Esc" goes a page back, "Esc:first" is Esc on the first one.
+    "web" -> Map("Esc" -> "webLoading", "Esc:first" -> "home", "Esc:posted" -> "webResend", "G" -> "webAddress", "R" -> "webLoading",
+      "R:posted" -> "webResend", "I" -> "webLoading", "Enter:link" -> "webLoading", "Enter:field" -> "webField", "Enter:plainForm" -> "webPlain",
+      "S" -> "webSave", "A:ready" -> "webAsk", "A:refused" -> "webNotice", "A:busy" -> "webNotice"),
+    "webAddress" -> Map("Esc" -> "web", "Enter" -> "webLoading", "Enter:empty" -> "web"),
+    "webLoading" -> Map("Esc" -> "web", "done" -> "web", "error" -> "webNotice"),
+    "webNotice" -> Map("Esc" -> "web", "Enter" -> "web"),
+    "webField" -> Map("Esc" -> "web", "type" -> "webField", "Enter" -> "webLoading", "Enter:plainForm" -> "webPlain"),
+    "webPlain" -> Map("yes" -> "webLoading", "no" -> "web", "Esc" -> "web"),
+    "webResend" -> Map("yes" -> "webLoading", "no" -> "web", "Esc" -> "web"),
+    "webSave" -> Map("Esc" -> "web", "select" -> "webSaving"),
+    "webSaving" -> Map("Esc" -> "web", "done" -> "web", "error" -> "webNotice"),
+    "webAsk" -> Map("Esc" -> "web", "Enter" -> "webSend"),
+    "webSend" -> Map("yes" -> "webClosing", "no" -> "web", "Esc" -> "web"),
+    "webClosing" -> Map("closed" -> "sending"),
     "history" -> Map("Esc" -> "@origin", "Enter:task" -> "events", "empty" -> "history"),
     "events" -> Map("Esc" -> "history", "Left" -> "events", "Right" -> "events", "Enter" -> "detail",
       "K:patch" -> "patch", "CtrlK:file" -> "fileMenu", "CtrlO" -> "editor", "stale" -> "events"),
@@ -103,11 +118,23 @@ module zclaw {
   }
 
   pure val jobs = Set("sending", "working", "gate", "speaking", "proposing", "review", "last")
+  // The Web app, opened while ZClaw may have work or an edit in the background: too deep to be met by chance from the avatar.
+  action initWeb = {
+    nondet left = jobs.union(Set("")).oneOf()
+    all {
+      page' = "web", origin' = "avatar", caller' = "avatar", split' = true,
+      mode' = 0, pending' = left, safe' = true
+    }
+  }
+
+  // Running work, and edits that the user has not decided on, which a new request would drop.
+  pure val kept = Set("sending", "working", "gate", "proposing", "review", "last")
   pure val fromHome = Set("Tab", "CtrlH", "CtrlK:repo", "CtrlK:file", "CtrlO", "F5:ready")
   def allowed(k: str): bool = all {
     page != "home" or not(fromHome.contains(k)) or split,
     page != "home" or not(Set("Tab:move","icon").contains(k)) or not(split),
     page != "home" or k != "tour" or pending == "",
+    k != "A:ready" or not(kept.contains(pending)), k != "A:busy" or kept.contains(pending),
     k != "Enter:ask" or mode == 1, k != "Enter:autoEdit" or mode == 2,
     k != "tool:auto" or mode == 2, k != "tool:ask" or mode == 1
   }
@@ -115,6 +142,7 @@ module zclaw {
     nondet k = routes.get(page).keys().filter(x => allowed(x)).union(Set("Home","finish")).oneOf()
     val dest = if (k == "Home") "home" else if (k == "finish") page else routes.get(page).get(k)
     val resume = dest == "avatar" and pending != "" and k != "finish"
+    // Home while the page is closed: its question is sent, and ZClaw stays in the background.
     val target = if (dest == "@origin") origin else if (dest == "@caller") caller
       else if (resume) pending else dest
     all {
@@ -125,6 +153,7 @@ module zclaw {
       mode' = if (k == "ShiftTab") (mode+1)%3
         else if (Set("Enter:select","Enter:clear").contains(k) or (target == "avatar" and page != "avatar")) 0 else mode,
       pending' = if (resume or (k == "finish" and Set("working","sending","speaking","proposing").contains(pending))) ""
+        else if (page == "webClosing") (if (k == "Home") "sending" else if (k == "finish") pending else "")
         else if (target == "home" and jobs.contains(page)) page else pending,
       safe' = all {
         k != "Home" or target == "home",
@@ -136,6 +165,11 @@ module zclaw {
         page != "history" or k != "Esc" or target == origin,
         page != "fileMenu" or k != "Esc" or target == caller,
         page != "home" or k != "Tab" or split,
+        // The text of a page leaves the device only after a yes, and costs no edit or running work.
+        target != "webClosing" or page == "webClosing" or (page == "webSend" and k == "yes"),
+        target != "sending" or not(page == "webClosing") or not(kept.contains(pending)),
+        page != "webClosing" or k != "Home" or not(kept.contains(pending)),
+        k != "tool:site" or target == "gate",
         page != "loading" or not(Set("ShiftTab","Enter","CtrlO").contains(k)) or target == "loading"
       }
     }

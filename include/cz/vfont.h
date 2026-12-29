@@ -58,3 +58,6 @@ bool cz_vfont_glyph(cz_vfont_t *f, u32 cp, int px, cz_vglyph_t *g);
 /* Advance of cp at px in 1/64 px (0 when missing), from the cache too. */
 i32  cz_vfont_advance64(cz_vfont_t *f, u32 cp, int px);
 bool cz_vfont_has(cz_vfont_t *f, u32 cp);
+/* Path of the file for CZ_VFONT_CJK (setting font.cjk, else the first face in
+ * the fonts folder that is not DejaVu); false if there is none. */
+bool cz_vfont_cjk_path(char *path, size_t n);

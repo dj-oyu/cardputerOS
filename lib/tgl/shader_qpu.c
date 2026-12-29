@@ -15,8 +15,8 @@
 
 enum { MAX_WORDS = V3D_QS_MAX_WORDS, NO_REG = -1, FLAGS_ONLY = -2 };
 
-typedef struct { i32 from, to; i16 reg; u8 not_r2, acc; u16 in_a, in_b; } life_t;
-typedef struct { u8 sf, ask; } flag_t;      /* sets the flags for a later one; asks for them itself */
+typedef struct { i32 from, to; i16 reg; u8 not_r2, straight, sfu_free; u16 first; } life_t;
+typedef struct { u8 sf, ask; u16 next; } flag_t;      /* sets the flags for a later one; asks for them itself */
 
 typedef struct {
     sl_ins_t *s;                            /* a copy, with constants in registers */
@@ -24,6 +24,9 @@ typedef struct {
     const u32 *k;
     life_t *v;
     flag_t *f;
+    i32 hoisted;
+    bool reuse;
+    u32 block;
 } qc_t;
 
 #define operands sl_reads
@@ -35,6 +38,15 @@ static bool sfu(const sl_ins_t *s) { return s->op >= SL_RCP && s->op <= SL_LOG2;
  * get a register for the whole program. */
 static void hoist(qc_t *q, u32 nk, i32 most)
 {
+    /* Short programs can afford the live range even for
+     * a constant used twice. Keep the stronger filter under pressure. */
+    u32 threshold = q->n <= 192 ? 1 : 2;
+#ifdef CZ_JIT_SEARCH
+    extern unsigned jit_constants;
+    if (jit_constants == 1) threshold = 3 - threshold;
+    if (jit_constants == 2) threshold = 4;
+    if (jit_constants == 3) most = CZ_MIN(most, 8);
+#endif
     u32 use[1024] = { 0 }, w = 1, d = 0, stack[64];
     for (i32 i = 0; i < q->n; i++) {
         if (!(i & 127)) cz_yield();
@@ -51,10 +63,12 @@ static void hoist(qc_t *q, u32 nk, i32 most)
     i32 got = 0;
     for (; got < most; got++) {
         i32 best = -1;
-        for (u32 i = 0; i < nk; i++) if (reg[i] < 0 && use[i] > 2 && qs_simm_of(q->k[i]) < 0 && (best < 0 || use[i] > use[best])) best = (i32)i;
+        for (u32 i = 0; i < nk; i++) if (reg[i] < 0 && use[i] > threshold && qs_simm_of(q->k[i]) < 0 && (best < 0 || use[i] > use[best])) best = (i32)i;
         if (best < 0) break;
         reg[best] = q->nv++;
     }
+    q->hoisted = got;
+    if (!got) return;
     memmove(q->s + at + got, q->s + at, (size_t)(q->n - at) * sizeof(*q->s));
     q->n += got;
     for (i32 i = at + got; i < q->n; i++) {
@@ -156,10 +170,45 @@ static void lives(qc_t *q)
     }
 }
 
-/* false: too few registers.  *peak: how many values there were. */
-static bool allocate(qc_t *q, i32 *peak)
+/* Only the later-defined operand of a pair can see an assigned partner.
+ * Index those uses once instead of scanning each live range. Links are
+ * one-based (the frontend caps IR at 12000 plus a small prologue). */
+static void partners(qc_t *q)
 {
+    i32 boundary = q->n, special = q->n;
+    for (i32 i = q->n - 1; i >= 0; --i) {
+        if (!(i & 127)) cz_yield();
+        const sl_ins_t *s = &q->s[i];
+        if (s->d >= 0 && q->v[s->d].from == i) {
+            life_t *v = &q->v[s->d];
+            v->straight = boundary > v->to;
+            v->sfu_free = special >= v->to;
+        }
+        if (edge(s)) boundary = i;
+        if (sfu(s) || s->op == SL_TEX) special = i;
+        i32 r[3];
+        if (operands(s, r) != 2 || s->a == s->b) continue;
+        i32 a = s->a, b = s->b;
+        if (a < 0 || (b >= 0 && q->v[b].from > q->v[a].from)) a = b;
+        if (a < 0) continue;
+        life_t *v = &q->v[a];
+        if (v->from < 0 || v->from >= i || i > v->to) continue;
+        q->f[i].next = v->first;
+        v->first = (u16)(i + 1);
+    }
+}
+
+/* false: too few registers.  *peak: how many values there were. */
+static bool allocate(qc_t *q, i32 *peak, unsigned bank_mask)
+{
+    if (q->n > 65535) return false;
     lives(q);
+    partners(q);
+    unsigned tie = 0;
+#ifdef CZ_JIT_SEARCH
+    extern u32 jit_pattern;
+    if (jit_pattern) bank_mask = jit_pattern - 1;
+#endif
     i32 held[32 * 2 + 3], now = 0;          /* A, B, r0-r2: who is in it       */
     memset(held, 0xff, sizeof(held));
     *peak = 0;
@@ -169,14 +218,9 @@ static bool allocate(qc_t *q, i32 *peak)
         if (s->d >= 0 && q->v[s->d].from == i && q->v[s->d].reg == NO_REG) {
             life_t *v = &q->v[s->d];
             i32 pa = 0, pb = 0;             /* partners in A, in B (or a small immediate) */
-            bool straight = true, sfu_free = true;
-            for (i32 j = i + 1; j <= v->to; j++) {
+            bool straight = v->straight, sfu_free = v->sfu_free;
+            for (i32 j = v->first - 1; j >= 0; j = q->f[j].next - 1) {
                 const sl_ins_t *t = &q->s[j];
-                i32 r[3];
-                const int m = operands(t, r);
-                if (edge(t)) straight = false;
-                if ((sfu(t) || t->op == SL_TEX) && j < v->to) sfu_free = false;
-                if (m != 2 || (t->a != s->d && t->b != s->d) || t->a == t->b) continue;
                 const i32 o = t->a == s->d ? t->b : t->a;
                 if (o < 0) { if (qs_simm_of(q->k[~o]) >= 0) pb++; }
                 else if (qa_is_ra(q->v[o].reg)) pa++;
@@ -195,8 +239,16 @@ static bool allocate(qc_t *q, i32 *peak)
             if (s->op == SL_VARY) straight = false;         /* reading them uses r0 and r1 */
             if (reg < 0 && straight && v->to - i <= 12)
                 for (int r = 0; r < 3 && reg < 0; r++) if (held[64 + r] < 0 && !(r == 2 && v->not_r2)) { held[64 + r] = s->d; now++; reg = QR_R0 + r; }
+            /* A tie is common for values whose partners have not been
+             * allocated yet. Spread those values across the two read ports
+             * to avoid scratch moves when they finally meet in an ALU. */
+            bool prefer_b = pa > pb;
+            if (reg < 0 && pa == pb) {
+                prefer_b = (bank_mask >> (tie % 8)) & 1;
+                tie++;
+            }
             for (int pass = 0; pass < 2 && reg < 0; pass++) {
-                const bool b = (pa > pb) ^ pass;
+                const bool b = prefer_b ^ pass;
                 for (int r = 0; r < 32 && reg < 0; r++) if (r != 15 && held[(b ? 32 : 0) + r] < 0) {
                     held[(b ? 32 : 0) + r] = s->d;
                     now++;
@@ -218,12 +270,27 @@ static int source(qc_t *q, qpu_asm_t *a, i32 r)     /* r3 holds at most one cons
     if (r >= 0) return q->v[r].reg;
     const int k = qs_simm_of(q->k[~r]);
     if (k >= 0) return QX_SIMM(k);
+    /* r3 is scratch, so a repeated literal only survives to its next
+     * use when neither pipe has overwritten it. Never look back through
+     * a control-flow boundary or past the assembler's output capacity. */
+    if (q->reuse && a->n <= a->cap) {
+        const u64 load = v3d_qpu_ldi(QPU_W_ACC3, false, QPU_COND_ALWAYS, q->k[~r]);
+        for (u32 j = a->n; j > q->block && a->n - j < 16; ) {
+            u64 w = a->buf[--j];
+            if (w == load) return QR_R3;
+            if (((w >> 38) & 63u) == QPU_W_ACC3 || ((w >> 32) & 63u) == QPU_W_ACC3) break;
+        }
+    }
     QX_LDU(QR_R3, q->k[~r]);
     return QR_R3;
 }
 static void copy(qc_t *q, qpu_asm_t *a, u32 cond, int d, i32 r)
 {
-    if (r < 0) qa_ldi_u32(a, cond, d, q->k[~r]);
+    if (r < 0) {
+        int k = q->reuse ? qs_simm_of(q->k[~r]) : -1;
+        if (k >= 0) qx_mov(a, cond, d, QX_SIMM(k));
+        else qa_ldi_u32(a, cond, d, q->k[~r]);
+    }
     else if (q->v[r].reg != d) qx_mov(a, cond, d, q->v[r].reg);
 }
 
@@ -248,9 +315,10 @@ static void byte_of_r4(qpu_asm_t *a, u32 k, int to)
     qa_raw(a, v3d_qpu_msf(&i), wr_a, wr_b, false);
 }
 
-static void emit(qc_t *q, qpu_asm_t *a)
+static void emit(qc_t *q, qpu_asm_t *a, bool conditional)
 {
     bool alpha = false;
+    q->block = 0;
     static const u8 op_of[] = { [SL_FADD] = QPU_OP_ADD_FADD, [SL_FSUB] = QPU_OP_ADD_FSUB, [SL_FMIN] = QPU_OP_ADD_FMIN, [SL_FMAX] = QPU_OP_ADD_FMAX,
                                 [SL_MAXABS] = QPU_OP_ADD_FMAXABS, [SL_FTOI] = QPU_OP_ADD_FTOI, [SL_ITOF] = QPU_OP_ADD_ITOF, [SL_IADD] = QPU_OP_ADD_ADD,
                                 [SL_AND] = QPU_OP_ADD_AND, [SL_OR] = QPU_OP_ADD_OR, [SL_XOR] = QPU_OP_ADD_XOR };
@@ -284,6 +352,12 @@ static void emit(qc_t *q, qpu_asm_t *a)
             break;
         case SL_BYTE: byte_of_r4(a, s->cc, to); break;
         case SL_ALPHA:
+            if (conditional && i == q->n - 3) {
+                /* The following colour pack leaves the condition flags intact. */
+                const int x = source(q, a, s->a);
+                qx_alu(a, false, QPU_OP_ADD_OR, QPU_COND_ALWAYS, true, QR_NOP, x, x);
+                break;
+            }
             qx_mov(a, QPU_COND_ALWAYS, QR_R3, source(q, a, s->a));
             qa_raw(a, v3d_qpu_pack_lane(QPU_MUX_R3, 3), -1, -1, false);
             alpha = true;
@@ -317,13 +391,99 @@ static void emit(qc_t *q, qpu_asm_t *a)
             qx_alu(a, false, op_of[s->op], QPU_COND_ALWAYS, q->f[i].sf, to, x, y);
         }
         }
+        if (edge(s)) q->block = a->n;
     }
     qa_nop(a, QPU_SIG_SB_WAIT);
-    qa_raw(a, v3d_qpu_write_tlb_z(QPU_SIG_NONE), -1, -1, false);
-    qa_raw(a, v3d_qpu_write_tlb_color(QPU_SIG_NONE), -1, -1, false);
+    if (conditional) {
+        v3d_fx_out(a, QPU_W_TLB_Z, QRB(15), QPU_COND_ZS);
+        v3d_fx_out(a, QPU_W_TLB_COLOR_ALL, QR_R2, QPU_COND_ZS);
+    } else {
+        qa_raw(a, v3d_qpu_write_tlb_z(QPU_SIG_NONE), -1, -1, false);
+        qa_raw(a, v3d_qpu_write_tlb_color(QPU_SIG_NONE), -1, -1, false);
+    }
     qa_nop(a, QPU_SIG_PROG_END);
     qa_nop(a, QPU_SIG_NONE);
     qa_raw(a, v3d_qpu_sb_unlock(), -1, -1, false);
+}
+
+/* Use the same dual-issue scheduler as fullscreen programs for straight-line
+ * arithmetic. It pairs independent operations without changing FP order.
+ * Keep TMU FIFO traffic, discard and control flow on their existing path.
+ * The scheduler can grow a program and has no capacity argument, so never
+ * schedule directly into the smaller linked-stage buffer. */
+static u32 pack_arithmetic(const sl_ins_t *ins, u32 n, u64 *code, u32 words)
+{
+    bool mul = false;
+    for (u32 i = 0; i < n; ++i) {
+        if (edge(&ins[i]) || ins[i].op == SL_TEX) return words;
+        if (ins[i].op == SL_FMUL) mul = true;
+    }
+    if (!mul || words > V3D_QS_MAX_WORDS) return words;
+    u64 *scratch = cz_malloc(V3D_QS_MAX_WORDS * sizeof(*scratch));
+    if (!scratch) return words;
+    memcpy(scratch, code, words * sizeof(*code));
+    u32 packed = cz_v3d_pack(scratch, words);
+    if (packed && packed < words) {
+        memcpy(code, scratch, packed * sizeof(*code));
+        words = packed;
+    }
+    cz_free(scratch);
+    return words;
+}
+
+/* Acquire the scoreboard at the depth write and signal thread end with
+ * the colour write from r2. Both end delay slots stay intact. Only match
+ * standalone writes after scheduling, never a dual-issued operation. */
+static u32 compact_tlb_tail(u64 *code, u32 n, bool fullscreen)
+{
+    if (n < 7 || code[n-1] != v3d_qpu_sb_unlock() ||
+        code[n-2] != v3d_qpu_nop(QPU_SIG_NONE) ||
+        code[n-3] != v3d_qpu_nop(QPU_SIG_PROG_END) ||
+        code[n-4] != v3d_qpu_write_tlb_color(QPU_SIG_NONE)) return n;
+    u32 z = n - 5;
+    if (n >= 8 && code[z-1] == v3d_qpu_nop(QPU_SIG_SB_WAIT) &&
+        code[z] == v3d_qpu_write_tlb_z(QPU_SIG_NONE)) {
+        --z;
+    } else if (code[z] != v3d_qpu_write_tlb_z(QPU_SIG_SB_WAIT)) return n;
+    /* v3d_user_check requires at least eight words. No branch relocation
+     * is necessary if all delay slots precede the tail and every target
+     * is at or before its first word (the same scoreboard acquisition). */
+    if (fullscreen && z + 4 < 8) return n;
+    for (u32 i = 0; i < z; i++) {
+        if ((code[i] >> 60) != 15u) continue;
+        if (!fullscreen || i + 4 > z) return n;
+        const i32 rel = (i32)(u32)code[i];
+        const i32 target = (i32)i + 4 + rel / 8;
+        if (rel % 8 || target < 0 || target > (i32)z) return n;
+    }
+    code[z] = v3d_qpu_write_tlb_z(QPU_SIG_SB_WAIT);
+    code[z+1] = v3d_qpu_write_tlb_color(QPU_SIG_PROG_END);
+    code[z+2] = v3d_qpu_nop(QPU_SIG_NONE);
+    code[z+3] = v3d_qpu_sb_unlock();
+    return z + 4;
+}
+
+/* Linked stage programs already have their per-draw inputs in FIFO order.
+ * Keep the allocator, flag analysis and instruction emitter shared with
+ * fullscreen shaders. No screen-space hoisting or synthetic inputs. */
+u32 sl_qpu_fragment(sl_ins_t *ins, u32 n, u32 nv, const u32 *k, bool conditional,
+                    u64 *code, u32 cap)
+{
+    qc_t q = { .s = ins, .n = (i32)n, .nv = (i32)nv, .k = k };
+    q.f = cz_malloc(n * sizeof(*q.f));
+    q.v = cz_malloc((nv + 1) * sizeof(*q.v));
+    qpu_asm_t a = { code, 0, cap, -1, -1, 0 };
+    if (q.f && q.v) {
+        i32 peak;
+        flags(&q);
+        if (allocate(&q, &peak, 0)) emit(&q, &a, conditional);
+    }
+    cz_free(q.v);
+    cz_free(q.f);
+    if (!a.n || a.n > cap) return 0;
+    if (conditional) return a.n;
+    u32 words = pack_arithmetic(ins, n, code, a.n);
+    return compact_tlb_tail(code, words, false);
 }
 
 /* p->ins as instructions with room for `cap` words: the words, or 0 without registers enough. */
@@ -335,9 +495,30 @@ static u32 build(qc_t *q, const sl_prog_t *p, bool round, i32 most, u64 *code, u
     if (round) round_bytes(q, p->nk);
     hoist(q, p->nk, most);
     flags(q);
-    if (!allocate(q, peak)) return 0;
+    /* Use IR length as a cheap estimate before scheduling, without a second
+     * pack. Target the region just over 16 KiB, allowing up to one third
+     * of the operations to share a word. Retain the old allocation on
+     * code overflow only. Both orders try all 62 bank registers, so
+     * changing the preference cannot fix register exhaustion. */
+    enum { FETCH_WORDS = 16 * 1024 / sizeof(u64) };
+    /* Keep adjacent values in groups of four on medium programs. Near
+     * the fetch budget, alternate pairs of ties to limit extra moves. */
+    unsigned bank_mask = q->n > FETCH_WORDS && q->n <= FETCH_WORDS * 3 / 2 ? 0xccu :
+                        q->n >= 256 && q->n <= FETCH_WORDS ? 0x0fu : 0;
+    /* Offline cycle search on textured programs. For each size class
+     * reject any mask increasing predicted cycles, words or peak lines
+     * on a calibration case. Only preference ties are affected. */
+    if (p->lookups && q->n >= 128 && q->n <= FETCH_WORDS * 3 / 2)
+        bank_mask = q->n < 512 ? 0x07u : q->n <= FETCH_WORDS ? 0xe9u : 0xa9u;
     qpu_asm_t a = { code, 0, cap, -1, -1, 0 };
-    emit(q, &a);
+    q->reuse = q->n >= 512;
+    if (!allocate(q, peak, bank_mask)) return 0;
+    emit(q, &a, false);
+    if (bank_mask && a.n > cap) {
+        a = (qpu_asm_t){ code, 0, cap, -1, -1, 0 };
+        if (!allocate(q, peak, 0)) return 0;
+        emit(q, &a, false);
+    }
     return a.n;
 }
 
@@ -361,12 +542,19 @@ static u32 pack_code(u64 *code, u32 n, bool background)
     if (background && n >= 256) {
         pack_job_t job = { code, n };
         cz_parallel_for(2, pack_unit, &job);
-        return job.n;
+        return compact_tlb_tail(code, job.n, true);
     }
 #else
     (void)background;
 #endif
-    return cz_v3d_pack(code, n);
+    return compact_tlb_tail(code, cz_v3d_pack(code, n), true);
+}
+
+/* Lower the budget to the first multiple of four that actually changes
+ * the emitted IR. Retrying 24,20,16,12 for ten hoisted values is identical. */
+static i32 fewer_constants(const qc_t *q)
+{
+    return q->hoisted ? (q->hoisted - 1) & ~3 : -1;
 }
 
 bool sl_qpu_build(sl_prog_t *p, tgl_error_t *err, bool background)
@@ -390,7 +578,7 @@ bool sl_qpu_build(sl_prog_t *p, tgl_error_t *err, bool background)
         for (u32 k = 0; !ok && memory && k < CZ_ARRAY_SIZE(steps); k++) {
           if (!(memory = sl_tidy(p, steps[k].frame, steps[k].loops))) break;
           at = k;
-          for (i32 most = MOST; !ok && most >= steps[k].most; most -= 4) ok = (n = build(&q, p, p->lookups != 0, most, p->code, MAX_WORDS, &peak)) != 0;
+          for (i32 most = MOST; !ok && most >= steps[k].most; most = fewer_constants(&q)) ok = (n = build(&q, p, p->lookups != 0, most, p->code, MAX_WORDS, &peak)) != 0;
         }
         if (!memory) strlcpy(err->msg, "out of memory", sizeof(err->msg));
         else if (ok && p->cost > SL_MAX_COST) {
@@ -408,7 +596,7 @@ bool sl_qpu_build(sl_prog_t *p, tgl_error_t *err, bool background)
         u64 *plain = ok && p->lookups ? cz_malloc(MAX_WORDS * sizeof(u64)) : NULL;
         if (plain) {
             n = 0;
-            for (i32 most = MOST; !n && most >= steps[at].most; most -= 4) n = build(&q, p, false, most, plain, MAX_WORDS, &peak);
+            for (i32 most = MOST; !n && most >= steps[at].most; most = fewer_constants(&q)) n = build(&q, p, false, most, plain, MAX_WORDS, &peak);
             if (n && n <= MAX_WORDS && (p->plain = cz_malloc((n = pack_code(plain, n, background)) * sizeof(u64)))) {
                 memcpy(p->plain, plain, n * sizeof(u64));
                 p->plain_words = n;

@@ -38,7 +38,7 @@
     B(tls_connect) B(tls_read) B(tls_write) B(tls_flush) N(tls_info)                    \
     /* the V3D */                                                                       \
     B(gpu_open) B(gpu_mem) B(gpu_draw) B(gpu_rt) B(gpu_shader) B(gpu_pass)              \
-    B(gpu_tex) B(gpu_tex_write) N(gpu_show)
+    B(gpu_tex) B(gpu_tex_write) N(gpu_show) N(gpu_allowed) B(gpu_ssbo) B(gpu_link) B(gpu_linked)
 
 #define USYS_ENUM(n) USYS_##n,
 enum { USYS_LIST(USYS_ENUM, USYS_ENUM) USYS_COUNT };
@@ -93,7 +93,9 @@ typedef struct {
 typedef struct { bool present, streaming; char sensor[16]; u16 raw_w, raw_h, width, height; u8 format, fps; } us_cam_t;
 typedef struct { bool present; char name[16], mag[16]; int accel_g, gyro_dps, odr_hz; } us_imu_t;
 /* Pictures and vertices are in memory the app and the V3D both see (gpu_mem): a frame says where, nothing is copied. */
-enum { GPU_MEM_PICTURE, GPU_MEM_VERTS };
+/* STREAM and SURFACE use cached private pages, respectively input and
+ * output of linked draws only. The original two kinds remain uncached. */
+enum { GPU_MEM_PICTURE, GPU_MEM_VERTS, GPU_MEM_STREAM, GPU_MEM_SURFACE };
 enum { GPU_TEX_NEW, GPU_TEX_TARGET, GPU_TEX_FREE, GPU_TEX_LEVELS, GPU_TEX_PIXEL, GPU_TEX_BUILD };
 typedef struct {
     u64 draws, out;                   /* cz_v3d_gl_draw_t[num_draws], the picture */
@@ -120,5 +122,15 @@ typedef struct {
     cz_v3d_stats_t stats;             /* out */
 } us_gpu_pass_t;
 typedef struct { u64 px; int tex; u32 level, x, y, w, h, stride; } us_gpu_tex_t;
+/* gpu_link takes two NUL-terminated GLSL sources and returns a positive
+ * process-local program handle. gpu_linked accepts no raw code or bus pointers. */
+enum { GPU_LINK_SOURCE = 4096, GPU_LINK_VALUES = 64 };
+typedef struct {
+    u64 vertices, out;               /* distinct gpu_mem regions */
+    u64 vu, fu;                      /* GPU_LINK_VALUES scalar words each */
+    u32 handle, stride, count, w, h, clear, faces, retain;
+    u16 clip_x, clip_y, clip_w, clip_h; /* top-down, four zeros for full surface */
+    cz_v3d_stats_t stats;            /* out */
+} us_gpu_linked_t;
 /* Longest single wait of the calls that cannot be cut short; libcz goes on until its own time is up. */
 #define US_SLICE_MS 1000

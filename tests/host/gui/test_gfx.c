@@ -388,6 +388,38 @@ static void test_blits(void)
     cz_gfx_blit_key(0, 0, 4, 3, img, 0xF81F);
     CHECK(px(1, 1) == 0x0101 && px(2, 1) == 7);
     reset();
+    u16 wide[2 * 71];
+    for (int i = 0; i < 142; ++i) wide[i] = i % 3 ? i+1 : 0xf81f;
+    cz_gfx_blit_key(-2, 1, 71, 2, wide, 0xf81f);
+    for (int y = 0; y < 2; ++y)
+        for (int x = 0; x < 69; ++x) {
+            int i = 71*y + x + 2;
+            CHECK(px(x, y+1) == (i % 3 ? i+1 : 0));
+        }
+    CHECK(px(69, 1) == 0);
+    /* Successive 32-pixel transparent, opaque and mixed blocks with
+     * unaligned edges. Exercise both halves of the 64-pixel loop. */
+    u16 spans[163];
+    for (int pass = 0; pass < 2; ++pass) {
+        u16 key = pass ? 0xf81f : 0;
+        reset();
+        cz_gfx_fill_rect(0, 0, 165, 1, 0xaaaa);
+        for (int i = 0; i < 163; ++i) {
+            int type = (i / 32 + pass) % 3;
+            spans[i] = type == 0 || (type == 2 && i % 7) ? key : i + 1;
+        }
+        cz_gfx_blit_key(1, 0, 163, 1, spans, key);
+        for (int i = 0; i < 163; ++i)
+            CHECK(px(i+1, 0) == (spans[i] == key ? 0xaaaa : spans[i]));
+        CHECK(px(0, 0) == 0xaaaa && px(164, 0) == 0xaaaa);
+    }
+    /* Forward aliasing propagates each write into the next source. */
+    reset();
+    cz_gfx_pixel(0, 0, 7);
+    cz_gfx_blit_key(1, 0, 129, 1, cz_gfx()->fb, 0);
+    for (int i = 1; i <= 129; ++i)
+        CHECK(px(i, 0) == 7);
+    reset();
     static const u8 bits[] = { 0x81, 0x80, 0x40, 0x00 };  /* 9 wide: row0 X......XX, row1 .X....... */
     cz_gfx_bitmap1(0, 0, 9, 2, bits, 0xFFFF, 0x1111, false);
     CHECK(px(0, 0) == 0xFFFF && px(1, 0) == 0x1111 && px(7, 0) == 0xFFFF && px(8, 0) == 0xFFFF);

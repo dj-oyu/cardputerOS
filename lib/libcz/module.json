@@ -7,6 +7,8 @@
     { "module": "lib/libc/math" },
     { "module": "gui/gfx" },
     { "module": "gui/tinygl" },
+    { "module": "gui/webgl", "only": ["gl_frontend.c"] },
+    { "module": "lib/tgl", "only": ["shader.c", "shader_tidy.c", "shader_cpu.c"] },
     { "module": "gui/shapo", "only": ["shapo_bridge.cpp"] },
     { "module": "third_party/shapo-gfx", "archive": true },
     { "module": "kernel/hal", "only": ["cpprt.cpp"], "archive": true },

@@ -102,6 +102,9 @@ enum {
     CZ_HTTP_ERROR_BODY   = 1 << 3,  /* deliver the body whatever the status is, and return its length:
                                      * the caller looks at req->status */
     CZ_HTTP_HEADERS      = 1 << 4,  /* fill resp_headers */
+    CZ_HTTP_STEP         = 1 << 5,  /* a redirect with a Location ends the request: the result is 0, req->status the
+                                     * redirect's, and its body is dropped.  With CZ_HTTP_HEADERS the caller follows it
+                                     * itself (cz_http_resolve); header lines may then have 8 KiB (else 2) */
 };
 
 /* All zero is a plain GET.  One source of the body at most:
@@ -112,7 +115,7 @@ enum {
 typedef struct {
     int   opts;                     /* CZ_HTTP_* */
     const char *method;             /* NULL = GET, with a body POST */
-    const char *body_type;          /* Content-Type of the body (default application/octet-stream) */
+    const char *body_type;          /* Content-Type of the body (default application/octet-stream; "": none is sent) */
     const void *body;
     size_t body_len;
     const char *body_file;
@@ -127,6 +130,7 @@ typedef struct {
     char *resp_headers;             /* malloc'd "Name: value\r\n" lines of the final response, set before
                                      * the first on_data; the caller frees it */
     bool  reused;                   /* the (last) request went over a kept connection */
+    bool  as_get;                   /* a redirect turned the request into a GET without the body */
 } cz_http_opts_t;
 
 /* As cz_http_get; o may be NULL.  Redirects: 303, and 301 / 302 after a POST, become a GET
@@ -135,5 +139,13 @@ typedef struct {
  * Host lines are dropped.  A kept connection that turns out to be dead is replaced once, for
  * idempotent methods only (GET, HEAD, PUT, DELETE, OPTIONS, TRACE). */
 i64  cz_http_request(const char *url, cz_http_req_t *req, cz_http_opts_t *o);
+/* Ends the request that thread t is in, if any: its connection is reset and it returns an error.  A connection that is
+ * still being made ends when it is there or fails.  (Not in ELF apps.) */
+struct cz_thread;
+void cz_http_cancel(struct cz_thread *t);
+/* Close the connections kept for a next request.  For who is done with many: each holds some 45 KB, wherever there was room. */
+void cz_http_close_idle(void);
+/* Where a Location header leads from base: an http(s) address in out, or -CZ_EINVAL. */
+int  cz_http_resolve(const char *base, const char *location, char *out, size_t n);
 /* As cz_http_get_file, with options. */
 i64  cz_http_request_file(const char *url, const char *path, cz_http_req_t *req, cz_http_opts_t *o);

@@ -13,7 +13,8 @@
  * next physical block never needs a bounds check.
  *
  * Two heaps: the cacheable main heap (one or two pools, see cz_heap_init)
- * and the non-cacheable DMA pool.  Operations mask IRQs (short, O(1)).
+ * and the non-cacheable DMA pool.  Operations are short, O(1), and hold one
+ * lock with IRQs masked: worker cores may use the heap too (not cz_alloc_at()).
  * The same code is the heap of ELF apps (CZ_USER_LIB).
  */
 #include <cz/kernel.h>
@@ -43,7 +44,7 @@
 #define FL_MAX       31                       /* blocks < 2 GiB */
 #define FL_COUNT     (FL_MAX - FL_SHIFT + 1)  /* 22 */
 #define MAX_ALLOC    ((size_t)1 << 30)
-#define MAX_POOLS    3
+#define MAX_POOLS    24          /* 3 are the kernel's; a private heap grows by pools */
 
 typedef struct blk {
     struct blk *prev_phys;
@@ -75,6 +76,14 @@ typedef struct {
 
 static heap_t main_heap = { .name = "heap" };
 #ifndef CZ_USER_LIB
+static u32 lock_word;
+#define heap_lock()     cz__spin_lock(&lock_word)
+#define heap_unlock(f)  cz__spin_unlock(&lock_word, f)
+#else
+#define heap_lock()     cz_irq_save()
+#define heap_unlock(f)  cz_irq_restore(f)
+#endif
+#ifndef CZ_USER_LIB
 static heap_t dma_heap = { .name = "dma" };
 static cz_mem_layout_t layout;
 #endif
@@ -87,22 +96,22 @@ static size_t baseline, window_peak;
 
 bool cz_heap_window_begin(void)
 {
-    cz_irqflags_t f = cz_irq_save();
+    cz_irqflags_t f = heap_lock();
     bool available = !measuring;
     if (available) {
         baseline = window_peak = main_heap.used;
         measuring = true;
     }
-    cz_irq_restore(f);
+    heap_unlock(f);
     return available;
 }
 
 size_t cz_heap_window_end(void)
 {
-    cz_irqflags_t f = cz_irq_save();
+    cz_irqflags_t f = heap_lock();
     measuring = false;
     size_t delta = window_peak - baseline;
-    cz_irq_restore(f);
+    heap_unlock(f);
     return delta;
 }
 #endif
@@ -275,6 +284,24 @@ static void *heap_alloc(heap_t *h, size_t n)
     return mark_used(h, b, n);
 }
 
+/* Uses n bytes at al, inside b, which is on no list any more. */
+static void *carve(heap_t *h, blk_t *b, uintptr_t al, size_t n)
+{
+    uintptr_t pay = (uintptr_t)bpayload(b);
+    if (al != pay) {
+        size_t gap = al - pay;
+        blk_t *nb = (blk_t *)(al - HDR);
+        nb->prev_phys = b;
+        nb->size = bsize(b) - gap;
+        bnext(nb)->prev_phys = nb;
+        b->size = gap;
+        insert_free(h, b);             /* b's physical predecessor is used */
+        b = nb;
+    }
+    split_tail(h, b, block_need(n));
+    return mark_used(h, b, n);
+}
+
 static void *heap_memalign(heap_t *h, size_t align, size_t n)
 {
     if (align <= ALIGN)
@@ -292,21 +319,35 @@ static void *heap_memalign(heap_t *h, size_t align, size_t n)
     remove_free(h, b);
     uintptr_t pay = (uintptr_t)bpayload(b);
     uintptr_t al = CZ_ALIGN_UP(pay, align);
-    if (al != pay) {
-        if (al - pay < MIN_BLOCK)
-            al += align;               /* leading gap must hold a free block */
-        size_t gap = al - pay;
-        blk_t *nb = (blk_t *)(al - HDR);
-        nb->prev_phys = b;
-        nb->size = bsize(b) - gap;
-        bnext(nb)->prev_phys = nb;
-        b->size = gap;
-        insert_free(h, b);             /* b's physical predecessor is used */
-        b = nb;
-    }
-    split_tail(h, b, need);
-    return mark_used(h, b, n);
+    if (al != pay && al - pay < MIN_BLOCK)
+        al += align;                   /* leading gap must hold a free block */
+    return carve(h, b, al, n);
 }
+
+#ifndef CZ_USER_LIB
+static void *heap_alloc_at(heap_t *h, uintptr_t al, size_t n)
+{
+    if (!al || al & (ALIGN - 1) || n > MAX_ALLOC)
+        return NULL;
+    size_t need = block_need(n);
+    int fl, sl;
+    mapping(need, &fl, &sl);           /* the smallest class with blocks of that size */
+    for (; fl < (int)FL_COUNT; fl++, sl = 0)
+        for (; sl < (int)SL_COUNT; sl++)
+            for (blk_t *b = h->heads[fl][sl]; b; b = blink(b)->next_free) {
+                uintptr_t pay = (uintptr_t)bpayload(b);
+                if (al < pay || al - HDR + need > (uintptr_t)bnext(b))
+                    continue;
+                if (al != pay && al - pay < MIN_BLOCK)
+                    return NULL;
+                if (b->magic != FREE_MAGIC)
+                    corrupt(h, "free list corrupted", b);
+                remove_free(h, b);
+                return carve(h, b, al, n);
+            }
+    return NULL;
+}
+#endif
 
 static bool in_heap(heap_t *h, const void *p)
 {
@@ -375,7 +416,7 @@ static void heap_add_pool(heap_t *h, uintptr_t start, uintptr_t end)
     h->total += bsize(first);
 }
 
-#ifdef CZ_OXIDE_WORKERS
+#if defined(CZ_OXIDE_WORKERS) || defined(CZ_WEB) || defined(CZ_SELFTEST)
 // A single owner, allocated and released as one block by the parent.
 void *cz_private_heap_init(void *base,size_t bytes)
 {
@@ -397,6 +438,44 @@ void *cz_private_resize(void *heap,void *p,size_t n)
     return q;
 }
 size_t cz_private_peak(void *heap) { return ((heap_t *)heap)->peak; }
+size_t cz_private_used(void *heap) { return ((heap_t *)heap)->used; }
+size_t cz_private_total(void *heap) { return ((heap_t *)heap)->total; }
+// More room, a block of its own.  False: it has too many already.
+bool cz_private_add(void *heap,void *base,size_t bytes)
+{
+    heap_t *h=heap;
+    int n=h->npools;
+    heap_add_pool(h,(uintptr_t)base,(uintptr_t)base+bytes);
+    return h->npools>n;
+}
+// A block that cz_private_add() was given and that is empty: it is no longer part of the heap.  NULL: there is none.
+void *cz_private_release(void *heap)
+{
+    heap_t *h=heap;
+    for (int i=h->npools-1; i>0; i--) {
+        blk_t *b=(blk_t *)h->pools[i].start;
+        if (!bfree(b) || bnext(b)!=(blk_t *)(h->pools[i].end-HDR)) continue;
+        remove_free(h,b);
+        h->total-=bsize(b);
+        h->pools[i]=h->pools[--h->npools];
+        return b;
+    }
+    return NULL;
+}
+// Gives up the free block at the end. Returns how many bytes from base are still in use.
+size_t cz_private_trim(void *heap)
+{
+    heap_t *h=heap;
+    blk_t *b=((blk_t *)(h->pools[0].end-HDR))->prev_phys;
+    if (bfree(b) && b->prev_phys) {
+        remove_free(h,b);
+        h->total-=bsize(b);
+        b->size=b->req=0;
+        b->magic=SENT_MAGIC;
+        h->pools[0].end=(u8 *)b+HDR;
+    }
+    return (size_t)(h->pools[0].end-(u8 *)heap);
+}
 #endif
 
 #ifdef CZ_USER_LIB
@@ -497,38 +576,49 @@ static void count_frame_alloc(void)
 
 void *cz_malloc(size_t size)
 {
-    cz__core0_only("cz_malloc()");
-    cz_irqflags_t f = cz_irq_save();
+    cz_irqflags_t f = heap_lock();
     void *p = heap_alloc(&main_heap, size);
 #ifdef CZ_FRAME_STATS
     if (p) count_frame_alloc();
 #endif
-    cz_irq_restore(f);
+    heap_unlock(f);
     return p;
 }
 
 void cz_free(void *p)
 {
-    cz__core0_only("cz_free()");
     if (!p)
         return;
     heap_t *h = heap_of(p);
-    cz_irqflags_t f = cz_irq_save();
+    cz_irqflags_t f = heap_lock();
     heap_free_block(h, checked_block(h, p));
-    cz_irq_restore(f);
+    heap_unlock(f);
 }
 
 void *cz_memalign(size_t align, size_t size)
 {
-    cz__core0_only("cz_memalign()");
-    cz_irqflags_t f = cz_irq_save();
+    cz_irqflags_t f = heap_lock();
     void *p = heap_memalign(&main_heap, align, size);
 #ifdef CZ_FRAME_STATS
     if (p) count_frame_alloc();
 #endif
-    cz_irq_restore(f);
+    heap_unlock(f);
     return p;
 }
+
+#ifndef CZ_USER_LIB
+void *cz_alloc_at(uintptr_t addr, size_t size)
+{
+    cz__core0_only("cz_alloc_at()");
+    cz_irqflags_t f = heap_lock();
+    void *p = heap_alloc_at(&main_heap, addr, size);
+#ifdef CZ_FRAME_STATS
+    if (p) count_frame_alloc();
+#endif
+    heap_unlock(f);
+    return p;
+}
+#endif
 
 void *cz_calloc(size_t n, size_t size)
 {
@@ -545,15 +635,14 @@ size_t cz_malloc_usable_size(void *p)
     if (!p)
         return 0;
     heap_t *h = heap_of(p);
-    cz_irqflags_t f = cz_irq_save();
+    cz_irqflags_t f = heap_lock();
     size_t n = bsize(checked_block(h, p)) - HDR;
-    cz_irq_restore(f);
+    heap_unlock(f);
     return n;
 }
 
 void *cz_realloc(void *p, size_t size)
 {
-    cz__core0_only("cz_realloc()");
     if (!p)
         return cz_malloc(size);
     if (!size) {
@@ -563,7 +652,7 @@ void *cz_realloc(void *p, size_t size)
     if (size > MAX_ALLOC)
         return NULL;
     heap_t *h = heap_of(p);
-    cz_irqflags_t f = cz_irq_save();
+    cz_irqflags_t f = heap_lock();
 #ifdef CZ_FRAME_STATS
     count_frame_alloc();
 #endif
@@ -587,12 +676,12 @@ void *cz_realloc(void *p, size_t size)
         h->used -= cur - bsize(b);
         record_peak(h);
         b->req = size;
-        cz_irq_restore(f);
+        heap_unlock(f);
         return p;
     }
     size_t old = b->req;
     void *n = heap_alloc(h, size);
-    cz_irq_restore(f);
+    heap_unlock(f);
     if (!n)
         return NULL;
     memcpy(n, p, old < size ? old : size);
@@ -603,9 +692,9 @@ void *cz_realloc(void *p, size_t size)
 #ifndef CZ_USER_LIB
 void *cz_dma_alloc(size_t size, size_t align)
 {
-    cz_irqflags_t f = cz_irq_save();
+    cz_irqflags_t f = heap_lock();
     void *p = heap_memalign(&dma_heap, align < ALIGN ? ALIGN : align, size);
-    cz_irq_restore(f);
+    heap_unlock(f);
     return p;
 }
 
@@ -614,7 +703,7 @@ void cz_dma_free(void *p) { cz_free(p); }
 
 static void stats_of(heap_t *h, cz_heap_stats_t *st)
 {
-    cz_irqflags_t f = cz_irq_save();
+    cz_irqflags_t f = heap_lock();
     st->total = h->total;
     st->used = h->used;
     st->free = h->total - h->used;
@@ -629,7 +718,7 @@ static void stats_of(heap_t *h, cz_heap_stats_t *st)
             if (bsize(b) > largest)
                 largest = bsize(b);
     }
-    cz_irq_restore(f);
+    heap_unlock(f);
     st->largest_free = largest > HDR ? largest - HDR : 0;
 }
 
@@ -703,11 +792,11 @@ fail:
 
 int cz_heap_check(void)
 {
-    cz_irqflags_t f = cz_irq_save();
+    cz_irqflags_t f = heap_lock();
     int r = check_heap(&main_heap);
 #ifndef CZ_USER_LIB
     r = check_heap(&dma_heap) ? -CZ_EIO : r;
 #endif
-    cz_irq_restore(f);
+    heap_unlock(f);
     return r;
 }

@@ -12,6 +12,10 @@
  * of p->run is at EL0.  It gives it away in system calls that may block, never
  * when it is merely stopped.
  *
+ * Cores.  A thread that computes for a while without a system call goes on on
+ * a worker core (cz_user_go), and its kernel thread waits, with p->run.  So an
+ * app is on one core at a time, but now while core 0 serves its other threads.
+ *
  * Memory.  A region of the app is one block of kernel memory.  Regions are
  * given back only when the last thread is gone, so a kernel pointer from
  * uptr() stays good over a wait. */
@@ -37,6 +41,8 @@ extern const u8 cz_libcz_start[] CZ_WEAK, cz_libcz_end[] CZ_WEAK;   /* tools/bui
 static size_t libcz_size(void) { return (uintptr_t)cz_libcz_end - (uintptr_t)cz_libcz_start; }   /* 0: not there */
 
 static cz_list_t procs = CZ_LIST_INIT(procs);
+static cz_group_t cores = { .quota = 2 };       /* for all apps together: the third is for the browser and cz_parallel_for() */
+#define HOG_MS 100                     /* away without a wait: like a hog of core 0 (sched.c) */
 
 /* ------------------------------------------------------------------ memory -- */
 uintptr_t proc_map(uproc_t *p, uintptr_t va, size_t size, int prot, u8 **mem)
@@ -202,8 +208,10 @@ void proc_kill(uproc_t *p, int why, const char *fmt, ...)
     }
     cz_thread_t *me = cz_thread_self();
     for (int i = 0; i < PROC_THREADS; i++)
-        if (p->th[i] && p->th[i]->kt && p->th[i]->kt != me)
+        if (p->th[i] && p->th[i]->kt && p->th[i]->kt != me) {
             cz_thread_abort(p->th[i]->kt, false);
+            cz_user_cancel(&p->th[i]->trip);
+        }
     for (int i = 0; i < PROC_HANDLES; i++)       /* waits in sockets end now */
         if (p->h[i].type == H_SOCK || p->h[i].type == H_UDP)
             h_shut(&p->h[i]);
@@ -214,7 +222,7 @@ bool proc_abort(uproc_t *p, bool hogs_only)
     if (hogs_only) {
         bool hog = false;
         for (int i = 0; i < PROC_THREADS && !hog; i++)
-            hog = p->th[i] && p->th[i]->kt && cz_thread_abort(p->th[i]->kt, true);
+            hog = p->th[i] && p->th[i]->kt && (cz_user_hog(&p->th[i]->trip, HOG_MS) || cz_thread_abort(p->th[i]->kt, true));
         if (!hog)
             return false;
     }
@@ -237,14 +245,21 @@ bool cz_elfapp_abort(cz_thread_t *t, bool hogs_only)
 /* The last thread is gone. */
 static void proc_free(uproc_t *p)
 {
+    if (p->trips)
+        CZ_LOGI(TAG, "%s was on a worker core %u times", p->id, (unsigned)p->trips);
     cz_list_del(&p->node);
     for (int i = 0; i < PROC_HANDLES; i++)
         if (p->h[i].type != H_FREE)
             h_free(&p->h[i]);
     sys_close_devices(p);
     cz_uspace_destroy(p->us);
-    for (int i = p->nimg; i < p->nr; i++)
+    /* After an ambiguous linked draw timeout the GPU could still access
+     * these two allocations. The process mappings have already gone. */
+    for (int i = p->nimg; i < p->nr; i++) {
+        if (p->gpu.link_fault && (&p->r[i] == p->gpu.link_input || &p->r[i] == p->gpu.link_output))
+            continue;
         cz_free(p->r[i].mem);
+    }
     for (int i = 0; i < PROC_IMAGES; i++)
         cz_free(p->imgmem[i]);
     cz_free(p);
@@ -310,7 +325,7 @@ static void run_loop(uthr_t *t)
     cz_thread_set_user(t);
     cz_mutex_lock(&p->run);
     while (!p->dying && cz_thread_user_resched() && !p->dying) {
-        int kind = cz_user_run(&t->u);
+        int kind = cz_user_go(&t->trip, &t->u, &cores);
         if (kind == CZ_UEXIT_IRQ || kind == CZ_UEXIT_FIQ)
             continue;
         if (kind == CZ_UEXIT_SYNC && (t->u.esr >> 26) == 0x15)
@@ -319,6 +334,8 @@ static void run_loop(uthr_t *t)
             fault(t, kind);
     }
     cz_mutex_unlock(&p->run);
+    cz_user_end(&t->trip);
+    p->trips += t->trip.trips;
     cz_thread_set_user(NULL);
 }
 
@@ -412,9 +429,33 @@ int proc_check(const u8 *file, size_t len, elf_image_t *im, char *err, size_t er
 
 typedef struct { uproc_t *p; const elf_image_t *lib; } load_ctx_t;
 
+/* Old binaries expect cz_gl_create to allocate the full V3D object-space
+ * stream, including the hardware transform and timing counters. Keep this
+ * historical list fixed. New GL entry points opt into the shared frontend.
+ * This is a routing hint only. Permission checks still apply on every syscall. */
+static bool extended_gl_import(const char *name)
+{
+    if (!strncmp(name, "cz_gl_", 6))
+        return !strcmp(name, "cz_gl_create_layer") || !strcmp(name, "cz_gl_present_layer") ||
+               !strcmp(name, "cz_gl_create_cached") || !strcmp(name, "cz_gl_submit") || !strcmp(name, "cz_gl_fence_wait") ||
+               !strcmp(name, "cz_gl_begin_frame_wait") || !strcmp(name, "cz_gl_context_lost") ||
+               !strcmp(name, "cz_gl_buffers_only") || !strcmp(name, "cz_gl_set_limits");
+    if (strncmp(name, "gl", 2) || name[2] < 'A' || name[2] > 'Z') return false;
+    static const char *const legacy[] = {
+        "glBegin", "glClear", "glClearColor", "glColor3f", "glColor3ub", "glDisable",
+        "glEnable", "glEnd", "glFrustum", "glLightfv", "glLoadIdentity", "glLoadMatrixf",
+        "glMatrixMode", "glMultMatrixf", "glNormal3f", "glOrtho", "glPopMatrix", "glPushMatrix",
+        "glRotatef", "glScalef", "glTranslatef", "glVertex2f", "glVertex3f", "glViewport"
+    };
+    for (unsigned i = 0; i < CZ_ARRAY_SIZE(legacy); ++i)
+        if (!strcmp(name, legacy[i])) return false;
+    return true;
+}
+
 static const void *bind(const char *name, void *ctx)
 {
     const load_ctx_t *c = ctx;
+    if (c->lib && !c->p->extended_gl && extended_gl_import(name)) c->p->extended_gl = true;
     return c->lib ? (const void *)elf_sym_run(c->lib, name) : NULL;
 }
 
@@ -428,13 +469,24 @@ static uintptr_t place(void *ctx, size_t size)
     return va;
 }
 
-/* Load an image and map its segments.  im->mem belongs to p's regions then. */
+/* The library template lives for the kernel's lifetime. Only the app's own
+ * image and the private part of libcz are freed when its last thread exits. */
 static int load(uproc_t *p, int idx, const char *name, const u8 *file, size_t len, const elf_image_t *lib,
                 elf_image_t *im, char *err, size_t errlen)
 {
     load_ctx_t ctx = { p, lib };
     elf_env_t env = { bind, &ctx, k_alloc, k_free, place };
-    int r = elf_load(im, file, len, &env, err, errlen);
+    int r;
+    if (lib) {
+        r = elf_load(im, file, len, &env, err, errlen);
+    } else {
+        const elf_image_t *src = libcz_image();
+        if (!src) {
+            snprintf(err, errlen, "cannot load libcz");
+            return -CZ_ENOMEM;
+        }
+        r = elf_clone_library(im, src, &env, err, errlen);
+    }
     if (r < 0)
         return r;
     for (int i = 0; i < im->nseg && r == 0; i++) {
@@ -442,11 +494,11 @@ static int load(uproc_t *p, int idx, const char *name, const u8 *file, size_t le
         if (p->nr == PROC_REGIONS || p->mem + im->size > PROC_MEM_MAX)
             r = -CZ_ENOMEM;
         else
-            r = cz_uspace_map(p->us, im->run + im->seg[i].off, im->mem + im->seg[i].off, im->seg[i].size, prot);
+            r = cz_uspace_map(p->us, im->run + im->seg[i].off, im->seg[i].data, im->seg[i].size, prot);
         if (r == 0)
-            p->r[p->nr++] = (region_t){ im->run + im->seg[i].off, im->seg[i].size, im->mem + im->seg[i].off, prot };
+            p->r[p->nr++] = (region_t){ im->run + im->seg[i].off, im->seg[i].size, im->seg[i].data, prot };
         if (prot & CZ_PROT_X)
-            cz_uspace_code_sync(im->mem + im->seg[i].off, im->seg[i].size);
+            cz_uspace_code_sync(im->seg[i].data, im->seg[i].size);
     }
     p->mem += im->size;
     if (r < 0)
@@ -485,12 +537,12 @@ int proc_run(const cz_elf_app_info_t *info, const char *path, const u8 *file, si
     p->refs = 1;
 
     elf_image_t lib = { 0 }, app = { 0 };
-    int r = load(p, 1, "libcz.so", cz_libcz_start, libcz_size(), NULL, &lib, err, errlen);
+    int r = load(p, 1, "libcz.so", NULL, 0, NULL, &lib, err, errlen);
     if (r == 0) {
         cz_yield();
         r = load(p, 0, f ? f + 1 : path, file, len, &lib, &app, err, errlen);
     }
-    /* an image is one block of memory but several regions */
+    /* Each image owns at most one block. Shared regions are borrowed. */
     p->imgmem[0] = lib.mem;
     p->imgmem[1] = app.mem;
     p->nimg = p->nr;
@@ -526,6 +578,8 @@ int proc_run(const cz_elf_app_info_t *info, const char *path, const u8 *file, si
         *slot = p;
         CZ_LOGI(TAG, "%s loaded at 0x%lx (%u bytes, %u relocations, %u symbols of libcz)", p->id,
                 (unsigned long)app.run, (unsigned)app.size, (unsigned)app.nrela, (unsigned)app.nimports);
+        CZ_LOGI(TAG, "%s libcz at 0x%lx shared=%u private=%u bytes", p->id,
+                (unsigned long)lib.run, (unsigned)lib.shared_bytes, (unsigned)lib.private_bytes);
         run_loop(t);
         *slot = NULL;
         proc_kill(p, 0, "%s", "");

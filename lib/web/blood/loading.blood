@@ -1,0 +1,62 @@
+/// What a page will need is told to the kernel at once, which then loads several files at a time (lib/web/load.c).
+/// `fetch` and the scripts ask for them as before, and find them there or on their way.
+namespace czweb
+
+const LOAD_SCRIPT: u32 = 4
+const LOAD_MODULE: u32 = 5
+/// Announced scripts; more are loaded when it is their turn.
+const MAX_ANNOUNCED: u64 = 200
+
+priv fn want(d: dom.Document, kind: u32, reference: str) -> bool needs { Host } {
+    if reference.is_empty() { return false }
+    if resolve(d, reference) is .Some(url) {
+        let _ = Host.want(kind, std.bytes.of_str(url))
+        return true
+    }
+    false
+}
+
+/// The kind of script an element is, or 0: LOAD_* for one that a browser runs.
+priv fn script_kind(d: dom.Document, n: base.NodeId) -> u32 {
+    let kind = lower(attr(d, n, base.atom.TYPE))
+    if kind == "module" { return LOAD_MODULE }
+    let classic = kind.is_empty() || ((kind.starts_with("text/") || kind.starts_with("application/")) &&
+                                      (kind.ends_with("/javascript") || kind.ends_with("/x-javascript") || kind.ends_with("/ecmascript")))
+    if classic && !d.has_attr(n, base.atom.NOMODULE) { LOAD_SCRIPT } else { 0 }
+}
+
+/// Sheets, scripts and what the page itself announces, in its order.
+priv fn announce(d: dom.Document, m: css.Media, live: bool) needs { Host } {
+    let sheets: u64 = 0
+    let scripts: u64 = 0
+    let n = d.root
+    while n != base.NO_NODE {
+        if d.is_element(n, base.atom.LINK) {
+            let rel = lower(attr(d, n, base.atom.REL))
+            let kind = lower(attr(d, n, base.atom.AS))
+            let href = attr(d, n, base.atom.HREF)
+            if (rel.contains("stylesheet") && !rel.contains("alternate")) || (rel == "preload" && kind == "style") {
+                let used = !d.has_attr(n, base.atom.DISABLED) && media_ok(m, attr(d, n, base.atom.MEDIA))
+                if used && sheets < MAX_SHEETS && want(d, LOAD_SHEET, href) { sheets += 1 }
+            } else if live && scripts < MAX_ANNOUNCED {
+                if rel == "modulepreload" { if want(d, LOAD_MODULE, href) { scripts += 1 } }
+                else if rel == "preload" && kind == "script" { if want(d, LOAD_SCRIPT, href) { scripts += 1 } }
+            }
+        } else if live && scripts < MAX_ANNOUNCED && d.is_element(n, base.atom.SCRIPT) {
+            let kind = script_kind(d, n)
+            if kind != 0 && want(d, kind, attr(d, n, base.atom.SRC)) { scripts += 1 }
+        }
+        n = d.next_in(n, d.root)
+    }
+}
+
+/// The pictures that `add_images` will ask for.
+priv fn announce_images(p: Page) needs { Host } {
+    let d: view dom.Document = p.doc
+    let count: u64 = 0
+    let n = d.root
+    while n != base.NO_NODE && count < MAX_IMAGES {
+        if d.is_element(n, base.atom.IMG) && !is_data(attr(d, n, base.atom.SRC)) && !has_picture(p, n) && want(d, LOAD_IMAGE, attr(d, n, base.atom.SRC)) { count += 1 }
+        n = d.next_in(n, d.root)
+    }
+}

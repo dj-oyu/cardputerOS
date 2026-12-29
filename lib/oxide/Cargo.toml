@@ -15,9 +15,11 @@ oxide-regexp={package="quickjs-oxide-regexp",path="../../third_party/quickjs-oxi
 num-bigint={version="=0.5.1",default-features=false}
 num-traits={version="=0.2.19",default-features=false}
 [features]
+el0=["stock","oracle"]
 workers=["shell"]
 static-builtins=["quickjs-oxide-core/static-code"]
 zclaw=[]
+web=["oracle"]
 shell=["frontend/thread-stack"]
 pmu=['quickjs-oxide-core/pmu']
 stock=['quickjs-oxide-core/stock']
@@ -25,3 +27,5 @@ oracle=['quickjs-oxide-core/oracle']
 [profile.release]
 panic="abort"
 opt-level=2
+codegen-units=1
+lto="fat"

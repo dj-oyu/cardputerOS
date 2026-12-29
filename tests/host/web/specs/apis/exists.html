@@ -1,0 +1,32 @@
+<!doctype html><meta charset=utf-8><title>What has to be there</title><script src="../kit.js"></script><p id=p>x</p>
+<script>
+// name: kind; "object" also for what is made of functions
+const HAVE = {
+    function: `Range StaticRange AbstractRange Selection TreeWalker NodeIterator DOMParser XMLSerializer DOMRect DOMRectReadOnly DocumentType NamedNodeMap DOMImplementation getSelection
+        ReadableStream ReadableStreamDefaultReader ReadableStreamDefaultController ReadableByteStreamController WritableStream WritableStreamDefaultWriter TransformStream
+        ByteLengthQueuingStrategy CountQueuingStrategy TextEncoderStream TextDecoderStream structuredClone Performance PerformanceEntry PerformanceMark PerformanceMeasure PerformanceObserver
+        requestIdleCallback cancelIdleCallback matchMedia MediaQueryList BroadcastChannel Notification Animation KeyframeEffect ElementInternals OffscreenCanvas ImageBitmap
+        createImageBitmap ResizeObserver ResizeObserverEntry IntersectionObserver IntersectionObserverEntry VisualViewport
+        CSS.escape CSS.supports performance.mark performance.measure performance.getEntries performance.getEntriesByType performance.getEntriesByName performance.clearMarks performance.clearMeasures
+        scheduler.postTask scheduler.yield screen.orientation.lock Notification.requestPermission
+        Intl.DateTimeFormat Intl.NumberFormat Intl.Collator Intl.PluralRules Intl.RelativeTimeFormat Intl.ListFormat Intl.Segmenter Intl.Locale Intl.getCanonicalLocales
+        document.createRange document.createTreeWalker document.createNodeIterator document.write document.writeln document.getSelection document.adoptNode document.importNode
+        document.implementation.createHTMLDocument document.implementation.createDocumentType document.elementsFromPoint document.getAnimations
+        p.insertAdjacentHTML p.insertAdjacentElement p.insertAdjacentText p.closest p.matches p.toggleAttribute p.before p.after p.replaceWith p.compareDocumentPosition p.getRootNode
+        p.isEqualNode p.normalize p.getClientRects p.animate p.getAnimations p.attachInternals p.getAttributeNS p.setAttributeNS p.hasAttributes
+        t.splitText t.replaceData t.insertData t.deleteData t.appendData t.substringData Event.prototype.initEvent`,
+    object: "Intl CSS performance scheduler visualViewport screen.orientation document.implementation document.doctype p.attributes",
+    string: "screen.orientation.type Notification.permission t.wholeText document.contentType",
+    number: "visualViewport.width visualViewport.scale performance.timeOrigin p.offsetTop p.clientTop p.scrollHeight Event.AT_TARGET Node.TEXT_NODE",
+};
+const p = document.getElementById("p"), t = p.firstChild;
+const find = path => path.split(".").reduce((o, k, i) => i ? o?.[k] : {p, t}[k] ?? globalThis[k], null);
+for (const kind in HAVE) for (const name of HAVE[kind].split(/\s+/)) kit.is(name, typeof find(name), kind);
+kit.run(function names() {
+    kit.is("names", [ReadableStream.name, Range.name, new Range().constructor === Range, ReadableStream.prototype.constructor === ReadableStream], ["ReadableStream", "Range", true, true]);
+    class Mine extends ReadableStream { more() { return 7; } }
+    const s = new Mine();
+    kit.is("made more of", [s.more(), s instanceof Mine, s instanceof ReadableStream, s.locked], [7, true, true, false]);
+    for (const C of [TreeWalker, Selection, ElementInternals, MediaQueryList, ImageBitmap, PerformanceEntry, VisualViewport]) kit.throws("new " + C.name, () => new C(), "TypeError");
+});
+</script>

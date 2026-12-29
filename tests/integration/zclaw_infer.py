@@ -134,7 +134,7 @@ with tempfile.TemporaryDirectory(dir=b) as tmp:
         page, switch, chat, many = page.result(), switch.result(), chat.result(), many.result()
     assert '{"server":"127-0-0-1-42617"}' in page
     assert switch.index('{"server":"openai"}') < switch.index('{"server":"127-0-0-1-42617"}')
-    assert '{"name":"127.0.0.1:42617","url":"http://127.0.0.1:42617/v1/responses","model":"large-2","key":"sesame","privateTest":true}' in page
+    assert '{"name":"127.0.0.1:42617","url":"http://127.0.0.1:42617/v1/responses","model":"large-2","key":"sesame","images":true,"privateTest":true}' in page
     assert '{"name":"OpenAI","url":"https://api.openai.com/v1/responses","model":"gpt","key":"abc","images":true}' in switch
     assert "mock-401\nmock-response new=1 all=1\nmock-response new=1 all=2" in page
     assert page.count("sesame") == 1, "the key is only in the file"

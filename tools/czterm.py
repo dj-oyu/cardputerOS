@@ -132,13 +132,16 @@ def ports():
     return _macos_ports() if sys.platform == "darwin" else _linux_ports()
 
 
+LOOKBACK = 4096                               # read_until(): the longest match
+
+
 class Port:
     def __init__(self, path=None, wait=0.0, log=None):
         self.log = log or (lambda s: None)
         self.path = path
         self.fd = None
         self.ser = None                       # Windows: a pyserial port
-        self.buf = b""
+        self.buf = bytearray()
         self.open(wait)
 
     def open(self, wait=0.0):
@@ -148,9 +151,11 @@ class Port:
             if path and (WINDOWS or os.path.exists(path)):
                 try:
                     if WINDOWS:
+                        import ctypes
                         import serial
                         self.ser = serial.Serial(path, 115200, timeout=0, write_timeout=10)
                         self.ser.dtr = self.ser.rts = True
+                        self.rx, self.read_ms = ctypes.create_string_buffer(65536), None
                     else:
                         self.fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
                     break
@@ -162,7 +167,7 @@ class Port:
                               "`usb console on` on the device)" if not self.path else f"{self.path}: not found")
             time.sleep(0.25)
         self.cur = path
-        self.buf = b""
+        self.buf = bytearray()
         if WINDOWS:
             return
         try:
@@ -179,7 +184,7 @@ class Port:
                         (getattr(termios, "TIOCM_DTR", 2) | getattr(termios, "TIOCM_RTS", 4)).to_bytes(4, "little"))
         except (OSError, ImportError):
             pass
-        self.buf = b""
+        self.buf = bytearray()
 
     def close(self):
         if self.ser is not None:
@@ -216,13 +221,9 @@ class Port:
     def read_some(self, timeout):
         if self.ser is not None:
             try:
-                self.ser.timeout = timeout
-                data = self.ser.read(1)       # blocks up to timeout for the first byte
-                if data and self.ser.in_waiting:
-                    data += self.ser.read(self.ser.in_waiting)
+                return self._read_windows(timeout)
             except Exception as e:
                 raise CzError(f"port gone ({e})")
-            return data
         r, _, _ = select.select([self.fd], [], [], timeout)
         if not r:
             return b""
@@ -236,14 +237,44 @@ class Port:
             raise CzError("port closed")
         return data
 
+    def _read_windows(self, timeout):
+        """What has arrived, or the first bytes that do within `timeout`.
+
+        Windows' driver keeps 16 KiB (more cannot be set) and loses whole packets when nobody
+        reads them in time, without an error.  pyserial's read() cannot return early, and each
+        change of its timeout sets up the port again (9 control requests), so this asks Windows."""
+        import ctypes
+        from serial import win32
+        h, ov, ms = self.ser._port_handle, self.ser._overlapped_read, max(int(timeout * 1000), 1)
+        if ms != self.read_ms:
+            t = win32.COMMTIMEOUTS()
+            t.ReadIntervalTimeout = t.ReadTotalTimeoutMultiplier = win32.MAXDWORD
+            t.ReadTotalTimeoutConstant = ms
+            t.WriteTotalTimeoutConstant = 10000
+            if not win32.SetCommTimeouts(h, ctypes.byref(t)):
+                raise ctypes.WinError()
+            self.read_ms = ms
+        n = win32.DWORD()
+        win32.ResetEvent(ov.hEvent)
+        if not win32.ReadFile(h, self.rx, len(self.rx), ctypes.byref(n), ctypes.byref(ov)) and \
+                win32.GetLastError() not in (win32.ERROR_SUCCESS, win32.ERROR_IO_PENDING):
+            raise ctypes.WinError()
+        if not win32.GetOverlappedResult(h, ctypes.byref(ov), ctypes.byref(n), True):
+            raise ctypes.WinError()
+        return ctypes.string_at(self.rx, n.value)
+
     def read_until(self, pattern, timeout):
-        """Read until regex `pattern` matches the buffer; returns (match, text up to its end)."""
+        """Read until regex `pattern` matches the buffer; returns (match, text up to its end).
+        No match may be longer than LOOKBACK: only that much is searched again, because a search
+        of all the megabytes of a file at each read is too slow for the driver (_read_windows)."""
         t0 = time.monotonic()
+        seen = 0
         while True:
-            m = pattern.search(self.buf)
+            m = pattern.search(self.buf, max(seen - LOOKBACK, 0))
             if m:
-                text, self.buf = self.buf[:m.end()], self.buf[m.end():]
+                text, self.buf = bytes(self.buf[:m.end()]), self.buf[m.end():]
                 return m, text
+            seen = len(self.buf)
             left = timeout - (time.monotonic() - t0)
             if left <= 0:
                 raise CzError(f"timeout after {timeout:g} s (got {ANSI.sub(b'', self.buf)[-300:]!r})")
@@ -255,7 +286,7 @@ class Port:
         while time.monotonic() - t0 < limit and time.monotonic() - last < quiet:
             if self.read_some(0.05):
                 last = time.monotonic()
-        self.buf = b""
+        self.buf = bytearray()
 
     _n = 0
 

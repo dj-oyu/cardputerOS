@@ -1,0 +1,102 @@
+<!doctype html><meta charset=utf-8><title>Bench</title>
+<style>.row { height: 10px; width: 200px } .wide { width: 300px }</style>
+<p>Work of the kind that pages do. Its times go to the log.</p>
+<div id=at></div>
+<script src="../kit.js"></script>
+<script type=module>
+const at = document.getElementById("at"), times = [];
+const part = (name, fn) => async function () {
+    at.textContent = "";
+    await kit.sleep(20);
+    console.timeStamp?.("before");
+    const t = performance.now();
+    await fn();
+    times.push(`${name} ${(performance.now() - t).toFixed(1)}`);
+    console.timeStamp?.(name);
+};
+function rows(n) {
+    const list = document.createElement("ul");
+    for (let i = 0; i < n; i++) {
+        const li = document.createElement("li"), a = document.createElement("a");
+        li.className = "row";
+        li.id = "r" + i;
+        a.setAttribute("href", "#" + i);
+        a.textContent = "Row " + i;
+        li.appendChild(a);
+        li.appendChild(document.createTextNode(" text"));
+        list.appendChild(li);
+    }
+    return list;
+}
+await kit.run(part("build", () => {
+    const list = rows(300);
+    at.appendChild(list);
+    kit.is("built", [list.children.length, list.textContent.length], [300, 300 * 9 + 10 + 90 * 2 + 200 * 3]);
+}), part("walk", () => {
+    at.innerHTML = Array.from({length: 150}, (_, i) => `<div class="row k${i % 7}" data-n=${i}><b>${i}</b> <i title="t">x</i></div>`).join("");
+    let n = 0, sum = 0;
+    for (let round = 0; round < 3; round++)
+        for (const e of at.childNodes) {
+            sum += +e.dataset.n;
+            for (let c = e.firstChild; c; c = c.nextSibling) if (c.nodeType === 1 && c.parentNode === e) n++;
+        }
+    kit.is("walked", [n, sum], [900, 3 * 11175]);
+}), part("layout", () => {
+    at.innerHTML = Array.from({length: 40}, (_, i) => `<div class=row id=l${i}>x</div>`).join("");
+    const all = [...at.children];
+    let sum = 0;
+    for (let i = 0; i < 25; i++) for (const e of all) sum += e.offsetHeight + e.offsetWidth;
+    kit.is("read", sum, 25 * 40 * 210);
+    for (let i = 0; i < 40; i++) { all[i].className = "row wide"; sum += all[i].offsetWidth; }
+    kit.is("written and read", sum, 25 * 40 * 210 + 40 * 300);
+}), part("styles", () => {
+    at.innerHTML = "<div class=row>x</div>";
+    const e = at.firstChild;
+    let n = 0;
+    for (let i = 0; i < 300; i++) if (getComputedStyle(e).display === "block" && getComputedStyle(e).getPropertyValue("height") === "10px") n++;
+    for (let i = 0; i < 100; i++) { e.style.marginLeft = i + "px"; e.style.color = "red"; }
+    kit.is("styles", [n, e.style.marginLeft, e.style.length], [300, "99px", 2]);
+}), part("events", () => {
+    at.innerHTML = "<div>".repeat(12) + "<b>x</b>";
+    const b = at.querySelector("b");
+    let n = 0;
+    at.addEventListener("ping", () => n++);
+    document.addEventListener("ping", () => n++, true);
+    for (let i = 0; i < 400; i++) b.dispatchEvent(new CustomEvent("ping", {bubbles: true, detail: i}));
+    kit.is("events", n, 800);
+}), part("query", () => {
+    at.appendChild(rows(100));
+    let n = 0;
+    for (let i = 0; i < 300; i++) {
+        if (document.getElementById("r" + i % 100)) n++;
+        if (at.querySelector(".row a")) n++;
+        const e = at.firstChild.firstChild;
+        if (e.matches(".row")) n++;
+        if (e.firstChild.closest("ul")) n++;
+        if (e.classList.contains("row")) n++;
+        if (document.body.contains(e) && e.isConnected) n++;
+    }
+    n += at.querySelectorAll("li").length;
+    kit.is("found", n, 1900);
+}), part("links", () => {
+    at.appendChild(rows(50));
+    let n = 0;
+    for (let i = 0; i < 4; i++) for (const a of at.querySelectorAll("a")) n += a.href.length > 10;
+    kit.is("addresses", n, 200);
+}), part("storage", () => {
+    localStorage.clear();
+    for (let i = 0; i < 3000; i++) localStorage.setItem("k" + i, "");
+    let n = 0;
+    for (let i = 0; i < 3000; i++) n += localStorage.getItem("k" + i) === "";
+    for (let i = 0; i < 3000; i++) localStorage.removeItem("k" + i);
+    kit.is("stored", [n, localStorage.length], [3000, 0]);
+}), part("script", () => {
+    const words = {};
+    let s = "";
+    for (let i = 0; i < 20000; i++) { const w = "w" + (i * 7919) % 997; words[w] = (words[w] ?? 0) + 1; if (!(i % 10)) s += w + " "; }
+    const sorted = Object.entries(words).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+    kit.is("words", [sorted.length, s.split(" ").length, s.replace(/w(\d)/g, "$1").match(/\d+/g).length], [997, 2001, 2000]);
+}), part("modules", async () => {
+    kit.is("modules", (await import("./m/1.js")).sum, 820);
+}), function told() { console.log("TIMES " + times.join(" ")); });
+</script>

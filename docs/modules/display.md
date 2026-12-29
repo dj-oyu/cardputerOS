@@ -23,34 +23,39 @@ Users go through the display HAL in `include/cz/hal.h` (`cz_display_flush/wait_i
 * Init sequence from the vendor panel-mipi-dbi blob `cardputerzero,st7789v_lcd.bin` (format: `"MIPI DBI"` +
   7 zeros + version 1, then `cmd, n, params...`; `cmd 0, n 1` = delay ms), decoded in the file header.
   Orientation MADCTL `0xA0` (MY|MV) = landscape 320x170; RAM rows 35..204 (`vback-porch = 35`), columns 0..319.
-* Boot (worker thread "lcd", the init call itself only renders and stages the splash):
+* Boot (worker thread "lcd", the init call itself only renders and queues the splash):
   SWRESET → 5 ms → SLPOUT → 5 ms → config → splash (one DMA) → DISPON → backlight. ~35 ms at 60 MHz
   (measured ≈45 ms at 41.7 MHz) after `CZ_INIT_DRIVER`. A settle pass at SWRESET+125 ms repeats SLPOUT + config
   (no-op normally; covers a warm reboot where the panel was awake and ignores SLPOUT for 120 ms).
-* Pixels: RGB565 big-endian on the wire. The frame buffer is little-endian, so pixels are byte-swapped
-  while staging (RAMCTRL little-endian is documented for the parallel bus only; `-DST7789_RAM_LITTLE_ENDIAN=1`
-  sends `B0 00 F8` and skips the swap, untested).
+* Pixels: RGB565, sent as they lie in memory (little-endian). The panel swaps the bytes (RAMCTRL `B0 00 F8`, ENDIAN): the datasheet names this for the parallel
+  bus only, on this panel it works over SPI (looked at, runs 72 and 88). DMA chains send big-endian pixels, so `cz_st7789_raw_begin()` switches it off.
 * Flush: a cacheable *shadow* mirrors the panel RAM. `flush()` diffs the rectangle against it and sends only
   changed rows/columns (up to 8 row bands, split when the unchanged rows in between cost > 384 bytes);
-  unchanged flushes send nothing. Changed pixels are staged into a `cz_dma_alloc` buffer, the worker sends
-  CASET/RASET/RAMWR (polled) + one `cz_spi_write_dma` per band and sleeps on a semaphore (CPU in WFI).
-  `flush()` returns once staged (well under 1 ms for a full frame) and yields so the high-priority worker starts the DMA at once;
-  the next flush waits for the previous transfer; `wait_idle()` waits for completion.
+  unchanged flushes send nothing. The worker cleans the cache, sends CASET/RASET/RAMWR (polled) and lets 2D DMA read the
+  rectangle out of the shadow (`cz_spi_write_dma_parts`); it sleeps on a semaphore meanwhile (CPU in WFI). DMA moves 4 bytes at a time, so
+  windows start and end on even columns. `flush()` returns after 1.3 ms for a full picture (2.35 ms when the pixels were packed into a buffer first,
+  run 88) and yields so the high-priority worker starts the DMA at once; the next flush waits for the end of the transfer before it writes the shadow;
+  `wait_idle()` waits for completion.
+* Strips: a change at least 48 rows high goes out in upright strips of 16 px, from the right edge to the left. The panel refreshes column by column (its 320 gate
+  lines are our columns), so a new picture sent row by row met the refresh in a slanted line from the lower left to the upper right (seen by eye, run 86). A full
+  picture takes 14.2 ms in strips (13.9 without), less than a refresh (16.7 ms at the 60 Hz the chip starts with; not measured). So strips started behind the
+  refresh stay behind it, and only a start shortly before it shows an upright edge once: about 1 picture in 6 by calculation. There is no TE signal to wait for.
+  `lcd strips [N|-N|0]` sets the width until the next boot (`-N` from the left, `0` row by row). DMA chains, the panic screen and the writes before the panel
+  is lit are not cut. The next window of a strip is sent from the IRQ that ends the one before (`cz_spi_write_dma_parts`), so a thread
+  that computes without yielding does not hold the picture up.
 * Backlight: `cz_ioe_pwm_set(CZ_LCD_BL_IOE_PWM, permille)` with a CIE 1931 lightness curve
   (1%→4‰, 25%→44‰, 50%→184‰, 60%→281‰, 100%→1000‰; 0% = off). Kept off until DISPON and while asleep.
-* `cz_display_show(px)` sends a whole picture from the caller's `cz_dma_alloc()` memory: no shadow, no staging, no swap on the CPU. The panel swaps
-  instead (RAMCTRL `B0 00 F8`, ENDIAN), switched for each job, so flushes, the panic screen and DMA chains find big-endian as before. The datasheet
-  names ENDIAN for the parallel bus only; on this panel it works over SPI (looked at, run 72). The next flush sends its whole picture. Applications use
-  `cz_gfx_direct()`. `lcd test show` sends the test picture this way and must look like `lcd test`; `lcd` counts the pictures.
+* `cz_display_show(px)` sends a whole picture from the caller's memory in the same way: no comparison, no copy. The next flush sends its whole picture.
+  Applications use `cz_gfx_direct()`. `lcd test show` sends the test picture this way and must look like `lcd test`; `lcd` counts the pictures.
 * Power: `set_power(false)` = backlight off → finish transfer → DISPOFF → SLPIN. While off, flushes only update
   the shadow and record dirty rects (no SPI traffic). `set_power(true)` = SLPOUT → write pending rects →
   wait until SLPOUT+120 ms (rects that arrive meanwhile are written too) → DISPON → backlight. The 120 ms
   SLPIN↔SLPOUT distances are enforced. The panel never shows stale content on wake.
 * Panic path: with IRQs masked (or in IRQ context) `flush()` is fully polled and synchronous.
 * No SPI DMA available (`-CZ_ENOSYS`): falls back to polled transfers.
-* SPI DMA failing on the board (never tested there): a transfer without completion within 500 ms + wire time
-  (then `cz_spi_abort()`), one completing > 150 ms after its wire time (the soc watchdog aborted it; `done()`
-  has no status) or one that cannot be started counts as failed: the band is sent again polled (window + data),
+* SPI DMA failing on the board: a transfer without completion within 600 ms + wire time
+  (then `cz_spi_abort()`), one that the soc watchdog aborted (`cz_spi_last_dma_result()`; that its end is told late
+  says nothing, a TLS handshake may have kept the CPU) or one that cannot be started counts as failed: the band is sent again polled (window + data),
   so the panel content stays right; after 2 failures in a row DMA is given up for good (`lcd`: errors > 0).
 
 ## PV backend
@@ -64,7 +69,7 @@ Compares against the PV frame buffer and copies only changed spans; `dirty_*` = 
 
 ## Tests
 * `tests/host/display/run.sh` — both suites; `--host-only` for the first.
-  1. Host unit test (122 checks): real `st7789.c` + `splash.c` + `kernel/hal/hal.c` against a cooperative mock
+  1. Host unit test (2102 checks): real `st7789.c` + `splash.c` + `kernel/hal/hal.c` against a cooperative mock
      kernel (pthreads + global lock: threads switch only at blocking calls) and mock SPI/GPIO/DMA/PWM that record
      the wire stream; DMA completes asynchronously at 60 MHz wire speed and fails the test if the source buffer
      changes mid-transfer. The stream is replayed into an ST7789 RAM model. Checks: command sequence = vendor
@@ -85,7 +90,7 @@ inversion, real SPI clock and DMA, backlight PWM levels. Use `lcd test` first on
 settle pass is a datasheet-based precaution.
 
 ## Limitations / TODO
-* Single staging buffer (spec: next flush waits). TE pin (GPIO5) not used (tearing possible on fast animation).
+* One transfer at a time (the next flush waits). No TE signal: strips make tearing rarer, not impossible.
 * Panic flush during a running multi-chunk SPI DMA: the soc continues chunks from its IRQ, so with IRQs masked
   the polled path waits up to 0.5 s for the bus and may then block in `cz_spi_transfer`.
 * `lcd splash/test` bypass the GUI's frame buffer; the UI repaints on its next change.
@@ -104,13 +109,13 @@ Verified, no change needed:
   then 29.  Delays: blob = SLPOUT + 120 ms; Linux adds SWRESET + 120 ms before it (no reset GPIO).  We use
   5 ms + 5 ms (like the Circle splash) plus a settle pass (SLPOUT + config again at SWRESET + 125 ms).
 * Geometry/colour: 320x170, CASET 0..319, RASET 35..204 (`vback-porch = 35` -> mipi_dbi `top_offset`),
-  MADCTL 0xA0 (MY|MV, RGB order), COLMOD 0x55, INVON. Pixels big-endian RGB565 on the wire (mipi_dbi swaps
-  bytes because BCM2835 SPI has no 16-bit words; RAMCTRL left at its MSB-first default).
+  MADCTL 0xA0 (MY|MV, RGB order), COLMOD 0x55, INVON. RGB565 (mipi_dbi swaps
+  the bytes because BCM2835 SPI has no 16-bit words; ours lets the panel do it, RAMCTRL).
 * Backlight: m5ioe1 PWM channel 3 (= PWM4, registers 0x21/0x22), 20 kHz (`pwms = <&m5ioe1 3 50000 0>`),
   normal polarity, 12-bit duty, enable bit 7. Vendor default level 75 % duty; ours 60 % perceptual = 28 %.
 * SPI usage: DC changes only after `cz_spi_transfer()` returned (it waits for CS.DONE) or after the DMA
-  completion; CS is released between command and parameters (as in Linux); staging buffer in the
-  non-cacheable DMA pool, `cz_dma_start()` issues a DSB.
+  completion; CS is released between command and parameters (as in Linux); the cache is cleaned before a transfer,
+  `cz_dma_start()` issues a DSB.
 
 Changed in this review:
 * Commands/parameters at <= 10 MHz (Linux behaviour), pixels at full speed.

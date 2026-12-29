@@ -55,6 +55,8 @@ extern size_t cz_private_peak(void *);
 extern void ow_drop_shared(void *);
 extern int ow_execute(void *,const u8 *,size_t,const u8 *,size_t,bool,const u8 *,size_t);
 static ow_t *ow_cores[4];
+// Of all programs together. One core is left to pages and the compiler; who is late waits for one.
+static cz_group_t ow_group = { .quota=2, .queue=true, .grace_ms=100 };
 static ow_t *ow_self(void) { return ow_cores[ow_core()]; }
 static void ow_error(ow_t *w,const u8 *p,size_t n)
 {
@@ -167,11 +169,12 @@ int ow_spawn(const u8 *src,size_t len,const u8 *data,size_t size,void *shared,bo
     memcpy(w->data,src,literal); memcpy(w->data+literal,data,size);
     w->started=cz_time_us();
     float key[12]={-1};
-    if (!cz_shapo_rig_pose(&w->rig,key,1,0) || cz_res_start(&w->res,ow_run,w)) {
+    if (!cz_shapo_rig_pose(&w->rig,key,1,0) || cz_res_start_in(&ow_group,&w->res,ow_run,w)) {
         cz_shapo_rig_free(w->rig);
         ow_unpin(w->program); cz_free(w->heap); cz_free(w); return -1;
     }
     *slot=w;
+    if (w->res.status.state==CZ_RES_QUEUED) CZ_LOGI("worker","id=%d waits for a core",w->id);
     return w->id;
 }
 static bool ow_done(ow_t *w,cz_res_status_t *s)
@@ -198,8 +201,8 @@ static void ow_shutdown(launch_t *r)
 {
     for (int i=0;i<2;i++) if (r->workers[i]) cz_res_signal(&r->workers[i]->res,CZ_RES_CANCEL);
     for (int i=0;i<2;i++) if (r->workers[i]) {
-        cz_res_status_t st={0};
-        while (st.state!=CZ_RES_EXITED) cz_res_wait(&r->workers[i]->res,&st,-1);
+        cz_res_status_t st;
+        cz_res_join(&r->workers[i]->res,&st);
         ow_release(&r->workers[i],&st);
     }
 }

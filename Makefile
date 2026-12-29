@@ -65,10 +65,7 @@ test-quick: all
 	$(PYTHON) tests/integration/run_all.py -B $(BUILD) --quick
 
 hosttest:
-	@rc=0; for t in tests/host/*/run.sh; do \
-		[ -f "$$t" ] || continue; echo "== $$t"; \
-		if [ -x "$$t" ]; then "$$t" || rc=1; else sh "$$t" || rc=1; fi; \
-	done; exit $$rc
+	$(PYTHON) tests/host/run_all.py
 
 selftest:
 	$(PYTHON) tools/build.py -B $(BUILD)-selftest -j$(JOBS) -D CZ_SELFTEST

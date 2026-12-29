@@ -1,0 +1,69 @@
+<!doctype html><meta charset=utf-8><title>When scripts run</title>
+<script src="../kit.js"></script><script src="_kit.js"></script>
+<script>
+globalThis.ran = [];
+const note = s => { ran.push(s); };
+document.addEventListener("DOMContentLoaded", () => note("ready"));
+addEventListener("load", () => note("load"));
+</script>
+<script defer src="f?key=o&wait=400&js=defer1"></script>
+<script defer src="f?key=o&js=defer2"></script>
+<script type=module>note("module");</script>
+<script async src="f?key=o&wait=1200&js=async-slow"></script>
+<script src="f?key=o&wait=200&js=sync"></script>
+<script>
+note("inline");
+// added by a script: as they come
+for (const [name, wait] of [["slow", 1000], ["quick", 0]]) {
+    const s = document.createElement("script");
+    if (name === "slow") kit.is("async from the start", [s.async, s.hasAttribute("async")], [true, false]);
+    s.src = f("o", {js: name, wait});
+    s.onload = () => note(name + " load");
+    document.head.append(s);
+}
+// in their own order when it says so
+for (const [name, wait] of [["first", 300], ["second", 0]]) {
+    const s = document.createElement("script");
+    s.async = false;
+    s.src = f("o", {js: name, wait});
+    document.head.append(s);
+}
+const now = document.createElement("script");
+now.textContent = "note('added inline')";
+document.head.append(now);
+const bad = document.createElement("script");
+bad.src = f("o", {status: 404});
+bad.onerror = () => note("bad");
+document.head.append(bad);
+</script>
+<script>
+kit.run(async function order() {
+    await kit.until("load", () => ran.includes("load"));
+    const at = s => ran.indexOf(s), before = (a, b) => kit.ok(`${a} before ${b}: ${ran.join()}`, at(a) >= 0 && at(b) >= 0 && at(a) < at(b));
+    before("sync", "inline");
+    before("inline", "defer1");
+    before("defer1", "defer2");
+    before("defer2", "module");
+    before("module", "ready");
+    before("quick", "slow");
+    before("quick", "quick load");
+    before("first", "second");
+    before("inline", "added inline");
+    before("ready", "async-slow");
+    before("ready", "slow");
+    before("slow load", "load");
+    before("async-slow", "load");
+    before("bad", "load");
+    kit.is("each once", new Set(ran).size, ran.length);
+    kit.is("state", document.readyState, "complete");
+}, async function waiting() {
+    // timers and events go on while a script is on its way
+    let ticks = 0;
+    const t = setInterval(() => { ticks++; }, 20), s = document.createElement("script");
+    s.src = f("o", {js: "late", wait: 500});
+    await new Promise(done => { s.onload = done; document.head.append(s); });
+    clearInterval(t);
+    kit.ok(`timers run meanwhile: ${ticks}`, ticks >= 4);
+    kit.is("it ran", ran.at(-1), "late");
+});
+</script>

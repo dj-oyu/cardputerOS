@@ -62,7 +62,13 @@ void *cz_malloc(size_t n) { return calloc(1, n); }
 void *cz_calloc(size_t n, size_t s) { return calloc(n, s ? s : 1); }
 void *cz_realloc(void *p, size_t n) { return realloc(p, n); }
 void  cz_free(void *p) { free(p); }
-void *cz_memalign(size_t align, size_t n) { return cz_dma_alloc(n, align); }
+void *shim_atlas;
+void *cz_memalign(size_t align, size_t n)
+{
+    void *p = cz_dma_alloc(n, align);
+    if (align == 4096 && n == 256 * 1024) shim_atlas = p;
+    return p;
+}
 size_t cz_malloc_usable_size(void *p) { (void)p; return 0; }
 void cz_heap_stats(cz_heap_stats_t *st) { memset(st, 0, sizeof(*st)); }
 void cz_dma_stats(cz_heap_stats_t *st) { memset(st, 0, sizeof(*st)); }
@@ -88,4 +94,5 @@ int cz_mbox_call_tag(u32 tag, void *data, u32 req_len, u32 buf_len)
     return -CZ_ENOSYS;
 }
 
-cz_platform_t cz_platform(void) { return CZ_PLATFORM_EMU; }
+int shim_mock_hw;
+cz_platform_t cz_platform(void) { return shim_mock_hw ? CZ_PLATFORM_HW : CZ_PLATFORM_EMU; }

@@ -1,0 +1,12 @@
+<!doctype html><meta charset=utf-8><title>Compile</title>
+<p>300 KB of script in one module</p>
+<script src="../kit.js"></script>
+<script type=module>
+const times = [];
+await kit.run(async function big() {
+    const t = performance.now(), m = await import("./big.js?300");
+    times.push(`compile ${(performance.now() - t).toFixed(0)}`);
+    const p = m.make3({x: 1});
+    kit.is("runs", [m.parts > 100, p.get("x"), p.has("y"), p.list], [true, 1, false, [1, 2, 3]]);
+}, function told() { console.log("TIMES " + times.join(" ")); });
+</script>

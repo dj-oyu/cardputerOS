@@ -1,0 +1,32 @@
+<!doctype html><meta charset=utf-8><title>Files of a page at the same time</title>
+<link rel=stylesheet href="f?key=par-css&gate=3&wait=300&type=text/css&body=%23a{width:10px;height:10px}%23b{width:10px}">
+<link rel=stylesheet href="f?key=par-css&gate=3&type=text/css&body=%23a{width:20px}%23b{height:7px}&x=2">
+<link rel=stylesheet href="f?key=par-css&gate=3&type=text/css&body=%23b{width:30px}&x=3">
+<div id=a></div><div id=b></div>
+<script>globalThis.ran = ["inline"]; globalThis.ticks = 0; setTimeout(() => { ticks++; }, 0);</script>
+<script src="f?key=par-js&gate=3&wait=300&js=one"></script>
+<script>ran.push("between");</script>
+<script src="f?key=par-js&gate=3&js=two"></script>
+<script src="f?key=par-js&gate=3&js=three"></script>
+<script src="f?key=par-none&status=404" onerror="ran.push('lost')"></script>
+<script src="../kit.js"></script><script src="_kit.js"></script>
+<script>
+ran.push("last");
+kit.run(async function order() {
+    kit.is("scripts run in the order of the page", ran.join(" "), "inline one between two three lost last");
+    const js = await log("par-js");
+    kit.is("three scripts at once", [js.length, together(js), js.map(e => e.status).join()], [3, 3, "200,200,200"]);
+    // a browser runs what it has parsed: the first in the page was answered last
+    kit.ok("the first came last", Math.max(...js.map(e => e.end)) - Math.min(...js.map(e => e.end)) > 200);
+}, async function sheets() {
+    const [a, b] = ["a", "b"].map(i => document.getElementById(i));
+    const css = await log("par-css");
+    kit.is("three sheets at once", [css.length, together(css), css.map(e => e.status).join()], [3, 3, "200,200,200"]);
+    kit.is("sheets apply in the order of the page", [a.offsetWidth, a.offsetHeight, b.offsetWidth, b.offsetHeight], [20, 10, 30, 7]);
+}, async function hosts() {
+    // over two addresses more than over one
+    const {other} = await (await fetch("/state/where")).json();
+    const all = [0, 1, 2, 3].map(i => text((i & 1 ? other : "") + f("par-two", {gate: 4, body: "x" + i})));
+    kit.is("four at once from two servers", await Promise.all(all), ["x0", "x1", "x2", "x3"]);
+});
+</script>

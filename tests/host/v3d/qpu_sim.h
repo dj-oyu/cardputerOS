@@ -21,13 +21,14 @@
  *     regfile writes with the program end, address 14 from there on,
  *   - two peripheral accesses in one instruction, r4 started again too early,
  *   - setting flags under a condition, an unknown op, address or signal.
- * Timing is one instruction issue per instruction (what the counters report
- * is instructions, the QPU takes 4 cycles for each of them on 16 lanes). */
+ * qsim_run_perf can also account for instruction issue and estimated
+ * waits. Keep hazard checks and the watchdog in instruction units. */
 #pragma once
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "qpu_perf.h"
 
 /* exact arithmetic, unless the test has the V3D's (lib/tgl/shader.h) */
 #ifndef QSIM_SUM
@@ -93,7 +94,8 @@ static inline int qsim_cond(uint32_t cond, int z, int n)
     }
 }
 
-static inline int qsim_run(qsim_t *s, uint64_t max_instructions)
+/* Pass a zero-initialized or warm model. Discard its partial trace on error. */
+static inline int qsim_run_perf(qsim_t *s, uint64_t max_instructions, qperf_t *perf)
 {
     qsim_w_t ra[32][16], rb[32][16], acc[6][16];
     int zf[16], nf[16];
@@ -109,9 +111,9 @@ static inline int qsim_run(qsim_t *s, uint64_t max_instructions)
     s->err[0] = 0;
     s->color_writes = s->depth_writes = s->vpm_early = 0;
     s->color_mask = s->depth_mask = 0;
-    int have_sb = 0, tmu_t = 0, tmu_due = 0;
+    int have_sb = 0, tmu_t = 0, tmu_due = 0, tmu_head = 0;
     float tmu_tv[16] = {0};
-    uint32_t tmu_p[2] = {0}, tmu_out[16];
+    uint32_t tmu_p[2] = {0}, tmu_out[2][16];
     uint64_t vr_ready = 0;
     int vary_at = -1;
     s->instructions = 0;
@@ -130,6 +132,7 @@ static inline int qsim_run(qsim_t *s, uint64_t max_instructions)
         if (pc >= s->words)
             QSIM_FAIL("pc %u past the program (%u words)", pc, s->words);
         const uint64_t w = s->code[pc];
+        if (perf) qperf_step(perf, pc, w);
         const uint64_t now = s->instructions++;
         const uint32_t sig = (uint32_t)(w >> 60);
         const int in_delay = delay > 0;
@@ -364,7 +367,10 @@ static inline int qsim_run(qsim_t *s, uint64_t max_instructions)
             periph += tlb || sfu || waddr >= 48u;
             if (sig == 3u && waddr < 32u)
                 QSIM_FAIL("pc %u: regfile write with the program end", pc);
-            if ((sig == 3u || end_in >= 0) && (waddr == 14u || waddr == 48u || waddr == 49u || tlb))
+            /* VC4 permits a TLB colour write with thread end. Keep
+             * other peripheral writes out of our emitted end sequence. */
+            const int end_color = sig == 3u && waddr == 46u;
+            if ((sig == 3u || end_in >= 0) && (waddr == 14u || waddr == 48u || waddr == 49u || (tlb && !end_color)))
                 QSIM_FAIL("pc %u: address %u written in the last three instructions", pc, waddr);
             if (tlb && now < 2u)
                 QSIM_FAIL("pc %u: scoreboard wait in the first two instructions", pc);
@@ -391,13 +397,17 @@ static inline int qsim_run(qsim_t *s, uint64_t max_instructions)
             if (waddr == 56u || waddr == 57u) {             /* TMU0 S, T: each takes a uniform */
                 if (cond != 1u || now < unif_ready || unif_pos >= s->unif_words || !s->tmu)
                     QSIM_FAIL("pc %u: TMU write under a condition, past the uniforms, or no texture", pc);
-                if ((waddr == 57u) == (tmu_t != 0) || tmu_due)
+                if ((waddr == 57u) == (tmu_t != 0) || tmu_due >= 2)
                     QSIM_FAIL("pc %u: TMU coordinates out of order", pc);
                 tmu_p[tmu_t] = s->unif[unif_pos++];
                 float c[16];
                 for (int l = 0; l < 16; l++) c[l] = res[l].f;
                 if (waddr == 57u) { memcpy(tmu_tv, c, sizeof(c)); tmu_t = 1; }
-                else { s->tmu(s->tmu_ctx, c, tmu_tv, tmu_p, tmu_out); tmu_t = 0; tmu_due = 1; }
+                else {
+                    s->tmu(s->tmu_ctx, c, tmu_tv, tmu_p, tmu_out[(tmu_head + tmu_due) & 1]);
+                    tmu_t = 0;
+                    tmu_due++;
+                }
                 continue;
             }
             for (int l = 0; l < 16; l++) {
@@ -406,7 +416,8 @@ static inline int qsim_run(qsim_t *s, uint64_t max_instructions)
                 qsim_w_t v = res[l];
                 if (pipe == 1 && pm && pack >= 4u && pack <= 7u) {
                     float f = v.f;
-                    f = f < 0.0f ? 0.0f : (f > 1.0f ? 1.0f : f);
+                    /* Model NaN as zero before converting to an integer. */
+                    f = !(f > 0.0f) ? 0.0f : (f > 1.0f ? 1.0f : f);
                     /* as measured on the device to 1/32 (docs/modules/tgl.md); a tie goes down there */
                     const uint32_t byte = (uint32_t)floorf(f * 256.0f + 0.5f - floorf(f * 4.0f) / 4.0f - 1.0f / 64);
                     const uint32_t sh = (pack - 4u) * 8u;
@@ -416,7 +427,7 @@ static inline int qsim_run(qsim_t *s, uint64_t max_instructions)
                     continue;
                 }
                 if (pipe == 1 && pm && pack == 3u) {
-                    const float f = v.f < 0.0f ? 0.0f : (v.f > 1.0f ? 1.0f : v.f);
+                    const float f = !(v.f > 0.0f) ? 0.0f : (v.f > 1.0f ? 1.0f : v.f);
                     v.u = (uint32_t)floorf(f * 256.0f + 0.5f - floorf(f * 4.0f) / 4.0f - 1.0f / 64) * 0x01010101u;
                 } else if (pipe == 1 && pm)
                     QSIM_FAIL("pc %u: pack %u not modelled", pc, pack);
@@ -486,16 +497,18 @@ static inline int qsim_run(qsim_t *s, uint64_t max_instructions)
                 QSIM_FAIL("pc %u: r4 loaded while an SFU result is on its way", pc);
             if (sig == 8u ? !have_sb : !tmu_due)
                 QSIM_FAIL("pc %u: %s", pc, sig == 8u ? "colour load without the scoreboard" : "no texture lookup to wait for");
-            for (int l = 0; l < 16; l++) acc[4][l].u = sig == 8u ? s->dst[l] : tmu_out[l];
-            if (sig == 10u) tmu_due = 0;
+            for (int l = 0; l < 16; l++) acc[4][l].u = sig == 8u ? s->dst[l] : tmu_out[tmu_head][l];
+            if (sig == 10u) { tmu_head ^= 1; tmu_due--; }
         }
         if (sig == 4u)
             have_sb = 1;
 
         if (sig == 3u)
             end_in = 2;
-        else if (end_in > 0 && --end_in == 0)
+        else if (end_in > 0 && --end_in == 0) {
+            if (tmu_t || tmu_due) QSIM_FAIL("pc %u: unfinished TMU lookup", pc);
             return 0;
+        }
 
         pc++;
         if (delay > 0 && --delay == 0 && branch_at >= 0) {
@@ -505,4 +518,9 @@ static inline int qsim_run(qsim_t *s, uint64_t max_instructions)
     }
     QSIM_FAIL("no program end within %llu instructions", (unsigned long long)max_instructions);
 #undef QSIM_FAIL
+}
+
+static inline int qsim_run(qsim_t *s, uint64_t max_instructions)
+{
+    return qsim_run_perf(s, max_instructions, NULL);
 }

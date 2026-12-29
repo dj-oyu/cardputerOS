@@ -12,6 +12,8 @@
  *     (the flags: one later),
  *   - uniforms, varyings, VPM rows and TLB accesses keep their order; VPM rows
  *     are written after the reads before them (inputs and outputs overlap),
+ *   - TMU0 T/S writes consume uniforms in order. Start the lookup early
+ *     and prefetch one independent successor across a TMU result,
  *   - a varying read leaves C in r5 for the next instruction on,
  *   - the colour packs 8a..8d write one byte of r2 each, in any order,
  *   - TLB accesses overtake nothing, so the scoreboard is held briefly, and
@@ -19,7 +21,7 @@
  * Then it fills instruction after instruction with the operation that has the
  * longest chain behind it, as far as the pipes, the read ports, the signal,
  * the write swap, the pack field and the one peripheral access per
- * instruction allow.  Two priority rules are tried per run, the shorter wins.
+ * instruction allow.  Use the shortest of the candidate schedules.
  *
  * Also done on the way:
  *   - a copy (add OR x,x) may use the mul pipe as V8MIN x,x and back,
@@ -47,6 +49,7 @@ enum { QS_RA = 0, QS_RB = 32, QS_ACC = 64, QS_R4 = 68, QS_R5 = 69, QS_FLAGS = 70
        QS_R2B = 77, QS_NRES = 80 };
 enum { QS_ADD = 0, QS_MUL = 1, QS_LDI = 2 };
 enum { QS_PERIPH_SEEK = 1, QS_PERIPH_VRSET = 2 };
+enum { QS_TMU0_S = 56, QS_TMU0_T = 57, QS_LOAD_TMU0 = 10 };
 
 typedef struct { u64 lo, hi; } qs_set_t;             /* a set of resources    */
 
@@ -196,6 +199,15 @@ static inline bool qs_dst(qs_op_t *o, bool mul, u32 waddr, bool ws, u32 cond)
         qs_add(&o->wr, QS_R4);
         return true;
     }
+    if ((waddr == QS_TMU0_T || waddr == QS_TMU0_S) && !mul &&
+        cond == QPU_COND_ALWAYS && !qs_has(&o->rd, QS_UNIF)) {
+        /* Each coordinate consumes one texture descriptor word. Model it
+         * as a FIFO read even though neither read port names the FIFO. */
+        o->periph = true;
+        qs_add(&o->rd, QS_UNIF);
+        qs_add(&o->wr, QS_UNIF);
+        return true;
+    }
     return false;
 }
 
@@ -209,6 +221,10 @@ static inline void qs_fixed_res(qs_op_t *o, u64 w)
             qs_add(&o->rd, QS_FLAGS);
         return;
     }
+    /* A fixed TMU load must wait out any preceding SFU write to r4.
+     * Its own result is available next cycle, without the SFU latency. */
+    if (sig == QS_LOAD_TMU0)
+        qs_add(&o->rd, QS_R4);
     const bool ws = (w >> 44) & 1u;
     if (sig != QPU_SIG_LOAD_IMM) {
         const u32 ra = (u32)(w >> 18) & 63u, rb = (u32)(w >> 12) & 63u;
@@ -289,7 +305,8 @@ static inline int qs_decode(u64 w, qs_op_t out[2])
             return -1;
         if (sf)
             qs_add(&o->wr, QS_FLAGS);
-        o->mov = op_add == QPU_OP_ADD_OR && o->mux_a == o->mux_b && !sf && !o->tlb;
+        o->mov = op_add == QPU_OP_ADD_OR && o->mux_a == o->mux_b && !sf && !o->tlb &&
+                 wa != QS_TMU0_T && wa != QS_TMU0_S;
     }
     if (op_mul != 0u) {
         qs_op_t *o = &out[n++];
@@ -430,16 +447,23 @@ typedef struct {
     qs_slot_t slot[V3D_QS_MAX_WORDS + 8];
     u32  new_at[V3D_QS_MAX_WORDS + 1];   /* old index -> new, for branches and targets */
     bool leader[V3D_QS_MAX_WORDS + 1];
+    bool compact;                        /* input exceeds the 16 KiB fetch budget */
     u32  len, floor;                     /* the run being filled starts at floor */
     /* from the runs before: when a resource may be read / was last read, written */
     i32  ready[QS_NRES], lastr[QS_NRES], lastw[QS_NRES];
     /* the current run */
     qs_op_t op[V3D_QS_MAX_WORDS];
     i32  height[V3D_QS_MAX_WORDS], start[V3D_QS_MAX_WORDS], when[V3D_QS_MAX_WORDS];
-    i32  at[V3D_QS_MAX_WORDS], best[V3D_QS_MAX_WORDS];
+    i32  at[V3D_QS_MAX_WORDS];
+    u16  offset[V3D_QS_MAX_WORDS + 1];
     u16  preds[V3D_QS_MAX_WORDS], left[V3D_QS_MAX_WORDS];
     u32  n;
-    u64  out[V3D_QS_MAX_WORDS + 8];
+    /* Only encode after every run is scheduled. Reuse that storage for
+     * successor lists while trying multiple orderings of the same run. */
+    union {
+        u64 out[V3D_QS_MAX_WORDS + 8];
+        u16 successors[4 * V3D_QS_MAX_WORDS];
+    };
 } qs_state_t;
 
 static inline void qs_slot_clear(qs_slot_t *s)
@@ -479,7 +503,13 @@ static inline void qs_commit(qs_state_t *S, const qs_op_t *o, i32 t)
 }
 
 /* Place the run's operations from S->floor on; returns its end.  rule 0: the
- * longest chain first, 1: program order first. */
+ * longest chain first, 1: program order first, 2: give ready multiplies
+ * a one-cycle bonus and break ties in reverse order.
+ * This can leave the next ADD free to pair with a multiply.
+ * Rule 3 issues long-latency writes early, preferring operations with
+ * constrained read ports over flexible copies at the same priority.
+ * Rule 5 reverses critical-chain ties without rule 2's MUL bias.
+ * Host probes 4 and 6 favor ADD or constrained reads respectively. */
 static inline i32 qs_place(qs_state_t *S, int rule)
 {
     const u32 n = S->n;
@@ -495,29 +525,72 @@ static inline i32 qs_place(qs_state_t *S, int rule)
         qs_slot_t *s = &S->slot[t];
         qs_slot_clear(s);
         for (;;) {
-            i32 pick = -1;
+            i32 pick = -1, priority = -1;
             qs_op_t v, pv;
+            bool reverse = false;
             for (u32 i = first; i < n; i++) {
                 if (S->at[i] >= 0 || S->left[i] || S->when[i] > t)
                     continue;
-                if (pick >= 0 && (rule || S->height[i] <= S->height[pick]))
+                i32 score = S->height[i];
+                if (rule == 2 && S->op[i].kind == QS_MUL && !S->op[i].mov)
+                    score += 1;
+                if (rule == 3) {
+                    const qs_op_t *o = &S->op[i];
+                    score += qs_latency(o, o->wr.lo, o->wr.hi) - 1;
+                    score = score * 4 + (o->raddr_a >= 0) + (o->raddr_b >= 0) + !o->mov;
+                }
+#ifdef CZ_JIT_SEARCH
+                if (rule == 4 && S->op[i].kind == QS_ADD && !S->op[i].mov) score++;
+                if (rule == 6) {
+                    const qs_op_t *o = &S->op[i];
+                    score = score * 4 + (o->raddr_a >= 0) + (o->raddr_b >= 0) + !o->mov;
+                }
+#endif
+                if (score < priority || (score == priority && rule != 2 && rule != 5))
                     continue;
-                if (!qs_fits_any(s, &S->op[i], &v))
-                    continue;
+                bool swap = false;
+                if (!qs_fits_any(s, &S->op[i], &v)) {
+                    /* The first op committed to a pipe and a read port
+                     * before its partner was known. Try its alternate
+                     * encodings too, without changing dependency order. */
+                    if (s->whole || s->used[0] == s->used[1] || S->op[i].kind == QS_LDI)
+                        continue;
+                    const qs_op_t *first_op = &s->op[s->used[1]];
+                    if (!first_op->mov && !qs_has(&first_op->rd, QS_UNIF) &&
+                        !qs_has(&first_op->rd, QS_VARY)) continue;
+                    qs_slot_t tmp;
+                    qs_slot_clear(&tmp);
+                    qs_put(&tmp, &S->op[i]);
+                    if (!qs_fits_any(&tmp, first_op, &v)) continue;
+                    swap = true;
+                }
+                reverse = swap;
                 pick = (i32)i;
                 pv = v;
-                if (rule)
+                priority = score;
+                if (rule == 1)
                     break;
             }
             if (pick < 0)
                 break;
+            if (reverse) {
+                qs_slot_clear(s);
+                qs_put(s, &S->op[pick]);
+            }
             qs_put(s, &pv);
             S->at[pick] = t;
             end = t + 1;
             todo--;
             while (first < n && S->at[first] >= 0)
                 first++;
-            for (u32 j = (u32)pick + 1u; j < n; j++) {
+            if (S->offset[pick] <= CZ_ARRAY_SIZE(S->successors)) {
+                for (u32 k = S->offset[pick+1]; k < S->offset[pick]; k++) {
+                    const u32 edge = S->successors[k], j = edge >> 2;
+                    const i32 d = (i32)(edge & 3);
+                    S->left[j]--;
+                    if (t + d > S->when[j]) S->when[j] = t + d;
+                }
+            } else for (u32 j = (u32)pick + 1u; j < n; j++) {
                 const i32 d = qs_edge(&S->op[pick], &S->op[j]);
                 if (d < 0)
                     continue;
@@ -525,15 +598,60 @@ static inline i32 qs_place(qs_state_t *S, int rule)
                 if (t + d > S->when[j])
                     S->when[j] = t + d;
             }
-            if (s->whole)
+            if (s->whole || (s->used[0] && s->used[1]))
                 break;
         }
     }
     return end;
 }
 
+/* Compare the size including the conditional branch and its three delay
+ * slots. A shorter ALU schedule can strand the flag setter at the exit. */
+static inline bool qs_delay_ok(const qs_slot_t *s, u32 d);
+static inline i32 qs_branch_at(const qs_state_t *S, i32 end, i32 lo)
+{
+    if (end - 3 > lo) lo = end - 3;
+    for (; lo < end; lo++) {
+        i32 k = lo;
+        while (k < end && qs_delay_ok(&S->slot[k], (u32)(k - lo))) k++;
+        if (k == end) break;
+    }
+    return lo;
+}
+
+static inline i32 qs_cost(const qs_state_t *S, i32 end, bool branch)
+{
+    if (end < 0) return 0x7fffffff;
+    if (!branch) return end;
+    i32 lo = (i32)S->floor;
+    if (S->lastw[QS_FLAGS] + 2 > lo) lo = S->lastw[QS_FLAGS] + 2;
+    for (u32 i = 0; i < S->n; i++)
+        if (qs_has(&S->op[i].wr, QS_FLAGS) && S->at[i] + 2 > lo)
+            lo = S->at[i] + 2;
+    return qs_branch_at(S, end, lo) + 4;
+}
+
+/* Break ties in packed length by exposed TMU latency. With prefetch the
+ * first S feeds the next load, the second has longer to finish. Measure
+ * their lead while the trial's placement is still available. Use the
+ * host model's 84 cycles / 4 cycles per word. Even two full leads
+ * cannot outweigh one extra word. */
+static inline i32 qs_tmu_price(i32 cost, i32 lead, i32 prefetch)
+{
+    return 64 * cost - 2 * CZ_MIN(21, lead) - CZ_MIN(21, prefetch);
+}
+
+static inline i32 qs_price(const qs_state_t *S, i32 end, i32 cost, u32 first, u32 last)
+{
+#ifndef CZ_JIT_OLD_ORDER
+    if (end >= 0 && first < S->n)
+        return qs_tmu_price(cost, end - S->at[first], end - S->at[last]);
+#endif
+    return cost;
+}
+
 /* Pack the collected run and make it part of the program. */
-static inline bool qs_flush(qs_state_t *S)
+static inline bool qs_flush(qs_state_t *S, bool conditional)
 {
     const u32 n = S->n;
     if (n == 0u)
@@ -542,21 +660,69 @@ static inline bool qs_flush(qs_state_t *S)
         S->preds[i] = 0;
         S->start[i] = qs_earliest(S, &S->op[i], (i32)S->floor);
     }
+    /* Height calculation visits sources backwards. Store each outgoing
+     * list in [offset[i+1], offset[i]). Once full, retain the complete
+     * suffix and recompute edges for the remaining dense prefix. */
+    u32 count = 0;
+    u32 first = n, last = n;
+    S->offset[n] = 0;
     for (u32 i = n; i-- > 0u;) {
-        S->height[i] = 1;
+        /* Count the flag settling cycle, branch and three delay slots
+         * on the critical path to a conditional exit. Encourage independent
+         * work to land after the flag producer instead of before it. */
+        S->height[i] = conditional && qs_has(&S->op[i].wr, QS_FLAGS) ? 6 : 1;
+        /* Prioritize the S write and its entire address chain. This is
+         * a scheduling preference only, never insert padding to wait. */
+        if (S->op[i].waddr == QS_TMU0_S) {
+            S->height[i] = 16;
+            if (last == n) last = i;
+            first = i;
+        }
         for (u32 j = i + 1u; j < n; j++) {
             const i32 d = qs_edge(&S->op[i], &S->op[j]);
             if (d < 0)
                 continue;
             S->preds[j]++;
+            if (count < CZ_ARRAY_SIZE(S->successors))
+                S->successors[count++] = (u16)((j << 2) | (u32)d);
+            else
+                count = CZ_ARRAY_SIZE(S->successors) + 1;
             if (S->height[j] + d > S->height[i])
                 S->height[i] = S->height[j] + d;
         }
+        S->offset[i] = (u16)count;
     }
+    /* Bound compile time. Skip the extra candidate when either of the
+     * first two schedules already issues two ops in every full slot. */
+    const bool compact = S->compact && n >= 5 && n <= 192;
+    const bool branch = compact && conditional;
     const i32 e1 = qs_place(S, 1);
+    const i32 c1 = qs_cost(S, e1, branch);
+    const i32 p1 = qs_price(S, e1, c1, first, last);
+    const i32 e2 = n >= 6 && n <= 160 ? qs_place(S, 2) : -1;
+    const i32 c2 = qs_cost(S, e2, branch);
+    const i32 p2 = qs_price(S, e2, c2, first, last);
+    const i32 lower = (i32)S->floor + (i32)((n + 1) / 2);
+    const i32 e3 = compact && c1 > lower && c2 > lower ? qs_place(S, 3) : -1;
+    const i32 c3 = qs_cost(S, e3, branch);
+    const i32 p3 = qs_price(S, e3, c3, first, last);
+    /* Explore critical-path ties on medium runs. Try before rule 0 so
+     * we only replay a winner if it actually beats rule 0. */
+    int extra = n >= 6 && n <= 384 && c1 > lower && c2 > lower && c3 > lower ? 5 : 0;
+#ifdef CZ_JIT_SEARCH
+    extern unsigned jit_schedule;
+    if (jit_schedule) extra = jit_schedule <= 3 && n >= 3 ? 3 + (int)jit_schedule : 0;
+#endif
+    const i32 trial = extra ? qs_place(S, extra) : -1;
+    const i32 cost = qs_price(S, trial, qs_cost(S, trial, branch), first, last);
     i32 e = qs_place(S, 0);
-    if (e < 0 || (e1 >= 0 && e1 < e))
-        e = qs_place(S, 1);
+    const i32 c0 = qs_cost(S, e, branch);
+    const i32 prices[] = { qs_price(S, e, c0, first, last), p1, p2, p3 };
+    int winner = 0;
+    for (int rule = 1; rule <= 3; rule++)
+        if (prices[rule] < prices[winner]) winner = rule;
+    if (cost < prices[winner]) winner = extra;
+    if (winner) e = qs_place(S, winner);
     if (e < 0)
         return false;
     for (u32 i = 0; i < n; i++)
@@ -576,7 +742,11 @@ static inline bool qs_delay_ok(const qs_slot_t *s, u32 d)
         const qs_op_t *o = &s->op[k];
         if (s->whole ? k == 1 : !s->used[k])
             continue;
-        if (o->tlb || qs_has(&o->wr, QS_FLAGS) || qs_latency(o, o->wr.lo, o->wr.hi) > (i32)(3u - d))
+        /* User shaders must finish both input FIFOs before the first
+         * branch, including its three executed delay slots. */
+        if (qs_has(&o->rd, QS_UNIF) || qs_has(&o->rd, QS_VARY)) return false;
+        if (o->tlb || o->waddr == QS_TMU0_S || o->waddr == QS_TMU0_T ||
+            qs_has(&o->wr, QS_FLAGS) || qs_latency(o, o->wr.lo, o->wr.hi) > (i32)(3u - d))
             return false;
     }
     return true;
@@ -585,6 +755,43 @@ static inline bool qs_delay_ok(const qs_slot_t *s, u32 d)
 static inline bool qs_is_nop(u64 w)
 {
     return w == v3d_qpu_nop(QPU_SIG_NONE);
+}
+
+/* A compiler lookup is T, S, load. Move the next T/S pair in front of
+ * this load if both coordinates are already available. The two writes
+ * consume only the uniform FIFO. Account for unpacked r4 bytes and all
+ * intervening destinations, including the second pipe. Keep result loads
+ * fixed, and never cross a branch, target, or another FIFO access. */
+static inline u32 qs_prefetch_pair(qs_state_t *s, const u64 *code, u32 words, u32 load)
+{
+    if (s->leader[load] || s->n + 2 > V3D_QS_MAX_WORDS) return 0;
+    qs_op_t blocked = {0};
+    qs_add(&blocked.wr, QS_R4);
+    for (u32 j = load + 1; j + 2 < words && j <= load + 32; j++) {
+        const u64 w = code[j];
+        const u32 sig = (u32)(w >> 60);
+        if (s->leader[j] || (sig != QPU_SIG_NONE && sig != QPU_SIG_SMALL_IMM &&
+                             sig != QPU_SIG_LOAD_IMM)) return 0;
+        if (((w >> 38) & 63u) == QS_TMU0_T) {
+            if (s->leader[j+1] || s->leader[j+2] ||
+                code[j+2] != v3d_qpu_nop(QS_LOAD_TMU0)) return 0;
+            for (u32 k = 0; k < 2; k++) {
+                qs_op_t op[2];
+                if (qs_decode(code[j+k], op) != 1 || op->kind != QS_ADD ||
+                    op->waddr != (k ? QS_TMU0_S : QS_TMU0_T) ||
+                    op->cond != QPU_COND_ALWAYS || op->sf ||
+                    (op->wr.hi != QS_BIT(QS_UNIF)) || op->wr.lo ||
+                    qs_edge(&blocked, op) >= 0) return 0;
+                s->op[s->n+k] = *op;
+            }
+            s->n += 2;
+            return j;
+        }
+        qs_fixed_res(&blocked, w);
+        if (blocked.periph || qs_has(&blocked.wr, QS_UNIF) ||
+            qs_has(&blocked.wr, QS_VARY)) return 0;
+    }
+    return 0;
 }
 
 static inline u32 v3d_qpu_schedule(u64 *code, u32 words)
@@ -599,6 +806,7 @@ static inline u32 v3d_qpu_schedule(u64 *code, u32 words)
         S.lastr[r] = -8;
     }
     S.len = S.floor = S.n = 0;
+    S.compact = words > 16384u / sizeof(*code);
 
     /* branch targets start a run */
     for (u32 i = 0; i < words; i++) {
@@ -612,12 +820,24 @@ static inline u32 v3d_qpu_schedule(u64 *code, u32 words)
     }
 
     u32 fixed_left = 0;                  /* delay slots / program end tail     */
+    u32 moved = 0;
+    i32 pending = 0;
     bool sbwait = false;                 /* waits for the next TLB access      */
     for (u32 i = 0; i < words; i++) {
         const u64 w = code[i];
         const u32 sig = (u32)(w >> 60);
+        /* Count the original stream, not the two writes moved below.
+         * Each pair is consumed once. Its own load can prefetch another
+         * pair because the preceding result has been retired by then. */
+        if (sig != 15u && ((w >> 38) & 63u) == QS_TMU0_S) pending++;
+        if (moved && (i == moved || i == moved + 1)) continue;
+        if (sig == QS_LOAD_TMU0) {
+            if (pending == 1 && !fixed_left && !sbwait && w == v3d_qpu_nop(QS_LOAD_TMU0))
+                moved = qs_prefetch_pair(&S, code, words, i);
+            pending--;
+        }
         if (S.leader[i]) {
-            if (fixed_left || sbwait || !qs_flush(&S))
+            if (fixed_left || sbwait || !qs_flush(&S, false))
                 return 0u;
             S.new_at[i] = S.floor = S.len;
         }
@@ -641,7 +861,8 @@ static inline u32 v3d_qpu_schedule(u64 *code, u32 words)
         }
 
         /* in place: after everything before it, nothing passes it */
-        if (sbwait || !qs_flush(&S))
+        const bool cond = sig == 15u && ((w >> 52) & 15u) != 15u;
+        if (sbwait || !qs_flush(&S, cond))
             return 0u;
         qs_op_t f;
         memset(&f, 0, sizeof(f));
@@ -650,21 +871,13 @@ static inline u32 v3d_qpu_schedule(u64 *code, u32 words)
         if (sig == 15u) {
             /* the flags settle for one instruction before the branch reads them */
             i32 lo = (i32)S.floor;
-            const bool cond = ((w >> 52) & 15u) != 15u;
             if (cond && S.lastw[QS_FLAGS] + 2 > lo) lo = S.lastw[QS_FLAGS] + 2;
             if (lo > t) t = lo;
             /* the last instructions of the run go into empty delay slots */
             if (i + 3u < words && qs_is_nop(code[i + 1]) && qs_is_nop(code[i + 2]) &&
                 qs_is_nop(code[i + 3]) && !S.leader[i + 1] && !S.leader[i + 2] && !S.leader[i + 3]) {
                 const i32 end = (i32)S.len;
-                i32 b = end - 3 > lo ? end - 3 : lo;
-                for (; b < end; b++) {
-                    bool ok = true;
-                    for (i32 k = b; k < end; k++)
-                        ok &= qs_delay_ok(&S.slot[k], (u32)(k - b));
-                    if (ok)
-                        break;
-                }
+                const i32 b = qs_branch_at(&S, end, lo);
                 if (b < end) {
                     for (i32 k = end; k > b; k--)
                         S.slot[k] = S.slot[k - 1];
@@ -698,7 +911,7 @@ static inline u32 v3d_qpu_schedule(u64 *code, u32 words)
         else if (sig == 15u) fixed_left = 3u;
         else if (sig == QPU_SIG_PROG_END) fixed_left = 2u;
     }
-    if (sbwait || !qs_flush(&S) || S.len > V3D_QS_MAX_WORDS)
+    if (sbwait || !qs_flush(&S, false) || S.len > V3D_QS_MAX_WORDS)
         return 0u;
     if (S.leader[words])
         S.new_at[words] = S.len;

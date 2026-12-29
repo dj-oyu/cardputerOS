@@ -1,0 +1,6 @@
+version
+qreplay textures
+@expect qreplay started
+qtrain > /tmp/long.txt
+qreplay dump
+@expect qreplay dump passes=120

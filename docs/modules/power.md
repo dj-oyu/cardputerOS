@@ -63,9 +63,10 @@ Everything is timer driven (one-shot `cz_timer` re-armed to the next deadline); 
 
 **Time the V3D works is load** (`cz_v3d_busy_us()`, `pmc_gov_idle()`): the CPU sleeps while it waits for a frame, and the
 firmware's turbo raises the V3D from 250 to 300 MHz together with the CPU, so a program that only kept the V3D busy used to stay
-at the low clocks of both. `cz_pm_work_starts()` (the driver calls it for the first frame after 1 s without one) makes the governor
+at the low clocks of both. `cz_pm_work_starts()` (the driver calls it for the first frame after 1 s without one, the Web app for scripts that have run for 5 ms) makes the governor
 count from there and look after 50 ms, instead of up to 4 s later. A light picture (under 30 % in all) still runs at 600/250 MHz.
-Passes of a DMA chain (`cz_v3d_lend`) are not counted.
+Passes of a DMA chain (`cz_v3d_lend`) are not counted. The same holds for the time that worker cores spend in residents
+(`cz_res_busy_us()`, cz/resident.h): a script on core 1 raises the clock although core 0 sleeps.
 
 `cz_pm_request_boost(ms)` gives max clock for `ms`. The min/max come from the firmware on hardware. In QEMU the
 firmware model reports 700 MHz and ignores SET_CLOCK_RATE, so the clock is simulated (600–1000 MHz) and
@@ -86,7 +87,7 @@ throttles at 80-85 °C). It runs with the battery check, once a minute, and when
 four busy cores at 1 GHz went from 45 to 59 °C in 55 s, without throttling (run 47). On battery,
 one busy core draws 111 mA more than the idle system and four draw 398 mA more, for 3.9 times the work: the same work costs about
 9 % less. Sleeping workers draw nothing measurable. The voltage fell by about 45 mV at 95 % charge; it was not measured at a low one,
-so the 10 % limit is an estimate. The governor sees core 0 only, which always takes part in a computation.
+so the 10 % limit is an estimate. One exception: a TypeScript compile that has waited 200 ms gets a core also when the limit allows none ([kernel.md](kernel.md), "Lending a core"). The governor sees core 0 only, which always takes part in a computation.
 
 ## Shutdown / reboot
 
@@ -307,3 +308,21 @@ the RX8130CE manual, TI's BQ27220 TRM (SLUUBD4A) and the Raspberry Pi Linux driv
 7. **CPU clock / turbo**: `power policy 2` then `power`: 1000 MHz, no "VPU core clock changed" error, and
    `vcgencmd`-equivalent throttled flags stay 0 under load (`power` shows them). `power policy 0`: 600 MHz.
 8. **Boot trim**: `power trim`: "state unknown" must be 0 on real firmware; note which domains were on.
+
+## Temporary clock holds in diagnostic builds
+
+CZ_CLOCK_BENCH enables the hardware-only requests in include/cz/pm.h.
+cz_pm_bench_clock(seconds) and cz_pm_bench_low(seconds) ask the PM thread
+to hold the firmware maximum or minimum ARM rate for 1–600 seconds. Zero
+releases the hold. The governor continues tracking demand. The PM thread
+retains normal firmware turbo handling and the core-clock safety check.
+It saves the V3D rate after the ARM transition. On release or one-shot
+expiry it restores that rate and applies the current governor target.
+No persistent settings change.
+
+The benchclock command holds for 180 seconds. It tries the high ARM
+point first, sets only V3D within firmware limits and reads back the
+measured frequencies. If 250 MHz fails at high ARM it retries at the
+low ARM point. Check the last successful readback and the per-draw log.
+The two operating points can also differ in SDRAM rate and voltage.
+See [clock measurements](v3d-profiler.md#clock-controlled-captures).

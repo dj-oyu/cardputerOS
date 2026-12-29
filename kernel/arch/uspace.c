@@ -160,16 +160,22 @@ void cz_user_init(cz_uctx_t *c, cz_uspace_t *us, uintptr_t pc, uintptr_t sp, u64
 }
 
 int cz_arch_user_run(cz_uctx_t *c);
+int cz__user_run_masked(cz_uctx_t *c);      /* away.c: on a worker */
 
 _Static_assert(offsetof(cz_uctx_t, sp) == 248 && offsetof(cz_uctx_t, esr) == 272 && offsetof(cz_uctx_t, tpidr) == 288 &&
                offsetof(cz_uctx_t, ttbr) == 296 && offsetof(cz_uctx_t, ksp) == 304 &&
                offsetof(cz_uctx_t, fpcr) == 312 && offsetof(cz_uctx_t, q) == 336, "vectors.S");
 
-int cz_user_run(cz_uctx_t *c)
+int cz__user_run_masked(cz_uctx_t *c)
 {
     /* EL0t, AArch64, IRQ + FIQ on whatever the saved value says */
     c->pstate = (c->pstate & 0xF0000000UL) | 0x300;
-    int why = cz_arch_user_run(c);
+    return cz_arch_user_run(c);
+}
+
+int cz_user_run(cz_uctx_t *c)
+{
+    int why = cz__user_run_masked(c);
     __asm__ volatile("msr daifclr, #3\n isb" ::: "memory");      /* a pending interrupt runs here */
     return why;
 }

@@ -1,0 +1,12 @@
+version
+benchclock status
+qclocklog start
+@expect qclocklog started
+qreplay textures
+@expect qreplay started
+qissue > /tmp/issue.txt
+qreplay dump
+@expect qreplay dump passes=192
+benchclock status
+benchclock dynamic
+qclocklog dump > /tmp/clock.txt

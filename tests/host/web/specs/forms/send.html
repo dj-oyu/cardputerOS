@@ -1,0 +1,28 @@
+<!doctype html><meta charset=utf-8><title>Send</title><script src=../kit.js></script>
+<body><form id=f><input name="n&#10;1" value="é &amp;=+*-._~!'()"><textarea name=t>
+a
+b</textarea><input type=file name=file><input type=image name=pic alt=x><input name="" value=none><input name=no disabled value=1>
+<fieldset disabled><legend><input name=legend value=1></legend><input name=inside value=1></fieldset>
+<select name=m multiple><option selected>1<option selected disabled>2<option selected value=>3</select><select name=e><option disabled selected>x</select>
+<input type=checkbox name=box><input type=checkbox name=box checked><input type=hidden name=_charset_ value=x><input type=reset name=r value=r><button name=b>B</button></form>
+<input name=out form=f value=o><input name=stray value=s>
+<script>
+const $ = s => document.querySelector(s), f = $("#f"), all = d => [...d].map(([k, v]) => [k, typeof v === "string" ? v : [v.name, v.size, v.type]]);
+const later = [["file", ["", 0, "application/octet-stream"]], ["legend", "1"], ["m", "1"], ["m", ""], ["box", "on"], ["_charset_", "UTF-8"]];
+const next = (script, act) => { kit.page(); act(script); return new Promise(() => {}); };
+kit.run(function data() {
+    kit.is("what a form has", all(new FormData(f)), [["n\n1", "é &=+*-._~!'()"], ["t", "a\nb"], ...later, ["out", "o"]]);
+    kit.is("with a button", all(new FormData(f, $("[name=b]"))).slice(-2), [["b", ""], ["out", "o"]]);
+    kit.throws("a stranger", () => new FormData(f, $("[name=stray]")), "TypeError");
+    kit.throws("no form", () => new FormData(document.body), "TypeError");
+    const own = new FormData();
+    own.append("x", "1");
+    kit.ok("a plain one", own instanceof FormData && own.get("x") === "1");
+    kit.is("its interfaces", [f.method, f.enctype, f.action === location.href, f.length, f.elements.length === f.length], ["get", "application/x-www-form-urlencoded", true, 16, true]);
+}, function post() {
+    f.addEventListener("formdata", e => { e.formData.append("late", "!&"); e.formData.delete("file"); });
+    f.method = "post";
+    f.action = "echo/_post.js?q=1";
+    return next("_post.js", () => f.requestSubmit($("[name=b]")));
+});
+</script>

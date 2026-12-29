@@ -1,0 +1,5 @@
+<!doctype html><meta charset=utf-8><title>A policy outside of head</title><script src="../kit.js"></script>
+<script src="_checks.js"></script>
+<body><meta http-equiv="Content-Security-Policy" content="script-src 'self' 'unsafe-inline'">
+<p id=p onclick="globalThis.pressed = typeof event">x</p>
+<script>checks(true)</script>

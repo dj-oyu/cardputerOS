@@ -332,3 +332,10 @@ void sd_gpio_pull(unsigned pin, unsigned pull)
     mmio_write32(GPPUDCLK0 + 4 * (pin / 32), 0);
     cz_irq_restore(f);
 }
+
+#ifdef CZ_MAP_DMA_PROBE
+bool map_sd_dma_active(void)
+{
+    return dma_ch >= 0 && cz_dma_active && cz_dma_active(dma_ch);
+}
+#endif

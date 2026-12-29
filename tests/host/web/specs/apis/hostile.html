@@ -1,0 +1,35 @@
+<!doctype html><meta charset=utf-8><title>Too much of everything</title><script src="../kit.js"></script><div id=r></div>
+<script>
+// Each may answer or refuse, but the page goes on, and soon.
+const r = document.getElementById("r"), survives = (name, fn, ms = 3000) => { const t = performance.now(); try { fn(); } catch (e) { if (!(e instanceof Error)) kit.ok(name, false); } kit.ok(name + " ends soon: " + Math.round(performance.now() - t), performance.now() - t < ms); };
+{ const s = document.createElement("i"); survives("write", () => document.write("<i title='" + `<a"`.repeat(3001) + "'></i>")); survives("write, open tags", () => document.write("<a ".repeat(3000) + ">")); }
+kit.run(function deep() {
+    let top = document.createElement("div"), e = top;
+    for (let i = 0; i < 400; i++) e = e.appendChild(document.createElement("div"));
+    e.append("x");
+    survives("serialize", () => new XMLSerializer().serializeToString(top)); survives("equal", () => kit.is("equal", top.isEqualNode(top.cloneNode(true)), true));
+    const x = new Range(); x.setStart(top, 0); x.setEnd(e.firstChild, 1); survives("clone", () => x.cloneContents()); survives("extract", () => x.extractContents());
+    survives("parse", () => new DOMParser().parseFromString("<div>".repeat(3000), "text/html")); survives("doctypes", () => new DOMParser().parseFromString("<!-- ".repeat(3000), "text/html"));
+}, function numbers() {
+    const x = new Range(), t = new Text("abc"), huge = [NaN, Infinity, -1, 2 ** 32, 1e300, {}, "x"];
+    for (const v of huge) { survives("offset", () => x.setStart(t, v)); survives("splice", () => t.replaceData(v, v, "z")); survives("split", () => t.splitText(v)); }
+    survives("rect", () => new DOMRect(...huge.slice(0, 4)).right);
+    for (const v of huge) { survives("canvas", () => new OffscreenCanvas(v, v).getContext("2d")?.fillRect(v, v, v, v)); survives("animate", () => r.animate({opacity: [v, v]}, {duration: v, iterations: v}).cancel()); survives("margin", () => new IntersectionObserver(() => {}, {rootMargin: `${v}px`, threshold: v})); }
+}, function words() {
+    survives("digits", () => new Intl.NumberFormat("en").format("9".repeat(100000))); survives("compact", () => new Intl.NumberFormat("ja", {notation: "compact"}).format(1e300));
+    survives("least digits", () => new Intl.NumberFormat("en", {minimumFractionDigits: 100, minimumIntegerDigits: 21}).format(1e-300)); survives("locale", () => new Intl.Locale("a-".repeat(20000)));
+    survives("marks", () => [...new Intl.Segmenter().segment("e" + "\u0301".repeat(20000))]); survives("family", () => [...new Intl.Segmenter().segment("👨\u200d".repeat(3000))]);
+    survives("collate", () => "1".repeat(20000).localeCompare("1".repeat(20001), "en", {numeric: true}));
+    survives("escape", () => CSS.escape("\0".repeat(20000))); survives("supports", () => CSS.supports("(".repeat(2000) + "color:red" + ")".repeat(2000))); for (const s of ["not ".repeat(2000) + "(".repeat(2000), "(".repeat(2000), "(".repeat(2000) + "min-width:1px" + ")".repeat(2000), "not ".repeat(2000), "[{(".repeat(700), "(min-width:1px),".repeat(500)])
+        { survives("media", () => matchMedia(s).matches); survives("supports", () => CSS.supports(s)); survives("a value", () => CSS.supports("width", "calc" + s)); }
+}, async function many() {
+    for (let i = 0; i < 1500; i++) performance.mark("m");
+    kit.ok("marks are there", performance.getEntriesByName("m").length >= 1000); performance.clearMarks();
+    const loop = {}; loop.self = loop; kit.is("a circle", structuredClone(loop).self !== loop, true);
+    const o = new ResizeObserver(() => { throw new RangeError("mine"); }), old = []; const on = e => { old.push(e.message); e.stopImmediatePropagation(); };
+    const s = new ReadableStream({pull(c) { c.enqueue(new Uint8Array(10)); }}), reader = s.getReader(); for (let i = 0; i < 200; i++) await reader.read(); await reader.cancel(); kit.ok("a stream without an end", true);
+    kit.throws("a proxy as a node", () => new Range().selectNode(new Proxy({}, {})), "TypeError"); kit.throws("a node of no class", () => document.createTreeWalker(Object.create(null)), "TypeError");
+    survives("foreign this", () => Range.prototype.toString.call({})); survives("foreign walker", () => TreeWalker.prototype.nextNode.call({}));
+    survives("a node made by hand", () => Object.create(Node.prototype).getRootNode());
+});
+</script>

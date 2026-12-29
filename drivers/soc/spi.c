@@ -64,12 +64,14 @@ static struct {
     volatile int  *result_ptr;
     const u8     *ptr;
     size_t        left, tail;
-    u32           chunk, cs_base, cdiv;
+    u32           row, pitch;     /* pitch != 0: rows of a rectangle (2D DMA) */
+    u32           chunk, step, cs_base, cdiv;
     unsigned      cs_pin;
     bool          pin_was_alt;
     u64           deadline_us;
     done_fn       done;
     void         *done_arg;
+    cz_spi_next_fn next;          /* a job in parts */
     cz_waitq_t    job_wq;
     /* async completions */
     struct { done_fn fn; void *arg; int res; } q[DONE_QLEN];
@@ -128,6 +130,13 @@ static void bus_release(void)    /* [IRQ-safe] */
 }
 
 bool cz_spi_busy(void) { return s.busy; }
+#ifdef CZ_MAP_DMA_PROBE
+/* Sample the actual TX channel, excluding setup and completion waits. */
+bool map_spi_dma_active(void)
+{
+    return s.tx_ch >= 0 && cz_dma_active(s.tx_ch);
+}
+#endif
 
 int cz_spi_wait_idle(int timeout_ms)
 {
@@ -242,6 +251,11 @@ static bool dma_ready(void)
         CZ_LOGW("spi", "no DMA channels, using polled transfers");
         return false;
     }
+    if (cz_dma_is_lite(s.tx_ch) && !cz_dma_is_lite(s.rx_ch)) {   /* 2D reads need a full one */
+        int t = s.tx_ch;
+        s.tx_ch = s.rx_ch;
+        s.rx_ch = t;
+    }
     cz_dma_set_callback(s.rx_ch, rx_dma_irq, NULL);
     cz_sem_init(&s.q_sem, 0);
     s.thread = cz_thread_create("spi", done_thread, NULL, 8 * 1024, CZ_PRIO_HIGH);
@@ -255,10 +269,20 @@ static bool dma_ready(void)
 static void start_chunk(void)    /* thread or IRQ context */
 {
     u32 n = s.left > DMA_CHUNK ? DMA_CHUNK : (u32)s.left;
+    s.step = n;
+    if (s.pitch) {
+        n -= n % s.row;                      /* whole rows */
+        s.step = n / s.row * s.pitch;
+    }
     s.chunk = n;
     cz_dma_cb_setup(&s.cb[0], CZ_DMA_TI_SRC_INC | CZ_DMA_TI_DEST_DREQ | CZ_DMA_TI_WAIT_RESP |
                     CZ_DMA_TI_PERMAP(CZ_DREQ_SPI_TX),
                     CZ_PHYS_TO_BUS(s.ptr), SPI_FIFO_BUS, n, NULL);
+    if (s.pitch) {
+        s.cb[0].ti |= CZ_DMA_TI_TDMODE;
+        s.cb[0].txfr_len = (n / s.row - 1) << 16 | s.row;
+        s.cb[0].stride = (s.pitch - s.row) & 0xFFFFu;    /* added to the source after a row */
+    }
     cz_dma_cb_setup(&s.cb[1], CZ_DMA_TI_SRC_DREQ | CZ_DMA_TI_WAIT_RESP | CZ_DMA_TI_INTEN |
                     CZ_DMA_TI_PERMAP(CZ_DREQ_SPI_RX),
                     SPI_FIFO_BUS, CZ_PHYS_TO_BUS(s.rx_dummy), n, NULL);
@@ -302,6 +326,7 @@ static void finish_job(int res)  /* thread or IRQ context, IRQs masked */
     done_fn fn = s.done;
     void *arg = s.done_arg;
     s.done = NULL;
+    s.next = NULL;
     s.last_res = res;
     bus_release();
     if (fn) {
@@ -317,6 +342,52 @@ static void finish_job(int res)  /* thread or IRQ context, IRQs masked */
     cz_waitq_wake_all(&s.job_wq);
 }
 
+static int set_part(const cz_spi_part_t *p)
+{
+    const size_t len = (size_t)p->row * p->rows;
+    s.ptr = p->p;
+    s.row = p->row;
+    s.pitch = 0;
+    if (p->rows > 1 && p->pitch != p->row) {
+        if (!p->row || ((p->row | p->pitch | (uintptr_t)p->p) & 3) || p->pitch < p->row ||
+            p->pitch - p->row > 0x7FFF || p->row > DMA_CHUNK)
+            return -CZ_EINVAL;
+        if (cz_dma_is_lite(s.tx_ch))
+            return -CZ_ENOSYS;
+        s.pitch = p->pitch;
+    }
+    s.left = len & ~(size_t)3;
+    s.tail = len & 3;
+    return 0;
+}
+
+/* The part is out: starts the next one.  1: started, 0: there is none, < 0: error.  IRQ context. */
+static int next_part(void)
+{
+    while (s.next) {
+        int r = s.tail ? spi_polled(s.cs_base, s.cdiv, s.ptr, NULL, s.tail) : 0;
+        cz_spi_part_t part = { 0 };
+        s.tail = 0;
+        if (r < 0 || !s.next(s.done_arg, &part) || (r = set_part(&part)) < 0) {
+            s.next = NULL;
+            return r;
+        }
+        if (s.left) {
+            start_chunk();
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void cz_spi_part_cmd(u32 hz, const u8 *tx, size_t len)
+{
+    u32 cdiv = soc_spi_cdiv(cz_soc_core_clock(), hz, NULL);
+    soc_wr(SPI_CLK, cdiv);
+    spi_polled(s.cs_base, cdiv, tx, NULL, len);
+    soc_wr(SPI_CLK, s.cdiv);
+}
+
 static void rx_dma_irq(int ch, void *arg)
 {
     (void)arg;
@@ -329,12 +400,15 @@ static void rx_dma_irq(int ch, void *arg)
         return;
     }
     soc_wr(SPI_CS, s.cs_base | CS_CLEAR_RX | CS_CLEAR_TX);   /* TA, DMAEN, ADCS off */
-    s.ptr += s.chunk;
+    s.ptr += s.step;
     s.left -= s.chunk;
-    if (s.left)
+    if (s.left) {
         start_chunk();
-    else
-        finish_job(0);
+    } else {
+        int r = next_part();
+        if (r <= 0)
+            finish_job(r);
+    }
 }
 
 static void abort_job(int res)
@@ -405,47 +479,53 @@ static void done_thread(void *arg)
     }
 }
 
-int cz_spi_write_dma(const cz_spi_cfg_t *cfg, const void *tx, size_t len,
-                     void (*done)(void *arg), void *arg)
+static int write_dma(const cz_spi_cfg_t *cfg, const cz_spi_part_t *part, size_t total,
+                     cz_spi_next_fn next, void (*done)(void *arg), void *arg)
 {
     int r = check_cfg(cfg);
     if (r)
         return r;
+    const void *tx = part->p;
+    const size_t len = (size_t)part->row * part->rows;
     if (!tx && len)
         return -CZ_EINVAL;
     if (cz_in_irq())
         return -CZ_EPERM;
     spi_ensure_init();
+    if (next && (len < 4 || !dma_ready()))
+        return -CZ_ENOSYS;
     if (len < 4 || !dma_ready()) {
         r = cz_spi_transfer(cfg, tx, NULL, len);
         if (done)
             done(arg);
         return r;
     }
-    if (soc_is_cacheable(tx))
+    if (!next && soc_is_cacheable(tx))
         cz_dcache_clean(tx, len);
     if ((r = bus_acquire(2000)) < 0)
         return r;
+    if ((r = set_part(part)) < 0) {
+        bus_release();
+        return r;
+    }
     u32 core = cz_soc_core_clock();
     s.cdiv = soc_spi_cdiv(core, cfg->hz, NULL);
     soc_wr(SPI_CLK, s.cdiv);
     s.cs_base = mode_bits(cfg) | CS_CS(NATIVE_NO_PIN);
     s.cs_pin = cfg->cs == 0 ? SOC_GPIO_SPI_CE0 : cfg->cs == 1 ? SOC_GPIO_SPI_CE1 : SOC_GPIO_SPI_CS2;
     s.pin_was_alt = cfg->cs < 2;
-    s.ptr = tx;
-    s.left = len & ~(size_t)3;
-    s.tail = len & 3;
     volatile bool job_done = false;
     volatile int job_result = 0;
     s.done = done;
     s.done_arg = arg;
+    s.next = next;
     s.done_flag = done ? NULL : &job_done;
     s.result_ptr = done ? NULL : &job_result;
     u64 div = s.cdiv ? s.cdiv : 65536;
-    u32 budget_ms = (u32)((u64)len * 8 * div * 1000 / core) * 2 + 200;
+    u32 budget_ms = (u32)((u64)total * 8 * div * 1000 / core) * 2 + 200;
     s.deadline_us = cz_time_us() + (u64)budget_ms * 1000;
     s.dma_xfers++;
-    s.bytes += len;
+    s.bytes += total;
 
     soc_wr(SPI_CS, s.cs_base | CS_CLEAR_RX | CS_CLEAR_TX);   /* CPOL settles */
     cz_irqflags_t f = cz_irq_save();
@@ -464,6 +544,21 @@ int cz_spi_write_dma(const cz_spi_cfg_t *cfg, const void *tx, size_t len,
         CZ_LOGW("spi", "DMA transfer of %u bytes timed out", (unsigned)len);
     }
     return job_result;
+}
+
+int cz_spi_write_dma(const cz_spi_cfg_t *cfg, const void *tx, size_t len,
+                     void (*done)(void *arg), void *arg)
+{
+    if (len > 0xFFFFFFFFu)
+        return -CZ_EINVAL;
+    const cz_spi_part_t all = { tx, (u32)len, 1, 0 };
+    return write_dma(cfg, &all, len, NULL, done, arg);
+}
+
+int cz_spi_write_dma_parts(const cz_spi_cfg_t *cfg, const cz_spi_part_t *first, size_t total,
+                           cz_spi_next_fn next, void (*done)(void *arg), void *arg)
+{
+    return first && next ? write_dma(cfg, first, total, next, done, arg) : -CZ_EINVAL;
 }
 
 /* ---- lending the bus to a DMA chain ---------------------------------------- */

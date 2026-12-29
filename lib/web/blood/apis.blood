@@ -1,0 +1,134 @@
+/// What lib/web/apis.js asks beside the operations of dom.blood: questions to the style engine, where text is, and
+/// parts of documents that are not the page's.
+namespace czweb
+
+// Numbers shared with lib/web/apis.js and js.c. `a` is a node.
+const API_CSS: u32 = 160      // 1 or 0; b: 0 @supports condition s, 1 property s with value t, 2 media query s
+const API_MEDIA: u32 = 161    // the media query s, tidied
+const API_TEXT_AT: u32 = 162  // "x y w h " for each piece of the text a from b to c (UTF-16 units), on the page
+const API_DOCTYPE: u32 = 163  // a new doctype called s; b = 1: the name of doctype a
+const API_PARSE: u32 = 164    // the page s as the content of <html> a, without scripts: a new fragment
+const API_BOX: u32 = 165      // "x y w h" of a on the page, then "x y w h" of its content inside of that; "" without a box
+
+/// The style engine calls itself for every bracket in a condition, without an end: nobody needs this many.
+const MAX_BRACKETS: u32 = 40
+const MAX_CONDITION: u64 = 10000
+priv fn too_deep(s: str) -> bool {
+    if s.len() > MAX_CONDITION { return true }
+    let depth: u32 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let c = std.text.decode_char(s, i)
+        i += c.len
+        if c.c == '(' || c.c == '[' || c.c == '{' {
+            depth += 1
+            if depth > MAX_BRACKETS { return true }
+        } else if (c.c == ')' || c.c == ']' || c.c == '}') && depth > 0 { depth -= 1 }
+    }
+    false
+}
+
+/// Where the UTF-16 unit `unit` of the node's text is in the text of its box: white space may be left out there.
+priv fn shown_byte(src: str, shown: str, unit: u32) -> u32 {
+    let i: u64 = 0
+    let j: u64 = 0
+    let n: u32 = 0
+    while i < src.len() && n < unit {
+        let a = std.text.decode_char(src, i)
+        i += a.len
+        n += if a.len == 4 { 2 } else { 1 }
+        if j >= shown.len() { continue }
+        let c = std.text.decode_char(shown, j)
+        let blank = a.c == ' ' || a.c == '\n' || a.c == '\t' || a.c == '\r'
+        if blank && c.c != ' ' && c.c != a.c { continue }
+        j += c.len
+    }
+    j.to_u32()
+}
+
+/// How far into its piece of a line the byte `at` begins.
+priv fn piece_x(p: Page, f: layout.Frag, at: u32) -> f32 {
+    if at <= f.text_from { return 0.0 }
+    if at >= f.text_to || f.run == layout.NONE || f.run.to_u64() >= p.tree.runs.len() { return f.w }
+    let x: f32 = 0.0
+    for g in p.tree.runs[f.run].glyphs { if f.text_from + g.cluster < at { x += g.advance } }
+    std.f32.min(x, f.w)
+}
+
+priv fn text_pieces(p: Page, n: base.NodeId, from: u32, to: u32) -> str {
+    let out = ""
+    if n.ix.to_u64() >= p.tree.of_node.len() { return out }
+    let b = p.tree.of_node[n.ix]
+    if b == layout.NONE { return out }
+    let first = p.tree.boxes[b].text_from
+    let shown = std.text.from_utf8_lossy(p.tree.text.view_range(first.to_u64(), p.tree.boxes[b].text_to.to_u64()))
+    let src = base.own(p.doc.at(n).text)
+    let a = first + shown_byte(src, shown, from)
+    let z = first + shown_byte(src, shown, to)
+    // The block that has the lines
+    let owner = p.tree.boxes[b].parent
+    while owner != layout.NONE && p.tree.boxes[owner].lines_to <= p.tree.boxes[owner].lines_from { owner = p.tree.boxes[owner].parent }
+    if owner == layout.NONE { return out }
+    let r = p.tree.page_rect(owner)
+    for l in p.tree.boxes[owner].lines_from..p.tree.boxes[owner].lines_to {
+        for i in p.tree.lines[l].from..p.tree.lines[l].to {
+            let f = p.tree.frags[i]
+            if f.box != b || z < f.text_from || a > f.text_to { continue }
+            if a != z && (z == f.text_from || a == f.text_to) { continue }
+            let x0 = piece_x(p, f, a)
+            let w = piece_x(p, f, z) - x0
+            let x = r.x + f.x + x0
+            let y = r.y + f.y
+            let h = f.h
+            out.push("$x $y $w $h ")
+            if a == z { return out }
+        }
+    }
+    out
+}
+
+priv fn api_call(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, arg: Vec<u32>, s: str, t: str, scr: Screen) needs { Host } {
+    let op = arg[0]
+    let a = base.NodeId { ix: arg[1] }
+    if op == API_CSS {
+        if too_deep(s) || too_deep(t) { answer(0, ""); return }
+        let yes = match arg[2] {
+            0 => css.supports(s)
+            1 => css.supports_value(s, t)
+            _ => css.media_matches(media(scr, p.live), s)
+        }
+        answer(if yes { 1 } else { 0 }, "")
+    } else if op == API_MEDIA {
+        answer(0, if too_deep(s) { "not all" } else { css.media_text(s) })
+    } else if op == API_TEXT_AT {
+        if !(p.doc.at(a).kind is .Text) || arg[3] < arg[2] { answer(REFUSED, ""); return }
+        let _ = freshen(mut p, mut db, mut have_cjk, scr)
+        answer(0, text_pieces(p, a, arg[2], arg[3]))
+    } else if op == API_DOCTYPE {
+        if arg[2] == 1 {
+            answer(0, if p.doc.at(a).kind is .Doctype { base.own(p.doc.atoms.text(p.doc.at(a).name)) } else { "" })
+            return
+        }
+        if p.doc.nodes.len() > MAX_MADE { answer(TOO_MANY, ""); return }
+        answer(id_of(p.doc.create_doctype(s, "", "")), "")
+    } else if op == API_PARSE {
+        if !holds(p.doc.at(a).kind) { answer(REFUSED, ""); return }
+        if p.doc.nodes.len() > MAX_MADE { answer(TOO_MANY, ""); return }
+        let n = html.parse_fragment_with(mut p.doc, a, s, html.Options { scripting: false, shadow_roots: false, max_nodes: MAX_NODES })
+        answer(id_of(n), "")
+    } else if op == API_BOX {
+        let _ = freshen(mut p, mut db, mut have_cjk, scr)
+        let at = if a.ix.to_u64() < p.tree.of_node.len() { p.tree.of_node[a.ix] } else { layout.NONE }
+        if at == layout.NONE { answer(0, ""); return }
+        let r = p.tree.page_rect(at)
+        let x = r.x; let y = r.y; let w = r.w; let h = r.h
+        let b = p.tree.boxes[at].border
+        let e = p.tree.boxes[at].padding
+        let cx = e.l; let cy = e.t
+        let cw = std.f32.max(0.0, w - b.l - b.r - e.l - e.r)
+        let ch = std.f32.max(0.0, h - b.t - b.b - e.t - e.b)
+        answer(1, "$x $y $w $h $cx $cy $cw $ch")
+    } else {
+        answer(REFUSED, "")
+    }
+}

@@ -69,6 +69,8 @@ tool call), and すべて許可 (allow all tools for this request). Read-only
 allows the model to see source and diffs but prevents edits and test runs.
 Approval prompts use y to proceed and n to stop the remaining work.
 The next request defaults to read-only.
+In kernels with the [Web](#web) app Sora can read public web pages for a request, in every mode. Sites that the request does not name
+are asked about each time, also with すべて許可, because an address tells its site something.
 In chat or Home, **Ctrl+O** opens the linked file and **Ctrl+K** shows its czgit
 actions. With no linked file these keys open the corresponding app.
 **Enter** with nothing typed plays the TinyGL sketch Sora has just finished, moving and full screen; Esc returns. **F5** (Fn+5) does the same, on Home too.
@@ -192,6 +194,51 @@ cat /sd/apps/data/v3dbench/result.txt
 ```
 
 Files `*.app` in `/sd/apps` belong to an older app format that is gone; delete them.
+
+### Web
+
+In kernels built with `--web` ([how](modules/web.md)). Shows web pages and pages on the card (`/sd/...`).
+Scripts and modules run if the kernel also has the JavaScript engine (`--oxide`). They can draw on a canvas, in 2D and with WebGL 1 (at most 512x512 pixels, scaled to the canvas).
+Many large sites use more of a browser than there is: they are shown, but their buttons may do nothing.
+
+| Key | Does |
+|---|---|
+| **G** | type an address (`example.com` is taken as https, an address by number as http) |
+| **Left / Right** | choose the previous / next link (its address is on the bottom line), field or button |
+| **Enter** | open the link, press the button, type in the field; in a one-line field: send the form |
+| **Tab / Shift + Tab** | next / previous field |
+| **Up / Down**, **Space**, PgUp / PgDn, Home / End | scroll |
+| **I** | load all pictures of the page (40 at a time); those in sight and on the next screen come by themselves, icon fonts too |
+| **S** | save the page: as Markdown (the main text or all of it) or as JPEG (the whole page or what is shown) |
+| **A** | ask ZClaw about the page (kernels with ZClaw): type a question, or nothing for a summary |
+| **H** | hide the boxes that float over the page (headers, dialogs), or show them again |
+| **R** | load the page again, asking the server whether what is kept still holds |
+| **Esc** | in a field: leave it; stop loading; else the page before, and from the first page out of the app |
+
+Pages embedded in a page (videos, maps, cards) are shown as a box with the name of their site. Choose it like a link; Enter opens what is in it as a page of its own, and Esc comes back.
+Notices and bars that a page fixes to the lower edge of the screen are at the end of the page instead, where they cover nothing.
+
+While you type, all letters go to the field. Ctrl+J turns the Japanese input method on, if the kernel has it. A list opens with Enter; Up/Down change it directly.
+Before a password goes out unencrypted, and before a form is sent a second time (R, Esc), the app asks. Files cannot be sent.
+
+Saved pages go to `/sd/web`, named after the title; nothing is written over. For a JPEG of the whole page its pictures are loaded first (40 at most); it is 320 pixels wide and at most 65,500 high.
+In the shell, `web markdown [main] [FILE]` and `web jpeg [view] [FILE]` save the page that is open in the app.
+`web read ADDRESS [links]` prints the main text of a page without opening the app, with its scripts run but without your cookies; `links` keeps the addresses of links. It does not work while the app is open.
+
+**A** sends the main text of the page, without pictures and addresses of links, together with your question to the inference server you have chosen in Settings. It first shows which server that is and how much text goes there;
+of a long page only the first 48 KB (`web.ask_kb`). Think of that on pages that only you can see. The answer comes in ZClaw's chat, and the questions after it can go on about the page until `/clear`. The page itself is not written to the history.
+
+Files of pages are kept in memory and in `/sd/system/web/cache` (24 MB at most) as long as their servers allow, separately for each site.
+Cookies and what pages store are kept in `/sd/system/web`, as plain text. `web cookies` lists the sites, `web forget [SITE]` deletes the cookies, storage and kept files of a site, or of all.
+Setting `web.cookies`: 0 none, 1 until the app is closed, 2 (default) also on the card. It counts from the next start of the app.
+Dates and numbers on pages follow the time zone of Settings and are written in English or Japanese. Pages cannot use the clipboard, notifications or the camera.
+
+Where a site forbids code made from text (`Content-Security-Policy` without `'unsafe-eval'`), `eval()` and the like fail as in other browsers. The rest of such a policy is not obeyed yet.
+A script that computes for 10 s without a pause is stopped; the page stays. If its scripts fail and leave an empty page, it is shown without them. Settings: `web.scripts=0` (none), `web.script_seconds` (1-60),
+`web.script_mb` (their memory, default 64).
+
+With a mouse: click a link or button, turn the wheel, back and forward buttons. `web ADDRESS` in the shell opens a page. Pages are shown in the built-in bitmap font;
+for Japanese, a font on the card (`/sd/system/fonts/`, setting `font.cjk`) is used if there is one.
 
 ### Shader Lab
 
@@ -1749,7 +1796,7 @@ Most useful commands (all of them: `help`):
 | Settings | `set KEY VALUE`, `get KEY`, `cfg list` / `cfg get` / `cfg set` / `cfg unset` |
 | USB & updates | `usb` / `usb drive` (SD card as a USB drive, Ctrl+C stops) / `usb stop`, `update status`, `update check`, `update apply [FILE]`, `update rollback`; online: `update online`, `update fetch [--apply]`, `pkg [list\|install ID\|remove ID\|upgrade]` |
 | USB host, wired LAN, mouse, keyboard | `lsusb [-v]`, `usbhost` (status) / `usbhost check` / `usbhost start` / `usbhost stop`, `ifconfig` (`eth0`), `hid [-v]` (USB keyboards and mice; `-v`: the report layout and the last report), `mouse` (cursor and the last movement; `mouse click`, `mouse move DX DY [STEPS MS]`... drive it without one), `kbd` (keyboards: USB layout, lock keys; `kbd log on` logs every key) |
-| System | `version`, `uname -a`, `uptime`, `free`, `ps` (`ps -p`: processes), `top`, `dmesg`, `hwinfo`, `vchiq [status|init|peek|open FOURCC]` (VideoCore channel), `mmal [version|probe|try NAME|pair A B FLAGS|post NAME DIR IDX|act NAME DIR IDX VERB|dbgact|dbgtun|svc HEX|req VER MIN|status|close]` (MMAL control plane over VCHIQ - the isp is not registered in the current firmware build and GPU tunnels are not answered there, so `probe` reports exactly what happened and exits non-zero until they work), `sdinfo`, `battery`, `power`, `cores`, `date`, `lcd`, `kbd`, `app list` / `app <id>` / `app quit <id>`, `elf` (apps from `/sd/apps`: `elf info FILE`, `elf scan`, `elf run ID`, `elf kill ID`), `panic` (the last crash; `panic reboot S`), `reboot`, `poweroff` |
+| System | `version`, `uname -a`, `uptime`, `free`, `ps` (`ps -p`: processes), `top`, `dmesg`, `hwinfo`, `vchiq [status|init|peek|open FOURCC]` (VideoCore channel), `mmal [version|probe|try NAME|pair A B FLAGS|post NAME DIR IDX|act NAME DIR IDX VERB|dbgact|dbgtun|svc HEX|req VER MIN|status|close]` (MMAL control plane over VCHIQ - the isp is not registered in the current firmware build and GPU tunnels are not answered there, so `probe` reports exactly what happened and exits non-zero until they work), `sdinfo`, `battery`, `power`, `cores`, `sched bench` (what switching and locks cost), `date`, `lcd`, `kbd`, `app list` / `app <id>` / `app quit <id>`, `elf` (apps from `/sd/apps`: `elf info FILE`, `elf scan`, `elf run ID`, `elf kill ID`), `panic` (the last crash; `panic reboot S`), `reboot`, `poweroff` |
 | Camera, motion sensor | `camera` (info), `camera snap [FILE] [WxH] [gray] [Nfps]`, `camera stream [N] [WxH] [gray] [Nfps]`; `imu` (info), `imu read`, `imu watch [ms]` (Ctrl+C stops) |
 | Infrared | `ir` (state), `ir recv [-r] [SECONDS]` (show what a remote control sends; `-r`: the durations), `ir send PROTOCOL ADDR CMD [N]`, `ir send FILE.ir [BUTTON [N]]` (no button: list them), `ir ac BRAND on\|off MODE TEMP FAN` (air conditioner, `ir ac daikin on cool 26 auto`), `ir test` (send and receive the reflection) |
 | Jobs | `cmd &`, `jobs [-l]`, `fg [%n]`, `bg [%n]`, `kill %n`, `wait [%n]`, `disown [%n]`, `nohup cmd &`, `logs %n\|PID` (what a background job printed, last 16 KiB) |
@@ -1894,7 +1941,7 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `display.brightness` | 60 | backlight 0–100 |
 | `power.dim_s` | 20 | seconds without input before the display dims |
 | `power.sleep_s` | 60 | seconds before the display turns off (any key wakes it and is not typed). While ZClaw works on a request, this holds for the dimmed display too |
-| `power.cores` | 4 | cores that heavy computations (camera pictures, shrinking the HDMI desktop) may use, 1 to 4. One with the `powersave` policy or at 10 % battery and below, two when the chip is at 75 °C or hotter. A change takes effect within a minute; `cores` shows the state, `cores bench` the speed |
+| `power.cores` | 4 | cores that heavy computations (Web pages, apps from the card, camera pictures, shrinking the HDMI desktop) may use, 1 to 4. One with the `powersave` policy or at 10 % battery and below, two when the chip is at 75 °C or hotter. A change takes effect within a minute; `cores` shows the state, `cores bench` the speed. With 1, `Worker`s of scripts wait until there are more again; compiling TypeScript takes a core all the same |
 | `audio.volume` | 50 | speaker / headphone volume 0–100 |
 | `wifi.enabled` | 1 | WiFi radio on at boot (powers down after 120 s idle without a saved network) |
 | `wifi.autoconnect` | 1 | join known networks automatically |
@@ -1924,6 +1971,18 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `ui.status_rssi` | 0 | show the WiFi signal in dBm next to the bars in the status bar (Settings > Display > *WiFi signal in dBm*) |
 | `ui.status_volts` | 0 | show the battery voltage next to the percentage in the status bar (Settings > Display > *Battery voltage*) |
 | `usb.console` | 0 | USB serial console for a PC on at boot (USB switch on Slave, right USB-C port) |
+| `web.memory_mb` | 256 | memory the [Web](#web) app's renderer may use, 8-320 MB |
+| `web.scripts` | 1 | 0: the [Web](#web) app runs no scripts of pages |
+| `web.script_seconds` | 10 | how long such a script may compute without a pause, 1-60 |
+| `web.script_mb` | 64 | memory for them, 4-128 MB |
+| `web.script_core` | 1 | they compute on a processor core of their own while one is free; 0: always on the one of the system |
+| `web.render_core` | 1 | the same for laying out and drawing the page |
+| `web.images` | 1 | pictures near what the [Web](#web) app shows: 1 come by themselves, 0 only with the key I (less data) |
+| `web.ask_kb` | 48 | how much text of a page the key A of the [Web](#web) app sends, 4-192 KB |
+| `web.fonts` | 1 | fonts of pages in the [Web](#web) app: 0 none, 1 icons only, 2 all (slower, wider text) |
+| `web.profile` | 0 | 1: the log says where the time of a page's scripts goes |
+| `web.cache` | 2 | what the [Web](#web) app keeps of pages: 0 nothing, 1 while it is open, 2 also on the card |
+| `web.cookies` | 2 | cookies of the [Web](#web) app: 0 none, 1 until it closes, 2 also on the card |
 | `yomi.model` | (empty) | path of the reading model for `yomi` and the kernel's users; empty: `/sd/system/models/chibi-yomi-int4.gguf`, then `/sd/apps/data/chimera/chibi-yomi-int4.gguf` |
 | `tts.model` | (empty) | path of the voice model for `say`; empty: `/sd/system/models/chibi-tts-int4.gguf` |
 | `tts.voice` | (empty) | the voice of `say`: `yamato` or `mio`; empty: the model's first |
@@ -2304,14 +2363,69 @@ kill %1                  # ends the service; the watcher ends too
 
 ## Hardware 3D (V3D)
 
+ELF apps requesting the `gpu` permission can use the [GL API](modules/webgl.md)
+through `<cz/gl.h>`. Grant access to a trusted app with `elf allow ID gpu`.
+Classic apps keep hardware drawing. Extended apps run graphics shaders in
+process and can submit supported compute operations to the QPUs.
+
 The VideoCore IV's V3D engine renders triangles directly (12 QPUs, tile binning, a hardware
 24-bit Z-buffer).  Commands:
 
 ```sh
+v3d waits                # last bin/render completion checks, sleeps and elapsed microseconds
 v3d info                 # chip identification: version, slices, QPUs, TMUs, VPM size
 v3d tri                  # one Gouraud triangle rendered by the GPU; prints pixel count and time
+glcompat                # switch between recording and VBO draws and check pixel output
+webgltest               # offscreen shader, texture, depth and link checks
+webgltest arrays        # linked uniform and varying arrays, reflection and readback
+webgltest materials     # distance-scaled point sprites and eight texture units
+webgltest attachments   # combined depth/stencil and framebuffer copies
+webgltest cube_map      # six cube faces, mip completeness and feedback
+webgltest instances     # instanced arrays and elements, VAO state
+webgltest coverage      # complementary masks, alpha and depth
+webgltest queries       # object lifetime, state, shader source and bool uniforms
+webgltest stride        # compare 150x110 and 152x110 cube lifetimes and heap integrity
+webgltest resize        # 150x110 and 512x512, keeping GL objects and viewport
+webgltest rgba          # transparent canvas, face culling and two draws
+shcache stats           # CZ_FOX_BENCH, shader and native link cache usage
+shcache clear           # clear both RAM tiers
+shcache dump            # export /tmp/shcache.bin for tools/shcache.py
+qpulab sweep            # CZ_LAB_SWEEP, 30 compute jobs with varying input and code size
+v3dlab sweep            # also CZ_V3D_STALL_BENCH, 26 scenes at two phases and sizes
+fxsweep 0 6000 > /tmp/fxlab.txt  # same flags, deterministic FX counters
+statesweep > /tmp/state.txt      # five binary FX states in both orders
+qalign 0                # CZ_LAB_SWEEP + CZ_QPU_REPLAY, set 0..7 leading NOPs for branching shaders
+qfetch > /tmp/fetch.txt          # texture-free instruction footprint and branching paths
+qoverlap > /tmp/overlap.txt      # instruction footprint, texture stride and TMU result spacing
+qissue > /tmp/issue.txt          # SFU spacing, paths, branch targets and register mix
+qfactor > /tmp/factor.txt        # texture stride, conditional branches and code placement
+benchclock 250          # CZ_CLOCK_BENCH, temporary V3D hold, also accepts 300
+benchclock status       # measured V3D, ARM, core, throttle flags and temperature
+benchclock dynamic      # release the hold and resume CPU power policy
+qclocklog start         # also CZ_V3D_STALL_BENCH, bracket captured CT1 draws
+qclocklog dump > /tmp/clock.txt  # stop, print rows and free the log
+qtrain                  # same flags, long fullscreen programs for QPU replay
+qreplay start           # CZ_QPU_REPLAY only, record fullscreen code and uniforms in RAM
+qreplay textures        # QRP2 adds texture dimensions, aliases and filter settings
+qreplay dump            # stop and save /tmp/qreplay.bin for local performance analysis
+shcache pack-on         # CZ_SHADER_PACK, enable built-in entries and clear RAM
+shcache pack-off        # CZ_SHADER_PACK, disable built-in entries and clear RAM
+foxbench clear           # CZ_FOX_BENCH only, clear the shared RAM shader cache and counters
+foxbench [all|second] [reverse] # CZ_FOX_BENCH only, compare Spring River passes on hardware
+catbench [scene|reverse] # CZ_AVATAR_CAT_BENCH only, compare ZClaw cat renderers on hardware
+# Add CZ_V3D_STALL_BENCH to the corresponding diagnostic build for pass counters
+catbench scene stalls    # use reverse instead of scene to run GL first
+foxbench all reverse stalls  # omit reverse for direct first, or replace all with a start second
+webgltest fast          # check automatic rectangle routing, texture edits and VBO ordering
+webgltest sweep         # 36 offscreen rendering cases, timings in microseconds (see modules/webgl.md)
+webgltest native        # compare linked shaders with the CPU reference, including depth
+webgltest cube          # 50 rotating frames with context teardown and memory checks
+v3d gltest pipeline     # graphics and compute smoke test
 v3d gltest              # a lit rotating cube through the TinyGL front end (OpenGL-style calls)
 v3d dump                # registers, tile memory and the control-list bytes (for bring-up)
+v3dlab list             # direct V3D experiments
+v3dlab terrain 45        # show frame 45
+v3dlab julia 0 180       # play 180 frames starting at 0
 v3d clock                 # the clocks now: V3D 250 MHz at rest, 300 MHz (and the CPU 1 GHz) while it has much to draw
 v3d perf on               # count V3D cycles, stalls and cache misses; draw, then `v3d perf`
 v3d earlyz test           # experiment: drop hidden pixels before shading; compares pictures and times (on|off)
@@ -2334,6 +2448,39 @@ stress 15000 30    # n lit particles (size/1000): CPU, bin and render time per f
 
 `v3d tri` also takes bring-up options (`ms`, `noz`, `min`, `sem`, `dfs`, `fl=<hex>`); normal use
 needs none of them.  The output is blitted to the panel.
+
+Run V3D Lab from a serial console with other V3D workloads stopped.
+Choose a start frame from 0 to 359 and a count from 1 to 360. Defaults are
+0 and 1. Each run prints mean build, submission and presentation times in
+microseconds. See the [lab guide](modules/v3d-lab.md) for comparisons.
+QEMU can list experiments but cannot render them.
+
+## Standalone QPU experiments
+
+Run `qpulab list` to see the 30 built-in jobs. Start with `qpulab vpmcopy`
+and `qpulab vadd`. Use `qpulab all` to check all jobs once, with Ctrl+C
+between jobs. Each compares 16 outputs with CPU results. Stop graphics
+benchmarks first. A firmware timeout reserves the GPU until reboot.
+QEMU supports the catalogue only. See [QPU Lab](modules/qpu-lab.md).
+
+## V3D hardware profiler
+
+Use a serial console. Choose one group per run. The GPU has 16 counters.
+Repeat the same input with the other group for all 30 event sources.
+
+~~~sh
+v3d events
+v3dlab profile core julia 0 60
+v3dlab profile raster julia 0 60
+qpulab profile core vpmcopy
+qpulab profile core tmucopy
+~~~
+
+The graphics report sums completed frames. The compute report covers one
+job at a time, including when running `qpulab profile core all`. Cache hit
+rates use the summed counts. QEMU supports event discovery only. See the
+[profiler guide](modules/v3d-profiler.md) for event IDs and timing limits.
+
 
 ## Battery tips
 

@@ -1,0 +1,52 @@
+<!doctype html><meta charset=utf-8><title>@import</title>
+<style>@layer first { div { height: 2px; width: 50px } }</style>
+<link rel=stylesheet href="css/main.css">
+<link rel=stylesheet href="css/loop-a.css">
+<link rel=stylesheet href="chain/7.css">
+<link rel=stylesheet href="twice.css?5">
+<link rel=stylesheet href="css/none.css" media="print and (min-width: 1px)">
+<style media="print">#style { width: 92px }</style>
+<style media="screen and (max-width: 500px)">#style { width: 25px }</style>
+<link rel=stylesheet href="css/async.css" media=print onload="this.media='all'">
+<style type="text/template">#style { width: 91px }</style>
+<style>@layer page { #unlayered { width: 90px } } #unlayered { width: 26px }</style>
+<style>@import "css/one.css"; @import url(  css/nested.css  ) layer(x.y);</style>
+<style>p {} @import "css/late.css";</style>
+<body>
+<script src="../kit.js"></script>
+<script>
+const w = id => { const e = document.body.appendChild(document.createElement("div")); e.id = id; const r = getComputedStyle(e).width; e.remove(); return r; };
+const asked = async s => (await fetch("asked?" + s)).json();
+kit.run(function own() {
+    // the sheets of this page say 50px for a div, in the lowest layer; what no sheet names stays at 50
+    for (const [id, want] of Object.entries({own: 10, one: 11, two: 12, order: 13, three: 14, later: 41, narrow: 17, grid: 18, unnamed: 19,
+            print: 50, wide: 50, none: 50, late: 50, loop: 21, loopa: 22, loopb: 23, style: 25, unlayered: 26, chain0: 7, chain7: 70, twice: 33})) kit.is(id, w(id), want + "px");
+}, function layers() {
+    // low < high < the unnamed one, whatever the order of the files
+    kit.is("the later layer wins", w("layers"), "15px");
+    kit.is("a layer in a layer", w("nested"), "28px");
+    kit.is("a layer alone", w("low"), "16px");
+}, function addresses() {
+    const e = document.body.appendChild(document.createElement("div"));
+    e.id = "pic";
+    kit.is("relative to its own sheet", getComputedStyle(e).backgroundImage, `url("${new URL("css/pic.png", location)}")`);
+}, async function requests() {
+    kit.is("a sheet that is imported twice is asked for once", await asked("css/one.css"), 1);
+    kit.is("a cycle ends", await asked("loop-a.css"), 1);
+    kit.is("what @supports refuses", await asked("css/late.css"), 0);
+}, async function late() {
+    await kit.until("a sheet that its load event turns on", () => w("async") === "29px");
+}, async function script() {
+    const s = document.createElement("style");
+    s.textContent = '@import "css/later.css"; #x { width: 27px }';
+    document.head.append(s);
+    await kit.until("a sheet of a script imports too", () => w("late-link") === "24px");
+    kit.is("and has its own rules", w("x"), "27px");
+    s.media = "print";
+    await kit.until("media changes", () => w("x") === "50px");
+    s.media = "";
+    await kit.until("and back", () => w("x") === "27px");
+    s.remove();
+    await kit.until("it goes with its imports", () => w("late-link") === "50px");
+});
+</script>

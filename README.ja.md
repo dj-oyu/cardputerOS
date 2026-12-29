@@ -45,9 +45,13 @@ CardputerOS がマシン全体を直接制御します。WiFi・Bluetooth・SSH�
 | 音楽再生 | MP3 / FLAC / ALAC / WAV / Ogg Vorbis / Opus / AAC（M4A）。サンプリング周波数が違う曲の間もギャップレスで、ほかのアプリの音も混ぜて鳴らします。`.m3u` プレイリスト、カバーアート（ファイルに埋め込んだもの、またはフォルダーの `cover.jpg`）、シャッフル、リピート、スペクトラム表示。画面を消しても再生を続けます | ✅ WAV・MP3・Opus・AAC とカバーアート（音切れなし、600 MHz で CPU の 1〜4%）。ALAC、周波数をまたぐギャップレス、ミキサーはまだエミュレータのみ |
 | WiFi | スキャン、WPA2 / WPA3 接続、DHCP・DNS・NTP・ping、IPv4 と IPv6（SLAAC・RDNSS。IPv6 の着信はローカルネットワークからのみ）。保存したネットワークには起動から約 7〜8 秒で自動接続。`cardputer.local` の名前で見つかります（mDNS） | ✅（IPv6 はアドレス取得、DNS、ping、HTTPS） |
 | HTTPS | TLS 1.3 と 1.2。カードにある Mozilla のルート証明書の一覧で証明書を確かめます。`wget`・`curl`（各種メソッド、送信データ、gzip/deflate、接続の使い回し）・`tls` | ✅ TLS 1.2、WiFi で約 700 KiB/s、TLS 1.3 は外部サーバーとの接続を確認 |
-| そのほかのアプリ | できることを試せる Tour、czgit（カード上の Git。GitHub との clone・pull・push に対応）、Shader Lab は内蔵、Bambuddy（3D プリンター）、CHIMERA（しゃべって歌う声のシミュレーション。頭の断面図つき）、V3D 3D Bench はカードの ELF アプリです | V3D 3D Bench と Bambuddy は ELF アプリとしては未確認、CHIMERA は実機で未確認 |
+| そのほかのアプリ | できることを試せる Tour、czgit（カード上の Git。GitHub との clone・pull・push に対応）、Shader Lab は内蔵、Web（ページ表示、簡単なスクリプトに対応）は[組み込んでビルド](docs/modules/web.md)したカーネルのみ、Bambuddy（3D プリンター）、CHIMERA（しゃべって歌う声のシミュレーション。頭の断面図つき）、V3D 3D Bench はカードの ELF アプリです | V3D 3D Bench と Bambuddy は ELF アプリとしては未確認、CHIMERA は実機で未確認、Web の実機での確認は試験ページと 3 サイトの表示のみ |
 | H.264 動画 | `h264 bench|play|info` で Annex-B の H.264 を VideoCore が I420 にデコード、CPU が RGB565（BT.601）に変換して 320x170 にレターボックスまたはクロップ表示。320x176 で約 26 fps | ✅ 60 フレーム復号・bench 約 26 fps |
 | HW 3D（V3D） | VideoCore IV の V3D が三角形を直接描画（タイルビニング、QPU 12 個、HW 24-bit Z バッファ）。`v3d info tri gltest dump` と、TinyGL フロントエンド（`glBegin`/`glEnd`・行列・ライティング）で GPU ラスタ | ✅ 実機で QPU 12 個を認識し三角形・立方体の描画に成功 |
+| [TinyGL・WebGL 共通 C API `cz/gl.h`](docs/modules/webgl.md) | カーネルと ELF アプリでシェーダーコンパイラを共有。対応するカーネル描画は QPU、ELF のシェーダー描画は CPU で実行し、ELF の Compute は QPU も利用可能 | QEMU と実機で Compute 後のオフスクリーン描画を確認 |
+| [V3D Lab](docs/V3D_LAB_PLAN.md) | `v3dlab list` で独自 QPU シェーダ 5 本を含む GPU 直接描画の実験 26 本を一覧表示 | ホスト試験・QEMU コマンド確認済み、実機未検証 |
+| [QPU Lab](docs/modules/qpu-lab.md) | `qpulab list` で CPU 参照値と照合する単体 SIMD 演算の実験 30 本を一覧表示 | ホストシミュレーション・QEMU コマンド確認済み、実機未検証 |
+| [V3D Profiler](docs/modules/v3d-profiler.md) | `v3d events` で計測対象 30 項目を一覧表示。両ラボで `profile core` と `profile raster` に対応 | 模擬カウンタ・QEMU コマンド確認済み、実機未検証 |
 | [ZClaw構成](examples/zclaw/README.md) | 2ペインのホーム、SKKでソラと日本語会話、zcode・czgit連携。ソラが端末上でTinyGLのスケッチを書き、実行して直す | QEMU |
 | [日本語入力](docs/USAGE.md#shared-skk-input) | Terminal・SSH Client・テキスト入力欄での SKK 変換（`-D CZ_IME_SKK` で追加） | QEMU |
 | [zcode](docs/USAGE.md#zcode-optional-emulator-build) | Markdown プレビューと TypeScript ソース編集（`-D CZ_ZCODE`）。C の [TinyGL スケッチ](docs/USAGE.md#tinygl-sketches)（OpenGL 1.x・GLUT のプログラム、V3D の QPU で動き、前に描いた絵を読むこともできる GLSL フラグメントシェーダー）を本体だけでコンパイル・実行・プレビューし、V3D の使用率も表示 | QEMU |
@@ -191,8 +195,8 @@ Aa・Sym・Fn には 3 通りの使い方があります。1 回タップする�
 
 - **tickless + WFI**: 一定間隔のタイマー割り込みはありません。実行するスレッドがなければ、CPU は次のタイマーまで
   WFI で眠ります（アイドル率 99% 以上）。実機での待機時のタイマー起床は毎秒約 0.2 回です。
-- **普段は 1 コア**: OS は 4 コアのうち 1 コアだけで動きます。残りの 3 コアは、カメラの画像処理や HDMI の縮小のような
-  重い計算の間だけ手伝い、それ以外は眠っています（`cores`、設定 `power.cores`）。
+- **普段は 1 コア**: OS は 4 コアのうち 1 コアだけで動きます。残りの 3 コアは、Web ページの描画とスクリプト、
+  カードの ELF アプリの計算、カメラの画像処理のような重い計算の間だけ手伝い、それ以外は眠っています（`cores`、設定 `power.cores`）。
 - **CPU クロック制御**: 待機時は 600 MHz、負荷がかかった時だけ 1 GHz にします（ondemand ガバナ、メールボックス経由）。
 - **画面**: 20 秒で減光、60 秒でバックライトを消して ST7789 をスリープさせます。画面オフでも音楽は再生を続けます。
 - **オーディオ**: 再生していない時はコーデックとアンプの電源を落とし、I2S と DMA も止めます。

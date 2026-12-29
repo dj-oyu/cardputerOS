@@ -49,6 +49,18 @@ all
 export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0}
 $OUT/test_tgl & PIDS="$PIDS $!"                 # language, errors, OpenGL's directions
 $OUT/test_shader & PIDS="$PIDS $!"              # GLSL: against C, errors, what the driver refuses
+python3 -B - "$OUT/test_shader" <<'PY'
+import subprocess, sys
+from tools.shader_pack import shaders
+
+# Reuse the same shader assembly as the build, without relying on pack indices.
+landscapes = [src for kind, src in shaders()
+              if kind == 0 and b"uniform vec4 cue;" in src and b"void mainImage(" in src
+              and b"void main(" not in src]
+assert len(landscapes) == 3
+for src in landscapes:
+    subprocess.run([sys.argv[1], "--landscape"], input=src, check=True)
+PY
 for s in tests/host/tgl/glsl/*.glsl "--random 0" "--random 1"; do      # QPU code against the CPU
     $OUT/test_shader $s & PIDS="$PIDS $!"
 done

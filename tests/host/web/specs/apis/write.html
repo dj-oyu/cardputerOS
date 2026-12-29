@@ -1,0 +1,23 @@
+<!doctype html><meta charset=utf-8><title>document.write</title>
+<script src="../kit.js"></script>
+<script>document.write("<meta name=w content=1><p id=early>from the head</p>"); const early = !!document.getElementById("early");</script>
+<div id=before>1</div>
+<script>
+const seen = [];
+document.write("<b id=w1>2</b>"); seen.push(document.getElementById("w1")?.textContent);
+document.writeln("<ul id=w2>"); document.write("<li>3", "<li>4"); document.write("</ul>");
+seen.push(document.querySelectorAll("#w2 li").length);
+document.write("<scr" + "ipt>seen.push('inner'); document.write('<i id=w3>5</i>')</scr" + "ipt>");
+document.write("<div id=w4>open <span>6");
+</script>
+<div id=after>7</div>
+<script>
+const order = [...document.querySelectorAll("#before, #w1, #w2, #w3, #w4, #after")].map(e => e.id);
+kit.run(function whileReading() {
+    kit.is("there at once", [early, ...seen.slice(0, 2)], [true, "2", 2]);
+    kit.is("written scripts run", [seen.includes("inner"), document.getElementById("w3")?.textContent], [true, "5"]);
+    kit.is("the head", [document.head.querySelector("meta[name=w]")?.content ?? document.head.querySelector("meta[name=w]")?.getAttribute("content"), document.body.firstElementChild.id], ["1", "early"]);
+    kit.is("what stayed open", document.querySelector("#w4 span")?.textContent.trim().slice(0, 1), "6");
+    kit.is("places", order, ["before", "w1", "w2", "w3", "w4", "after"]);
+}, function writeEmpty() { document.write(""); kit.ok("nothing", true); });
+</script>

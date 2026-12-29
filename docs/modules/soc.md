@@ -74,6 +74,8 @@ Owner paths: `drivers/soc/**`, `include/cz/soc.h`, `tests/host/soc/**`.
   * CS is held low across all chunks: the chosen CE pin is switched to a GPIO output for the transfer, so the panel sees one burst.
   * The `len % 4` tail is sent polled from the IRQ. With a `done` callback the call returns immediately, and `done` runs in the `spi` thread. Without one, the call blocks.
   * Buffers outside the DMA pool are cleaned from the cache first (any address: on hardware the heap's second pool above the DMA pool is cacheable).
+  * `cz_spi_write_dma_parts`: one job of several DMA parts under one chip select. A part is a piece of memory or a rectangle of a larger picture (2D DMA, on a full channel). At the end of a part the IRQ asks `next()` for the following one; `next()` may send a few bytes
+    first with `cz_spi_part_cmd()` (the LCD: the window of the next strip, 6 bytes at 10 MHz).
   * `cz_spi_last_dma_result()`: inside `done()` the result of that transfer (0, -EIO on a DMA error, -ETIMEDOUT when the `spi` thread's watchdog aborted it; `done()` is still called), elsewhere the result of the last finished DMA transfer.
 * **DMA**:
   * The allocator honours the firmware channel mask (mailbox; fallback 0x7F35 on hardware).

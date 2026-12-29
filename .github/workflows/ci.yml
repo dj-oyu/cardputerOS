@@ -1,7 +1,8 @@
 name: verify
 
-# The checks after the build: host unit tests, a boot in QEMU, the formal models.  build.yml
-# calls this with the kernel it has just built, so nothing is built twice.
+# The checks after the build: host unit tests on several machines, a boot in QEMU and the kernel's self test.  build.yml
+# calls this with the kernel it has just built; only the self test needs a kernel of its own.  The proofs and models are in
+# formal.yml.
 on:
   workflow_call:
     inputs:
@@ -14,36 +15,23 @@ permissions:
   contents: read
 
 jobs:
-  verify:
+  hosttest:
+    name: host tests ${{ matrix.part }}/4
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          persist-credentials: false
           submodules: true
 
-      - name: Install toolchain, QEMU, mtools, and CBMC
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
-            qemu-system-arm qemu-user libsdl2-dev libslirp-dev \
-            ffmpeg lame flac vorbis-tools python3-pil zlib1g-dev mtools cbmc clang
-
-      - name: Install Quint
-        run: npm install -g @informalsystems/quint@0.35.0
-
-      - name: The kernel of this run
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      - uses: ./.github/actions/test-setup
         with:
-          name: ${{ inputs.artifact }}
-          path: dist
-
-      - name: Lay it out like a build directory
-        run: |
-          mkdir -p build/ci/elfapps
-          mv dist/kernel8.img dist/kernel8.elf build/ci/
-          mv dist/*.elf build/ci/elfapps/
+          artifact: ${{ inputs.artifact }}
 
       - name: Cache verified zcode sources for offline tests
         run: |
@@ -64,8 +52,35 @@ jobs:
               (cache / (package + ".crate")).write_bytes(data)
           PY
 
+      # sched and side need Lean: formal.yml runs them
       - name: Host unit tests (ASan/UBSan)
-        run: ZCODE_TEST_RUNNER=qemu-x86_64 CROSS=aarch64-linux-gnu- KERNEL=build/ci/kernel8.img make hosttest
+        env:
+          ZCODE_TEST_RUNNER: qemu-x86_64
+          CROSS: aarch64-linux-gnu-
+          KERNEL: build/ci/kernel8.img
+        run: python3 tests/host/run_all.py -j2 --without sched,side --shard ${{ matrix.part }}/4
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: failure()
+        with:
+          name: hosttest-${{ matrix.part }}
+          path: build/hosttest
+
+  boot:
+    name: boot and self test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+
+      - uses: ./.github/actions/lean
+
+      - uses: ./.github/actions/test-setup
+        with:
+          artifact: ${{ inputs.artifact }}
 
       - name: QEMU boot & smoke test
         run: |
@@ -73,5 +88,12 @@ jobs:
           python3 tools/emu/czrun.py -k build/ci/kernel8.img --sd build/ci/sd.img \
             --timeout 30 --run "wait boot complete; serial version\n; serial vchiq status\n; sleep 1"
 
-      - name: Formal verification (Quint + CBMC)
-        run: bash formal/run.sh
+      - name: Kernel self test; its groups, queues and scheduling replayed on the proved models
+        run: |
+          CROSS=aarch64-linux-gnu- python3 tests/integration/run_all.py -B build/ci --artifacts build/ci/test-artifacts -j1 -k boot.selftest
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: failure()
+        with:
+          name: selftest
+          path: build/ci/test-artifacts

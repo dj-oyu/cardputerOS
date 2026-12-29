@@ -55,6 +55,11 @@ const char *tls_errstr(int br_err, char *buf, size_t n);
 /* The elliptic curve code: P-256 and X25519 with the 64-bit implementations
  * (__int128), P-384 / P-521 with i31. */
 const br_ec_impl *tls_ec_impl(void);
+/* Like br_ecdsa_vrfy, br_rsa_pkcs1_vrfy and br_rsa_pss_vrfy (one hash).  All of these compute on another core if they can, so
+ * they may let other threads run. */
+uint32_t tls_ecdsa_vrfy(const br_ec_impl *impl, const void *hash, size_t hlen, const br_ec_public_key *pk, const void *sig, size_t slen);
+uint32_t tls_rsa_vrfy(const unsigned char *x, size_t xlen, const unsigned char *oid, size_t hlen, const br_rsa_public_key *pk, unsigned char *out);
+uint32_t tls_pss_vrfy(const unsigned char *x, size_t xlen, const br_hash_class *h, const void *hash, size_t salt, const br_rsa_public_key *pk);
 
 /* For the connection pool of http.c. */
 cz_sock_t *tls_sock(cz_tls_t *t);

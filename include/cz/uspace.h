@@ -11,6 +11,8 @@
  * exception (system call, fault, interrupt), on its own kernel stack, like
  * from a function call. */
 #pragma once
+#include <cz/kernel.h>
+#include <cz/resident.h>
 #include <cz/types.h>
 
 #define CZ_USER_BASE  0x100000000UL       /* 1 GiB above the 4 GiB the kernel uses */
@@ -48,3 +50,27 @@ enum { CZ_UEXIT_SYNC = 0, CZ_UEXIT_IRQ = 1, CZ_UEXIT_FIQ = 2, CZ_UEXIT_SERROR = 
 /* Run EL0 code until the next exception.  Interrupts are handled before it
  * returns.  Returns CZ_UEXIT_*. */
 int  cz_user_run(cz_uctx_t *c);
+
+#ifdef CZ_POOL_RESIDENT
+/* A thread whose EL0 part goes to a worker core while it computes (kernel/core/away.c).  The thread waits meanwhile, so
+ * the code is on one core at a time, and system calls and faults are dealt with on core 0 as always.  Where the kernel reads
+ * the memory of an app for another of its threads, that app may be changing it at the same moment: look at a copy. */
+typedef struct {                          /* one per thread, zero at first */
+    cz_resident_t r;
+    cz_uctx_t *c;
+    cz_timer_t tick;                      /* at home nothing else might interrupt it */
+    u64  since, busy;                     /* in EL0 since the last call; since the last one that may block */
+    int  why;
+    u32  shorts, trips;
+    bool keen, armed, away, cancel;
+} cz_user_trip_t;
+
+/* Like cz_user_run(), here or on a worker of group g (without a queue).  CZ_UEXIT_IRQ: nothing happened. */
+int  cz_user_go(cz_user_trip_t *t, cz_uctx_t *c, cz_group_t *g);
+/* Before a system call is served; blocks: others may run meanwhile. */
+void cz_user_call(cz_user_trip_t *t, bool blocks, bool sleeps);   /* not sleeps: its timer stays */
+/* It comes home at once, and stays there.  Any thread. */
+void cz_user_cancel(cz_user_trip_t *t);
+bool cz_user_hog(const cz_user_trip_t *t, u32 ms);   /* away, and without a call that may block for so long */
+void cz_user_end(cz_user_trip_t *t);      /* the thread, before *t goes */
+#endif

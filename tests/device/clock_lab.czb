@@ -1,0 +1,27 @@
+# Set benchclock immediately before this batch, release after capture.
+version
+benchclock status
+qclocklog start
+@expect qclocklog started
+v3dlab sweep > /tmp/vsweep.txt
+qtrain > /tmp/qtrain.txt
+qpulab sweep > /tmp/qsweep.txt
+fxsweep 0 6000 > /tmp/fxlab.txt
+statesweep > /tmp/state.txt
+qfactor > /tmp/factor.txt
+benchclock status
+qreplay start
+@expect qreplay started
+shcache pack-on
+@expect shcache pack-on cleared
+catbench reverse stalls
+@expect catbench scene stage=0
+shcache pack-on
+@expect shcache pack-on cleared
+foxbench all reverse stalls
+@expect foxbench failed=0
+qreplay dump
+@expect qreplay dump passes=422
+benchclock status
+benchclock dynamic
+qclocklog dump > /tmp/clock.txt

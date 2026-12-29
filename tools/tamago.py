@@ -34,7 +34,7 @@ env = dict(os.environ, GOOS="tamago", GOARCH="arm64", CGO_ENABLED="0",
            GOOSPKG="cardputer.local/probe", GOTOOLCHAIN="local", GOPROXY="off",
            GOWORK="off", GOFLAGS="")
 elf = out / "probe.elf"
-base = 0x04000000
+base = int(re.search(r"^\tRamStart +uint = (0x\w+)", Path("lib/tamago/goos/cz.go").read_text(), re.M)[1], 16)
 arena_file = "arena_check.go" if check or esbuild else "arena_base.go"
 if oxide:
     arena_file = "arena_oxide.go"

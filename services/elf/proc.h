@@ -7,6 +7,7 @@
 #include <cz/elfapp.h>
 #include <cz/vfs.h>
 #include <cz/v3d_tex.h>
+#include <cz/v3d_linked.h>
 #include "elf_load.h"
 #include "usys.h"
 
@@ -36,6 +37,7 @@ typedef struct uthr {
     cz_thread_t *kt;
     int          tid;                  /* slot + 1 */
     bool         token;                /* unpark came */
+    cz_user_trip_t trip;               /* to another core and back */
     cz_waitq_t   wq, zzz;
     char         name[24];
 } uthr_t;
@@ -46,13 +48,14 @@ struct uproc {
     u32          perms;                /* allowed */
     cz_uspace_t *us;
     region_t     r[PROC_REGIONS];
-    int          nr, nimg;             /* r[0..nimg) are parts of imgmem[] */
+    int          nr, nimg;             /* r[0..nimg) belong to imgmem[] or the permanent library */
     u8          *imgmem[PROC_IMAGES];
-    size_t       mem;                  /* bytes in regions */
+    size_t       mem;                  /* virtual bytes charged, including shared library pages */
     uintptr_t    next_va, heap, heap_end;
     struct { char name[24]; uintptr_t run; size_t size; } img[PROC_IMAGES];
     region_t     stack[PROC_THREADS];  /* kept for the next thread in the slot */
     uthr_t      *th[PROC_THREADS];
+    u32          trips;                /* of its threads to a worker core */
     int          refs;                 /* threads that still use p */
     cz_waitq_t   gone;                 /* a thread left */
     cz_mutex_t   run;                  /* held by the one thread that is at EL0 */
@@ -61,6 +64,7 @@ struct uproc {
     char         msg[128];             /* what went wrong */
     handle_t     h[PROC_HANDLES];
     bool         mic, cam;
+    bool         extended_gl;          /* imports beyond the original TinyGL ABI */
     cz_mutex_t   mic_mx, cam_mx, imu_mx;   /* its threads take turns with a device */
     int          imu, hold[2];
     /* the V3D, under cz_v3d_lock() (gpu.c) */
@@ -69,10 +73,16 @@ struct uproc {
         u32      words, inputs, lookups;
         u8       units[CZ_V3D_USER_MAX_LOOKUPS];
         u32      tex[CZ_V3D_TEX_MAX / 32];     /* bit i: texture i + 1 is the app's */
-        size_t   mem;                  /* bytes of the DMA pool */
+        size_t   mem;                  /* GPU quota: DMA and cached allocations */
         cz_v3d_gl_vertex_t *verts;
         uintptr_t verts_va;
         u32      nverts;
+        u8       kind[PROC_REGIONS];   /* 1 + GPU_MEM_* or zero for non-GPU mappings */
+        sl_native_t *linked;           /* kernel-compiled, single current link */
+        u8       vwords, fwords;        /* trusted uniform spans */
+        u32      link_id;              /* never recycled in this process */
+        bool     link_fault;           /* uncertain completion, quarantine DMA */
+        const region_t *link_input, *link_output;
         bool     shown;                /* a picture of its memory went to the display */
     } gpu;
     uintptr_t    entry, thread_entry;  /* in libcz */

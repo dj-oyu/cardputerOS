@@ -23,6 +23,7 @@ enum {
     SL_BYTE,                /* d = byte cc of a, 0..1; right behind its SL_TEX */
     SL_SEL,                 /* d = cc(a) ? b : c                              */
     SL_TEX,                 /* d = the 4 bytes of texture cc at (a, b); in no loop and no region */
+    SL_CUBE,                /* stage-only cube lookup at direction (a,b,c) */
     SL_UNIF, SL_VARY,       /* d = input a; only at the start, in order       */
     SL_LOOP, SL_ENDLOOP,    /* again while a is not 0 in any lane; c: rounds at most */
     SL_SKIP, SL_ENDSKIP,    /* past the end when cc(a) is true in no lane     */
@@ -35,14 +36,19 @@ enum { SL_ZS = 2, SL_ZC = 3, SL_NS = 4, SL_NC = 5 };
 /* Operands: a value (0..) or a constant (~index into k[]). */
 typedef struct { u8 op, cc, closed; i32 d, a, b, c; } sl_ins_t;
 
-enum { SL_UNITS = 4, SL_MAX_LOOKUPS = 64 };     /* textures; reads of them in a program */
+enum { SL_UNITS = 4, SL_STAGE_UNITS = 8, SL_MAX_LOOKUPS = 64 };     /* textures; reads of them in a program */
 enum { SL_U_TEX = 64, SL_U_OWN = 128, SL_U_TIME = 240, SL_U_W, SL_U_H, SL_U_FRAME };   /* SL_UNIF: not one of the sketch's; from TEX on: width, height of each texture; from OWN on: own[] */
 #define SL_MAX_UNIFORMS 64
 #define SL_MAX_INPUTS   (SL_MAX_UNIFORMS + 4 + 2 * SL_UNITS + 48)
 #define SL_PRE_INPUT    0x10000     /* in pre[]: an input, not an operation */
 #define SL_MAX_COST     100000u     /* instructions for one pixel, at worst: 0.4 s a picture, V3D_WAIT_MS is 0.9 s */
 
-typedef struct {
+/* Fullscreen specializations use the sign of a uniform or its difference
+ * with a literal. The mask is a branch outcome, never a float cache key. */
+typedef struct { u32 slot, literal, reverse, raw; } sl_guard_t;
+enum { SL_GUARDS = 2, SL_VARIANTS = 1 << SL_GUARDS };
+
+typedef struct sl_prog {
     sl_ins_t *ins;
     u32  n, nv;                     /* operations; values                     */
     u32 *k;
@@ -62,17 +68,46 @@ typedef struct {
     u8   lookup[SL_MAX_LOOKUPS]; u32 lookups;       /* the texture of each SL_TEX, in order */
     u64  hash;                      /* of the source                          */
     size_t len;
+    u32 nguards;
+    sl_guard_t guards[SL_GUARDS];
+    struct sl_prog *variant[SL_VARIANTS];
 } sl_prog_t;
+
+const sl_prog_t *sl_specialize(const sl_prog_t *p, const u32 *u);
+
+/* Live program bytes, including variants owned by the root. */
+static inline size_t sl_program_bytes(const sl_prog_t *p)
+{
+    size_t bytes = 0;
+    for (u32 i = 0; i <= SL_VARIANTS; i++) {
+        const sl_prog_t *q = i ? p->variant[i-1] : p;
+        if (q) bytes += sizeof(*q) + (q->n + q->nraw + q->npre) * sizeof(sl_ins_t) +
+                       q->nk * sizeof(u32) + (q->words + q->plain_words) * sizeof(u64);
+    }
+    return bytes;
+}
 
 /* NULL and err (its line and column are the shader's).  Both need a stack of
  * SL_STACK: functions are compiled inside of each other. */
 #define SL_STACK (192u << 10)
 sl_prog_t *sl_compile(const char *src, size_t len, tgl_error_t *err);
 void sl_free(sl_prog_t *p);
+sl_prog_t *sl_compile_qpu(const char *src, size_t len, tgl_error_t *err, bool background);
+#if defined(CZ_FOX_BENCH) || defined(SL_CACHE_TEST)
+void sl_cache_reset(void);
+void sl_cache_stats(u32 *hit, u32 *miss, u32 *bytes);
+/* Diagnostic reads borrow these arrays only until the next yield. */
+u64 sl_cache_revision(void);
+const sl_prog_t *sl_cache_get(unsigned i, const char **src, size_t *len, u32 *kind);
+#endif
 /* false and err: too long, or more values at a time than there are registers. */
 enum { SL_ROUND_K = 5 };
 extern const float sl_round_k[SL_ROUND_K];     /* constants sl_qpu() needs in k[] when there are lookups */
 bool sl_qpu_build(sl_prog_t *p, tgl_error_t *err, bool background);
+/* Stage adapter: paired scalar IR in hardware input order. When conditional,
+ * the extra SL_ALPHA before alpha and RGB is the discard predicate. */
+u32 sl_qpu_fragment(sl_ins_t *ins, u32 n, u32 nv, const u32 *k, bool conditional,
+                    u64 *code, u32 cap);
 static inline bool sl_qpu(sl_prog_t *p, tgl_error_t *err) { return sl_qpu_build(p, err, false); }
 /* The program for a target (it rounds to bytes when it reads textures: what
  * it stores is read again) or for the screen. */

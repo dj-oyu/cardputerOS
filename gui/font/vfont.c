@@ -219,22 +219,20 @@ static bool font_ext(const char *n)
 }
 
 /* the CJK face: font.cjk, else the first font in FONT_DIR that is not DejaVu */
-static cz_vfont_t *find_cjk(void)
+bool cz_vfont_cjk_path(char *path, size_t n)
 {
-    char path[96];
     const char *set = cz_setting_get("font.cjk", "");
     if (set && set[0]) {
         if (set[0] == '/')
-            strlcpy(path, set, sizeof(path));
+            strlcpy(path, set, n);
         else
-            snprintf(path, sizeof(path), "%s/%s", FONT_DIR, set);
-        return open_locked(path);
+            snprintf(path, n, "%s/%s", FONT_DIR, set);
+        return true;
     }
     cz_dir_t *d;
     if (cz_opendir(FONT_DIR, &d) != 0)
-        return NULL;
+        return false;
     cz_dirent_t ent;
-    cz_vfont_t *f = NULL;
     char best[64] = "";
     while (cz_readdir(d, &ent) == 1) {
         if (ent.is_dir || !font_ext(ent.name) || !strncasecmp(ent.name, "DejaVu", 6))
@@ -243,11 +241,9 @@ static cz_vfont_t *find_cjk(void)
             strlcpy(best, ent.name, sizeof(best));
     }
     cz_closedir(d);
-    if (best[0]) {
-        snprintf(path, sizeof(path), "%s/%s", FONT_DIR, best);
-        f = open_locked(path);
-    }
-    return f;
+    if (best[0])
+        snprintf(path, n, "%s/%s", FONT_DIR, best);
+    return best[0] != 0;
 }
 
 cz_vfont_t *cz_vfont_get(int role)
@@ -263,10 +259,11 @@ cz_vfont_t *cz_vfont_get(int role)
     cz_mutex_lock(&vf_mx);
     if (!role_tried[role]) {
         cz_vfont_t *f = NULL;
+        char path[96];
         if (role == CZ_VFONT_CJK) {
-            f = find_cjk();
+            if (cz_vfont_cjk_path(path, sizeof(path)))
+                f = open_locked(path);
         } else {
-            char path[96];
             snprintf(path, sizeof(path), "%s/%s", FONT_DIR, role_file[role]);
             f = open_locked(path);
             if (!f && role == CZ_VFONT_SANS_BOLD) {          /* regular will do */
