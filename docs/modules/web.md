@@ -174,6 +174,11 @@ once with every pixel doubled to the right for bold (0.1 MB each, made when the 
 (`font.cjk`, see [font.md](font.md)), which is then used for it. Kanji beyond JIS level 1 and half-width kana are those of 8 rows (Misaki, 6x8), twice as large. All families look the same,
 whatever a page asks for, and all letters are equally wide. The font inside blood-browser (a part of Liberation, SIL OFL) is left out by `tools/web_engine.py`.
 
+Where the time goes: a glyph is hinted and drawn once for each size, colour level and quarter of a pixel, then its mask is kept as long as the page. The hinter (`autofit` in the `fonts` package) first asks which script each
+glyph is of; `tools/web_engine.py` changes it to ask only for characters the font has, from its index, instead of all of 9 scripts for each font of each page. `font.c` walks along the rows of a glyph with words of bits
+and looks up only characters that a font lists. Both give the same pixels and the same bytes as before (compared for 40 screens of three pages, five Liberation fonts and the three files). Page of 20,000 Japanese characters in QEMU:
+opening 161 -> 118 ms, a screen of new text 27 -> 18 ms; English 17 -> 13 ms a screen. Keeping the rasterizer's memory from glyph to glyph gave 2-4 % and was left out.
+
 Pages can bring fonts (`webfonts.blood`): TrueType, WOFF and WOFF2, decoded by the `fonts` package. They load after the first picture of the page, only the ones that text uses,
 by the rules of CORS. Setting `web.fonts`: 0 none, 1 (default) icon fonts: private-use characters, or all if the family's name says icon, symbol, glyph, awesome, fontello or
 icomoon; 2 all. Text fonts are readable from 12 px, but each costs a download, memory and up to half a second of computing (QEMU).

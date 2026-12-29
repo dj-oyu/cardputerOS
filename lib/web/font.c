@@ -45,51 +45,58 @@ static void put16s(buf_t *b, const i16 *v, int n)
 
 /* ---- outlines ---- */
 
-typedef struct { i16 x, y; } pt_t;
+typedef struct { i8 x, y; } pt_t;
 typedef struct {
-    u8  px[SIDE + 1][SIDE + 1];  /* [y + 1][x + 1] */
+    u32 row[SIDE + 2];           /* row y of the ink is row[y + 1], pixel x its bit x + 1 */
+    u32 seen[SIDE + 1];          /* edges to the right that trace() has walked */
     int w, h;
     pt_t pt[2 * SIDE * SIDE];
     u16 end[SIDE * SIDE];
     int npt, nend;
 } shape_t;
 
-static bool at(const shape_t *s, int x, int y) { return s->px[y + 1][x + 1]; }
-
-/* Is there an edge from the corner (x, y) in direction d (right, down, left, up) with ink on its right? */
-static bool edge(const shape_t *s, int x, int y, int d)
-{
-    switch (d) {
-    case 0: return x < s->w && at(s, x, y) && !at(s, x, y - 1);
-    case 1: return y < s->h && at(s, x - 1, y) && !at(s, x, y);
-    case 2: return x > 0 && at(s, x - 1, y - 1) && !at(s, x - 1, y);
-    default: return y > 0 && at(s, x, y - 1) && !at(s, x - 1, y - 1);
-    }
-}
-
 /* The closed lines around the ink: right-hand ones outside, left-hand ones around holes. */
 static void trace(shape_t *s)
 {
-    static const i8 dx[] = { 1, 0, -1, 0 }, dy[] = { 0, 1, 0, -1 };
-    bool seen[SIDE + 1][SIDE + 1] = { { false } };    /* the edges to the right; every line has one */
+    /* Bit x of go[y][d]: an edge from the corner (x, y) in direction d (right, down, left, up) with ink on its right. */
+    u32 go[SIDE + 1][4];
+    for (int y = 0; y <= s->h; y++) {
+        const u32 below = s->row[y + 1], above = s->row[y];
+        go[y][0] = (below & ~above) >> 1;
+        go[y][1] = below & ~(below >> 1);
+        go[y][2] = above & ~below;
+        go[y][3] = (above >> 1) & ~above;
+    }
     s->npt = s->nend = 0;
-    for (int y0 = 0; y0 <= s->h; y0++)
-        for (int x0 = 0; x0 < s->w; x0++) {
-            if (seen[y0][x0] || !edge(s, x0, y0, 0) || (x0 && edge(s, x0 - 1, y0, 0)))
-                continue;        /* in the middle of a line: its beginning comes first */
-            int x = x0, y = y0, d = 0;
-            do {
-                s->pt[s->npt++] = (pt_t){ (i16)x, (i16)y };
-                do {
-                    if (d == 0)
-                        seen[y][x] = true;
-                    x += dx[d];
-                    y += dy[d];
-                } while (!edge(s, x, y, (d + 1) & 3) && edge(s, x, y, d));
-                d = edge(s, x, y, (d + 1) & 3) ? (d + 1) & 3 : (d + 3) & 3;
-            } while (x != x0 || y != y0 || d);
+    for (int y0 = 0; y0 <= s->h; y0++) {
+        /* Every line has an edge to the right; in the middle of one its beginning comes first. */
+        for (u32 first; (first = go[y0][0] & ~(go[y0][0] << 1) & ~s->seen[y0]) != 0; ) {
+            const int x0 = __builtin_ctz(first);
+            int x = x0, y = y0;
+            do {                 /* along a row at once, down or up by steps; at a corner to the right if there is a way */
+                s->pt[s->npt++] = (pt_t){ (i8)x, (i8)y };
+                int to = x + 1 + __builtin_ctz((go[y][1] | ~go[y][0]) >> (x + 1));
+                s->seen[y] |= (1u << to) - (1u << x);
+                x = to;
+                int d = go[y][1] >> x & 1 ? 1 : 3;
+                for (;;) {
+                    s->pt[s->npt++] = (pt_t){ (i8)x, (i8)y };
+                    const int turn = (d + 1) & 3, step = d == 1 ? 1 : -1;
+                    do
+                        y += step;
+                    while (!(go[y][turn] >> x & 1) && (go[y][d] >> x & 1));
+                    if (go[y][0] >> x & 1 && (d == 3 || !(go[y][2] >> x & 1)))
+                        break;   /* to the right again */
+                    s->pt[s->npt++] = (pt_t){ (i8)x, (i8)y };
+                    /* to the left: until there is a way up, or no way on */
+                    const u32 stop = (go[y][3] | ~go[y][2]) & ((1u << x) - 1);
+                    x = 31 - __builtin_clz(stop | 1);
+                    d = go[y][3] >> x & 1 ? 3 : 1;
+                }
+            } while (x != x0 || y != y0);
             s->end[s->nend++] = (u16)(s->npt - 1);
         }
+    }
 }
 
 /* ---- the file ---- */
@@ -101,59 +108,86 @@ typedef struct {
     int max_pt, max_end, x_height, cap_height;
 } font_t;
 
+static u8 *be(u8 *p, u32 v, int bytes)
+{
+    while (bytes--)
+        *p++ = (u8)(v >> (8 * bytes));
+    return p;
+}
+
 /* top: of the bitmap, in pixels above the baseline; unit: font units a pixel. */
 static void add_glyph(font_t *f, shape_t *s, const cz_glyph_t *g, int top, int unit, u32 cp)
 {
     put(&f->loca, (u32)f->glyf.n, 4);
-    put(&f->hmtx, (u32)(g->adv * unit), 2);
-    memset(s->px, 0, sizeof s->px);
+    memset(s->row, 0, sizeof s->row);
+    memset(s->seen, 0, sizeof s->seen);
     s->w = CZ_MIN(g->w + f->smear, SIDE - 1);
     s->h = CZ_MIN(g->h, SIDE - 1);
-    int x1 = s->w, x2 = 0, y1 = s->h, y2 = 0;
-    for (int y = 0; y < s->h; y++)
-        for (int x = 0; x < s->w; x++) {
-            const u8 *row = g->bits + y * ((g->w + 7) / 8);
-            if ((x < g->w && row[x / 8] & (0x80 >> (x & 7))) || (f->smear && x && row[(x - 1) / 8] & (0x80 >> ((x - 1) & 7)))) {
-                s->px[y + 1][x + 1] = 1;
-                x1 = CZ_MIN(x1, x), x2 = CZ_MAX(x2, x + 1);
-                y1 = CZ_MIN(y1, y), y2 = CZ_MAX(y2, y + 1);
-            }
+    const int stride = (g->w + 7) / 8;
+    const u32 inside = (2u << s->w) - 2;
+    u32 all = 0;
+    int y1 = s->h, y2 = 0;
+    for (int y = 0; y < s->h; y++) {
+        const u8 *bits = g->bits + y * stride;
+        u32 ink = 0;
+        for (int x = 0; x < g->w && x < SIDE; x++)
+            ink |= (u32)(bits[x / 8] >> (7 - (x & 7)) & 1) << (x + 1);
+        if (f->smear)
+            ink |= ink << 1;
+        ink &= inside;
+        s->row[y + 1] = ink;
+        all |= ink;
+        if (ink) {
+            y1 = CZ_MIN(y1, y);
+            y2 = y + 1;
         }
-    put(&f->hmtx, x2 ? (u32)(x1 * unit) : 0, 2);
+    }
+    const int x1 = all ? __builtin_ctz(all) - 1 : s->w, x2 = all ? 31 - __builtin_clz(all) : 0;
+    put(&f->hmtx, (u32)(g->adv * unit) << 16 | (all ? (u32)(x1 * unit) : 0), 4);
     if (cp == 'x')
         f->x_height = (top - y1) * unit;
     if (cp == 'H')
         f->cap_height = (top - y1) * unit;
-    if (x2) {
+    if (all) {
         trace(s);
         f->max_pt = CZ_MAX(f->max_pt, s->npt);
         f->max_end = CZ_MAX(f->max_end, s->nend);
-        put16s(&f->glyf, (const i16[]){ (i16)s->nend, (i16)(x1 * unit), (i16)((top - y2) * unit), (i16)(x2 * unit),
-                                        (i16)((top - y1) * unit) }, 5);
-        for (int i = 0; i < s->nend; i++)
-            put(&f->glyf, s->end[i], 2);
-        put(&f->glyf, 0, 2);     /* no instructions */
-        /* On the line; 2, 4: a byte for x, y; 16, 32: it is positive, or without a byte: no change. */
-        for (int pass = 0; pass < 3; pass++) {
-            int px = 0, py = 0;
+        const size_t from = f->glyf.n, most = (size_t)(12 + 2 * s->nend + 3 * s->npt + 3);
+        u8 *p = room(&f->glyf, most);
+        if (p) {
+            u8 *const start = p, xs[2 * SIDE * SIDE], ys[2 * SIDE * SIDE];
+            int nx = 0, ny = 0, px = 0, py = 0;
+            p = be(p, (u32)s->nend, 2);
+            p = be(p, (u32)(x1 * unit), 2);
+            p = be(p, (u32)((top - y2) * unit), 2);
+            p = be(p, (u32)(x2 * unit), 2);
+            p = be(p, (u32)((top - y1) * unit), 2);
+            for (int i = 0; i < s->nend; i++)
+                p = be(p, s->end[i], 2);
+            p = be(p, 0, 2);     /* no instructions */
+            /* On the line; 2, 4: a byte for x, y; 16, 32: it is positive, or without a byte: no change. */
             for (int i = 0; i < s->npt; i++) {
-                int x = s->pt[i].x * unit, y = (top - s->pt[i].y) * unit, dx = x - px, dy = y - py;
-                if (pass == 0)
-                    put(&f->glyf, 1u | (dx ? 2 : 0) | (dx >= 0 ? 16 : 0) | (dy ? 4 : 0) | (dy >= 0 ? 32 : 0), 1);
-                else if (pass == 1 ? dx : dy)
-                    put(&f->glyf, (u32)CZ_MAX(pass == 1 ? dx : dy, pass == 1 ? -dx : -dy), 1);
+                const int x = s->pt[i].x * unit, y = (top - s->pt[i].y) * unit, dx = x - px, dy = y - py;
+                *p++ = (u8)(1 | (dx ? 2 : 0) | (dx >= 0 ? 16 : 0) | (dy ? 4 : 0) | (dy >= 0 ? 32 : 0));
+                if (dx)
+                    xs[nx++] = (u8)CZ_MAX(dx, -dx);
+                if (dy)
+                    ys[ny++] = (u8)CZ_MAX(dy, -dy);
                 px = x;
                 py = y;
             }
+            memcpy(p, xs, (size_t)nx);
+            memcpy(p += nx, ys, (size_t)ny);
+            p += ny;
+            while ((p - start + (ptrdiff_t)from) & 3)
+                *p++ = 0;
+            f->glyf.n = from + (size_t)(p - start);
         }
-        while (f->glyf.n & 3)
-            put(&f->glyf, 0, 1);
     }
     if (cp) {
         if (f->groups && cp == f->last + 1) {
-            u8 *p = f->cmap.p + f->cmap.n - 8;
-            for (int i = 0; i < 4 && !f->cmap.bad; i++)
-                p[i] = (u8)(cp >> (24 - 8 * i));
+            if (!f->cmap.bad)
+                be(f->cmap.p + f->cmap.n - 8, cp, 4);
         } else {
             put(&f->cmap, cp, 4);
             put(&f->cmap, cp, 4);
@@ -163,6 +197,19 @@ static void add_glyph(font_t *f, shape_t *s, const cz_glyph_t *g, int top, int u
         f->last = cp;
     }
     f->n++;
+}
+
+/* A bit for each character that f or a font behind it may have. */
+static void mark(u32 *has, const cz_font_t *f)
+{
+    for (int depth = 0; f && depth < 4; depth++, f = f->fallback) {
+        if (f->glyph)
+            memset(has, 0xFF, 0x10000 / 8);          /* only it knows */
+        for (u32 cp = f->first; f->bitmap && cp <= f->last && cp < 0x10000; cp++)
+            has[cp / 32] |= 1u << (cp & 31);
+        for (u32 i = 0; f->ext_cp && i < f->ext_count; i++)
+            has[f->ext_cp[i] / 32] |= 1u << (f->ext_cp[i] & 31);
+    }
 }
 
 static void put_names(buf_t *b, const char *family, const char *ps)
@@ -181,12 +228,25 @@ u8 *web_font(int which, size_t *len)
     static const u8 box[] = { 0xFC, 0x84, 0x84, 0x84, 0x84, 0x84, 0x84, 0x84, 0xFC };    /* for what no font has */
     font_t f = { .smear = bold };
     shape_t *s = cz_malloc(sizeof *s);
+    u32 *has = cz_malloc(0x10000 / 8);
     buf_t out = { 0 }, t[TABLES] = { { 0 } };
-    if (!s)
+    if (!s || !has) {
+        cz_free(s);
+        cz_free(has);
         return NULL;
+    }
+    memset(has, 0, 0x10000 / 8);
+    mark(has, &cz_font_8x16);
+    mark(has, &cz_font_6x8);
     add_glyph(&f, s, &(cz_glyph_t){ .bits = box, .w = 7, .h = 9, .adv = 7 }, 9, U, 0);
     for (u32 cp = japanese ? SPLIT : 0x20; cp < (japanese ? 0x10000 : SPLIT); cp++) {
         cz_glyph_t g;
+        if (!has[cp / 32]) {
+            cp |= 31;            /* none of these */
+            continue;
+        }
+        if (!(has[cp / 32] >> (cp & 31) & 1))
+            continue;
         if (cz_font_lookup(&cz_font_8x16, cp, &g)) {
             if (g.bits)
                 add_glyph(&f, s, &g, cz_font_8x16.baseline - g.dy, U, cp);
@@ -195,6 +255,7 @@ u8 *web_font(int which, size_t *len)
         }
     }
     cz_free(s);
+    cz_free(has);
     put(&f.loca, (u32)f.glyf.n, 4);
 
     /* A page looks for "serif" when it finds none of its fonts.  Japanese comes in when a character is missing. */

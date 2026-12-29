@@ -115,6 +115,24 @@ PATCHES = [
     ("paint/picture.blood", "alpha)); return }\n    match images.items[ix] {\n", "alpha)); return }\n"
      "    if paint_shown(mut p, mut db, images, ix, dst, part, q, alpha) { return }\n    match images.items[ix] {\n"),
     ("paint/picture.blood", "priv fn draw_bitmap(", SHOWN + "priv fn draw_bitmap("),
+    # Hinting first asks which script each glyph is of: for each face of each page all characters of 9 scripts, 11,000 and more searches in the
+    # character map.  Only those that the font has, from its index, in the same order; the index of a symbol font has other characters.
+    ("fonts/autofit.blood", "    if fitter.scripts.is_empty() {\n",
+     "    if fitter.scripts.is_empty() {\n        let all: Vec<u32> = [0, 0x10FFFF]\n"
+     "        let have: view Vec<u32> = if face.font.symbol { all } else { db.entries[face.entry.to_u64()].info.coverage }\n"),
+    ("fonts/autofit.blood", "            for r in list[i].ranges {\n                for ch in r.0..r.1 + 1 {\n",
+     "            for r in list[i].ranges { for k in first_run(have, r.0)..have.len() / 2 {\n                if have[k * 2] > r.1 { break }\n"
+     "                for ch in std.num.max(r.0, have[k * 2])..std.num.min(r.1, have[k * 2 + 1]) + 1 {\n"),
+    ("fonts/autofit.blood", "                    count += 1\n                }\n            }\n", "                    count += 1\n                }\n            } }\n"),
+    ("fonts/autofit.blood", "        for ch in 0x530u32..0x2FFF {\n            let g = glyph_for(d, face.font, ch)\n"
+     "            if g != 0 && !fitter.scripts.contains(g) { fitter.scripts.insert(g, 255); others += 1 }\n        }\n",
+     "        for k in first_run(have, 0x530)..have.len() / 2 {\n            if have[k * 2] >= 0x2FFF { break }\n"
+     "            for ch in std.num.max(0x530u32, have[k * 2])..std.num.min(0x2FFEu32, have[k * 2 + 1]) + 1 {\n                let g = glyph_for(d, face.font, ch)\n"
+     "                if g != 0 && !fitter.scripts.contains(g) { fitter.scripts.insert(g, 255); others += 1 }\n            }\n        }\n"),
+    ("fonts/autofit.blood", "/// The outline of a glyph fitted at `size` pixels per em, in ems.",
+     "/// The first of `runs` (pairs, in order) that ends at `c` or after it.\npriv fn first_run(runs: Vec<u32>, c: u32) -> u64 {\n    let lo: u64 = 0\n    let hi = runs.len() / 2\n"
+     "    while lo < hi {\n        let mid = (lo + hi) / 2\n        if runs[mid * 2 + 1] < c { lo = mid + 1 } else { hi = mid }\n    }\n    lo\n}\n\n"
+     "/// The outline of a glyph fitted at `size` pixels per em, in ems."),
 ]
 HEAP = ["malloc", "calloc", "realloc", "free", "posix_memalign"]
 
