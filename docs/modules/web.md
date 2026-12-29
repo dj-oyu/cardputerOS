@@ -172,6 +172,10 @@ bytes), makes the code from it on core 0, and the block goes. The page's thread 
 those for which the block was too small: a panic on the worker only gives up that block. The block is generous (1 MB, 170 bytes for each byte of the text up to 96 KB, 40 after that) and shrinks to what the
 tree takes; 128 MB or half of the free heap for all together. The log says for each page: `scripts: 57 (2700 KB) parsed on other cores, 0 ms waited for 0, 10 (60 KB) here`. Test: `web.ahead`.
 
+**No JIT.** The scripts of pages run in the engine's interpreter (`backend_mode(2)` in `page.rs`; the cargo feature `web` brings `oracle`, which has the loop). TypeScript apps keep the JIT, which works from the
+types the compiler found. Pages have none, so it mostly calls a helper for each instruction, and compiles each function at its first call. On the device the interpreter takes 10-27 % less time for work on the
+document, 12-53 % less for computing, and 16-19 % less memory (table in docs/HW_BRINGUP.md, 2026-12-29).
+
 **Scripts on a core of their own** (`beside.c`, `side.c`; setting `web.script_core`, default 1). The engine runs as a fiber (`cz/fiber.h`) with its own stack and heap. A worker core has it
 while it computes; everything it needs of the system core 0 does on the thread `webjs`, so `js.c`, `load.c`, `state.c` and `gl.c` keep their state on core 0 without locks.
 * **Posted**: operations whose answer nobody looks at (`no_answer()` in `js.c`: set and remove attributes, remove nodes, log lines, WebGL commands and data) go into a queue of 256 places, and the script goes on
@@ -186,7 +190,7 @@ while it computes; everything it needs of the system core 0 does on the thread `
 * **Time**: `web.script_seconds` does not count waiting for core 0 of more than 20 ms.
 * The log says for each page `scripts ran 126 times on a core of their own, 1 times on core 0`.
 * The queue and the groups have a model with proofs, `formal/side`. Tests: `web.beside`, `tests/host/side/run.sh`, `boot.selftest`. New operations: add them to `no_answer()` only if `page.js` never uses
-  what `host()` answers. Not run on the device yet; the two times above are guesses for it.
+  what `host()` answers. On the device (2026-12-29, docs/HW_BRINGUP.md) the parts of `web.speed` take the same time with `web.script_core` 0 and 1, within 3 %; the two times above are not tuned for it.
 
 **The source of functions.** `String(f)` gives a page's function as it was written (`DebugInfoMode::SharedSource` in the engine). All functions of a file share one copy of its text, which lives as long as one of
 them. MediaWiki keeps its modules in `localStorage` this way and evaluates them at the next visit; `[native code]` instead was a syntax error there. The built-in scripts still have no source. Test: `web.spec_basics`.

@@ -583,7 +583,9 @@ unsafe extern "C" fn oxide_page() -> i32 {
         rt.set_compiler(guarded_compiler);
     }
     rt.set_module_host(ModuleHost { normalize, load: load_module });
-    rt.backend_mode(1);
+    // The interpreter (feature "oracle"). Without the type hints of a TypeScript app the JIT mostly calls a helper for
+    // each instruction: scripts took 1.1 to 2.1 times as long with it, and more memory (docs/HW_BRINGUP.md, 2026-12-29).
+    rt.backend_mode(2);
     let scripts = match timed(1, || crate::shell::page_scripts(&mut rt)) {
         Ok(all) => all,
         Err(text) => {
