@@ -3508,3 +3508,33 @@ ZClaw 構成の `0f9108f6f06ded84` を USB 更新し、スロット B の確定�
 別途 native の flat、gradient、texture、discard は各 10 回 direct、bad=0、zbad=0。
 gradient は許容範囲内の差あり。複数出力などの CPU 経路も含む C API の試験で、
 ブラウザの JavaScript 接続は別構成の QEMU で確認した。
+
+### 2026-12-29 C26〜C29 の QPU 経路と CPU シェーダー比較
+
+ZClaw 版 `7ca0e992d847326b` で 9 ケース合格。中間色を使う微分とフレームごとに
+入力を変える uint・配列選択を加えた `831157bfb5c1cde3` でスロット B 確定。
+以下は後者の `webgltest native`。128×96、同一プログラムと VBO で交互に実行し、
+ウォームアップ 1 組を除く 9 組の中央値。クリアから描画完了までで、リンク、
+初回テクスチャ変換、LCD 転送を除く。CPU 側もカバレッジに V3D を使える。
+
+| ケース | CPU シェーダー µs | QPU µs | CS/VS/FS 命令数 |
+|---|---:|---:|---|
+| flat | 15315 | 110 | 56/59/23 |
+| gradient | 22155 | 111 | 56/59/23 |
+| texture | 21227 | 185 | 56/59/33 |
+| discard | 16963 | 174 | 56/59/33 |
+| dFdx・dFdy・fwidth | 30398 | 192 | 56/59/61 |
+| half | 21042 | 186 | 56/59/33 |
+| float | 21056 | 185 | 56/59/33 |
+| uint | 16907 | 172 | 54/53/24 |
+| vec4[127] | 13876 | 171 | 31/32/22 |
+
+全ケース draws=direct=10、bad=zbad=0。既存 gradient は RGB565 各成分 1 段階以内の
+差が累積 25,940 画素。ほかは差なし。配列は CPU が描画ごとに 32 番と 126 番を
+選んで FIFO に渡す。リンクは 12,338 µs。uint は加減算、シフト、論理演算と
+ビット再解釈。half と float は 0 と 1 の 2×2 画像を最近傍で読む条件に限定。
+任意の HDR やブラウザページの性能を表さない。
+
+es、uint、mrt、formats、storage、passes、texnative、budget、uniforms、samplers、
+derivatives、float の 12 件も合格。別途 WSL の test_chain は 12,561 件中 5 件の
+DMA リングハッシュが不一致。変更前 ed12fcb の単独ビルドでも同じ 5 件が失敗。

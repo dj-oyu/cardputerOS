@@ -38,7 +38,7 @@ static const u8 *native_image(void *object, unsigned face, unsigned level, u64 *
 {
     gl_image_t *im = &tex_face_chain(object, face)[level];
     *serial = im->serial;
-    return im->rgba;
+    return tex_native_pixels(im);
 }
 
 static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_t width)
@@ -73,6 +73,8 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
     }
     if (!b || c->emulated || t->fb[t->framebuffer].draw_xor || b->fs.stage->layout.color_mask > 1 ||
         (!points && !b->native) || c->reference || c->failure || c->nverts ||
+        /* GL quads start at the bottom, VC4 raster quads at the top. */
+        (b->fs.stage->layout.derivatives && (h & 1)) ||
         b->fs.stage->layout.volume_mask ||
         b->fs.stage->layout.array_mask || ((im || c->rgba_default) && !c->mask[3]) ||
         c->msaa4 || c->stencil || (w & 7) || w > 512 || h > 512 ||
@@ -116,7 +118,8 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
         gl_image_t *im = &tex->image[0];
         if (tex->base_level || tex->max_level < TEX_LEVELS - 1 || filter->min_lod > 0 ||
             filter->max_lod < TEX_LEVELS - 1 || filter->compare_mode != GL_NONE) return false;
-        if (!im->rgba || im->fp || im->bytes != 4 || (cube && (!tex->extra || im->w != im->h))) return false;
+        if (im->fp && (filter->min != GL_NEAREST || filter->mag != GL_NEAREST)) return false;
+        if (!tex_native_pixels(im) || (cube && (!tex->extra || im->w != im->h))) return false;
         unsigned min;
         switch (filter->min) { /* AG100-R table 19 */
         case GL_LINEAR: min = 0; break;
@@ -132,7 +135,7 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
         for (;;) {
             for (unsigned face = 0; face < (cube ? 6u : 1u); ++face) {
                 gl_image_t *level = &tex_face_chain(tex, face)[last];
-                if (!level->rgba || level->fp || level->bytes != 4 || level->w != w || level->h != h ||
+                if (level->fp != im->fp || !tex_native_pixels(level) || level->w != w || level->h != h ||
                     level->format != im->format) return false;
             }
             if (min < 2 || (w == 1 && h == 1) ||
@@ -142,7 +145,7 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
             h = tex_half(h);
         }
         atlas[j] = (cz_v3d_batch_t){
-            .pixels = im->rgba, .width = im->w, .height = im->h, .bytes = im->bytes,
+            .pixels = tex_native_pixels(im), .width = im->w, .height = im->h, .bytes = 4,
             .serial = im->serial, .dirty = tex->dirty, .cube = cube, .last_level = last,
             .object = tex, .image = native_image,
             .mode = batch_wrap(filter->wrap_s) | (batch_wrap(filter->wrap_t) << 2) |
@@ -196,7 +199,8 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
     bool keep_depth = slot >= 0 && (reload || !c->discard_depth);
     if (keep_depth && !c->z[slot] && !storage(c, slot, -1, w*h)) return true;
     cz_v3d_linked_draw_t d = {
-        .program=program, .source_over=over, .vertex_uniforms=b->values[0], .fragment_uniforms=b->values[1],
+        .program=program, .source_over=over, .vertex_uniform_count=b->vs.stage->program->uniforms,
+        .vertex_uniforms=b->values[0], .fragment_uniforms=b->values[1],
         .vertices=stream, .vertex_stride=vertex_stride, .count=count, .width=w, .height=h, .out=c->out,
         .vp_x=c->viewport[0], .vp_y=h-c->viewport[1]-c->viewport[3],
         .vp_w=c->viewport[2], .vp_h=c->viewport[3],

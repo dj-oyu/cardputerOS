@@ -2371,7 +2371,7 @@ webgltest formats       # volume and array mip sampling with R8 and RG16F
 webgltest storage       # texture storage, sampler objects and draw buffers
 webgltest fast          # check automatic rectangle routing, texture edits and VBO ordering
 webgltest sweep         # 36 offscreen rendering cases, timings in microseconds (see modules/webgl.md)
-webgltest native        # compare linked shaders with the CPU reference, including depth
+webgltest native        # compare CPU and QPU colour and depth, including gradients, uint, float textures and uniform indexing
 webgltest cube          # 50 rotating frames with context teardown and memory checks
 v3d gltest pipeline     # graphics and compute smoke test
 v3d gltest              # a lit rotating cube through the TinyGL front end (OpenGL-style calls)

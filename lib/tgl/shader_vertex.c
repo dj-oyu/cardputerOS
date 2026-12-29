@@ -11,8 +11,51 @@ enum { ATTRS = 8, VARYINGS = 8, MAX_VALUES = 4096 };
 
 typedef struct {
     u16 last;                 /* one-based final use, 0 when not needed */
-    u8 reg;
+    u16 def;                  /* one-based defining instruction */
+    u8 reg, pick;
 } value_t;
+
+static const sl_ins_t *definition(const sl_prog_t *p, const value_t *v, i32 id)
+{
+    if ((u32)id >= p->nv || !v[id].def) return NULL;
+    return &p->raw[v[id].def - 1];
+}
+
+/* element() lowers a dynamic read into one equality/select chain per
+ * component. Recognize only a complete, contiguous chain with a uniform
+ * selector. Vertex-dependent selectors must stay in the original IR. */
+static bool indexed(const sl_prog_t *p, const value_t *v, const sl_ins_t *op, sl_native_pick_t *pick)
+{
+    unsigned n = 0, stride = 0, last = 0, selector = 0;
+    while (op && op->op == SL_SEL && op->cc == SL_ZS) {
+        const sl_ins_t *cond = definition(p, v, op->a);
+        const sl_ins_t *src = definition(p, v, op->b);
+        if (!src || src->op != SL_UNIF || (u32)src->a >= p->uniforms ||
+            !cond || cond->op != SL_FSUB || cond->b >= 0 || (u32)~cond->b >= p->nk) return false;
+        const sl_ins_t *index = definition(p, v, cond->a);
+        if (!index || index->op != SL_UNIF || (u32)index->a >= p->uniforms) return false;
+        union { u32 bits; float value; } k = { .bits = p->k[~cond->b] };
+        if (!n) {
+            if (!(k.value >= 2.f && k.value < (float)p->uniforms)) return false;
+            n = (unsigned)k.value + 1;
+            selector = index->a;
+            pick->elements = n;
+        } else {
+            if ((unsigned)src->a >= last) return false;
+            if (!stride) stride = last - src->a;
+            if (last - src->a != stride || (unsigned)index->a != selector) return false;
+        }
+        if (--n == 0 || k.value != (float)n) return false;
+        last = src->a;
+        op = definition(p, v, op->c);
+    }
+    if (!op || n != 1 || op->op != SL_UNIF || (u32)op->a >= p->uniforms ||
+        !stride || (u32)op->a + stride != last) return false;
+    pick->base = op->a;
+    pick->selector = selector;
+    pick->stride = stride;
+    return true;
+}
 
 /* r0..2 materialize literals. r3 handles port conflicts and r4 holds SFU
  * results. Save ra5 for the screen mask, rb4..7 for clip, ra16..23 for
@@ -78,6 +121,10 @@ static bool expression(qpu_asm_t *a, const sl_prog_t *p, const value_t *v,
         QX_MOV(dst, x);
     } else if (s->op >= SL_FADD && s->op <= SL_XOR) {
         qx_alu(a, false, ops[s->op], QPU_COND_ALWAYS, false, dst, x, y);
+    } else if (s->op == SL_USUB || s->op == SL_USHL || s->op == SL_USHR) {
+        unsigned op = s->op == SL_USUB ? QPU_OP_ADD_SUB :
+                      s->op == SL_USHL ? QPU_OP_ADD_SHL : QPU_OP_ADD_SHR;
+        qx_alu(a, false, op, QPU_COND_ALWAYS, false, dst, x, y);
     } else if (s->op == SL_FMUL) {
         QX_MUL(dst, x, y);
     } else if (s->op >= SL_RCP && s->op <= SL_LOG2) {
@@ -126,11 +173,25 @@ static bool build(const sl_prog_t *p, const sl_stage_t *s, value_t *v,
         i32 id = k < 4 ? s->position[k] : s->outputs[k-4];
         if (!mark(p, v, id, p->nraw + 1)) return false;
     }
+    unsigned picks = 0;
+    if (p->uniforms > SL_MAX_UNIFORMS) {
+        for (u32 i = 0; i < p->nraw; i++) {
+            const sl_ins_t *op = &p->raw[i];
+            if (op->op == SL_COLOR || op->op == SL_ALPHA || op->op == SL_NOP) continue;
+            if ((u32)op->d >= p->nv || v[op->d].def) return false;
+            v[op->d].def = i + 1;
+        }
+    }
     for (u32 i = p->nraw; i > 0; i--) {
         const sl_ins_t *ins = &p->raw[i-1];
         if (ins->op == SL_ALPHA || ins->op == SL_COLOR || ins->op == SL_NOP) continue;
-        if (ins->op >= SL_LOOP || (u32)ins->d >= p->nv) return false;
+        if ((ins->op >= SL_LOOP && ins->op <= SL_ENDSKIP) || (u32)ins->d >= p->nv) return false;
         if (!v[ins->d].last) continue;
+        if (p->uniforms > SL_MAX_UNIFORMS && ins->op == SL_SEL &&
+            picks < SL_NATIVE_PICKS && indexed(p, v, ins, &out->pick[picks])) {
+            v[ins->d].pick = ++picks;
+            continue;
+        }
         i32 src[3];
         for (int j = 0, n = sl_reads(ins, src); j < n; j++)
             if (!mark(p, v, src[j], i)) return false;
@@ -159,9 +220,10 @@ static bool build(const sl_prog_t *p, const sl_stage_t *s, value_t *v,
         }
         int reg = alloc_reg(until, i + 1, result->last);
         if (reg < 0) return false;
-        if (ins->op == SL_UNIF) {
-            if (out->count >= SL_NATIVE_INPUTS-(sprites ? 4u : 2u) || (u32)ins->a >= SL_MAX_UNIFORMS) return false;
-            out->input[out->count++] = ins->a;
+        if (ins->op == SL_UNIF || result->pick) {
+            if (out->count >= SL_NATIVE_INPUTS-(sprites ? 4u : 2u)) return false;
+            if (!result->pick && (u32)ins->a >= p->uniforms) return false;
+            out->input[out->count++] = result->pick ? SL_NATIVE_INDEXED + result->pick - 1 : ins->a;
             QX_MOV(reg, QX_USRC);
         } else if (!expression(a, p, v, ins, reg)) {
             return false;
@@ -227,9 +289,10 @@ static void pack_vertex(sl_native_code_t *out, u64 *scratch)
 
 static bool vertex(const sl_prog_t *p, const sl_stage_t *s, sl_native_t *out, bool sprites)
 {
-    if (!p || !s || !out || !s->vertex || s->integer_ops || p->uniforms > SL_MAX_UNIFORMS || s->attr_slots > ATTRS ||
+    if (!p || !s || !out || !s->vertex || p->uniforms > SL_VERTEX_UNIFORMS || s->attr_slots > ATTRS ||
         s->vary_slots > VARYINGS || p->nv > MAX_VALUES || p->nraw > MAX_VALUES) return false;
     if (sprites && (s->attr_slots > ATTRS-2 || s->vary_slots > VARYINGS-2)) return false;
+    _Static_assert((unsigned)SL_VERTEX_UNIFORMS == SL_NATIVE_VERTEX_WORDS, "VS uniform layout");
     value_t *v = cz_malloc(CZ_MAX(1u, p->nv) * sizeof(*v));
     if (!v) return false;
     bool ok = build(p, s, v, &out->cs, true, sprites) && build(p, s, v, &out->vs, false, sprites);

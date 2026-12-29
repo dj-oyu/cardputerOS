@@ -7,6 +7,14 @@ Both read eight FP32 attribute rows in declaration order. Each program has
 its own uniform list. Expressions used only by varyings are removed from
 the coordinate shader, so its list can be shorter.
 
+Kernel stages address up to 512 scalar uniform slots. Reserved tokens start
+at 512. A recognized array selection with a draw-wide uniform index uses
+one input token per live result component. The driver resolves the index
+at submission and checks the whole range before reading. A changed index
+does not require another link. ELF keeps its separate 64-word validation.
+The host suite covers high slots, indexed selection and unsigned word
+arithmetic in addition to matrix and sprite expressions.
+
 The binner receives clip-space XYZW, packed signed 12.4 screen coordinates
 relative to the viewport centre, normalized depth and reciprocal W. The
 renderer receives the same last three rows followed by up to eight scalar

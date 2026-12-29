@@ -189,12 +189,57 @@ static void arithmetic(void)
     }
 }
 
+static void derivatives(void)
+{
+    sl_stage_t s = {0};
+    sl_native_t n = {.vary = 1};
+    sl_prog_t *p = compile(
+        "#extension GL_OES_standard_derivatives : enable\n"
+        "precision mediump float; varying float v; void main() {"
+        "float live=v*0.5; gl_FragColor=vec4(dFdx(v),dFdy(v),fwidth(v),live);}", &s);
+    assert(sl_native_fragment(p, &s, (u8[]){0}, &n));
+    qsim_t q = {0};
+    for (int i = 0; i < 16; ++i)
+        q.vary[0][i] = (i / 4 + 2 + (i & 1) * 2 - ((i & 2) >> 1)) / 8.f;
+    run(&q, &n);
+    for (int i = 0; i < 16; ++i) {
+        assert((q.color[i] & 0xffffff) == 0x602040);
+        assert((q.color[i] >> 24) == (u32)(q.vary[0][i] * 128.f + .5f));
+    }
+    sl_free(p);
+}
+
+static void unsigned_words(void)
+{
+    sl_stage_t s = {0};
+    sl_native_t n = {0};
+    sl_prog_t *p = compile(
+        "#version 300 es\nprecision highp float;precision highp int;uniform uint seed;out vec4 color;"
+        "void main(){uint k=((seed>>31u)<<23u);"
+        "color=vec4(uintBitsToFloat(0x3f000000u|k),uintBitsToFloat((seed+1u)^0x3f800000u),"
+        "uintBitsToFloat((seed-0xc07fffffu)&0x7fffffffu),1.);}", &s);
+    assert(sl_native_fragment(p, &s, NULL, &n) && n.fs.count == 1);
+    const u32 seed = 0xffffffffu;
+    qsim_t q = {.unif = &seed};
+    run(&q, &n);
+    for (int i = 0; i < 16; ++i) assert(q.color[i] == 0xffffffffu);
+    sl_free(p);
+
+    s = (sl_stage_t){0};
+    p = compile("#version 300 es\nprecision highp float;uniform uint x;out vec4 color;"
+                "void main(){color=vec4(uintBitsToFloat(x/3u));}", &s);
+    assert(!sl_native_fragment(p, &s, NULL, &n));
+    sl_free(p);
+}
+
 int main(void)
 {
     arithmetic();
     cube_lookup();
     materials();
     bench_cases();
+    derivatives();
+    unsigned_words();
     sl_native_t n = {.vary = 4};
     sl_stage_t s = {0};
     sl_prog_t *p = compile(

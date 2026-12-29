@@ -219,7 +219,9 @@ offscreen probes, with the [profile limits](modules/webgl.md) below.
   attachments and filtered volume and array textures. The browser bridge is
   a separate patch. Full WebGL 2 conformance and three.js remain unverified.
 - C27–C29. Run `webgltest uniforms`, `samplers`, `derivatives` and `float`.
-  Large vertex uniform sets, derivatives and float textures use software.
+  Run `webgltest native` for QPU coverage of draw-uniform indexing,
+  derivatives, lossless nearest float sampling and integer operations.
+  See the module profile for scalar fallbacks.
   Sampler arrays support constant and unrolled-loop indexing.
 
 ### Original requests and acceptance checks

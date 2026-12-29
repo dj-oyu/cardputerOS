@@ -849,14 +849,19 @@ static int linked_stage(const cz_v3d_linked_draw_t *d, const sl_native_code_t *s
     unsigned vw = d->vp_w ? d->vp_w : d->width;
     unsigned vh = d->vp_h ? d->vp_h : d->height;
     const u32 *values = fragment ? d->fragment_uniforms : d->vertex_uniforms;
+    unsigned count = !fragment && d->vertex_uniform_count ? d->vertex_uniform_count : 64u;
+    if (count > SL_NATIVE_VERTEX_WORDS) return -CZ_EINVAL;
     u32 *fifo = g_gl_unif + slot * SL_NATIVE_INPUTS;
     if (!s->words || s->words > SL_NATIVE_WORDS || s->count > SL_NATIVE_INPUTS)
         return -CZ_EINVAL;
     for (u32 i = 0; i < s->count; i++) {
         unsigned src = s->input[i];
-        if (src < 64 && values)
+        if (src < count && values)
             fifo[i] = values[src];
-        else if (src == SL_NATIVE_WIDTH)
+        else if (!fragment && src >= SL_NATIVE_INDEXED && src < SL_NATIVE_INDEXED + SL_NATIVE_PICKS) {
+            if (!cz_v3d_linked_pick(&s->pick[src - SL_NATIVE_INDEXED], values, count, &fifo[i]))
+                return -CZ_EINVAL;
+        } else if (src == SL_NATIVE_WIDTH)
             fifo[i] = v3d_f32_bits((float)vw);
         else if (src == SL_NATIVE_HEIGHT)
             fifo[i] = v3d_f32_bits((float)vh);

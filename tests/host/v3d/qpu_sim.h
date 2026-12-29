@@ -245,6 +245,8 @@ static inline int qsim_run_perf(qsim_t *s, uint64_t max_instructions, qperf_t *p
                                   s->unif_words);
                     for (int l = 0; l < 16; l++) va[l].u = s->unif[unif_pos];
                     unif_pos++;
+                } else if (raddr_a == 38u) {
+                    for (int l = 0; l < 16; l++) va[l].u = l;
                 } else if (raddr_a == 48u) {
                     if (vr_left <= 0)
                         QSIM_FAIL("pc %u: VPM read without a read setup (or past it)", pc);
@@ -291,11 +293,15 @@ static inline int qsim_run_perf(qsim_t *s, uint64_t max_instructions, qperf_t *p
                 QSIM_FAIL("pc %u: r4 read before the SFU result is there", pc);
             (void)b_float;
 
+            const int rotate = sig == 13u && raddr_b >= 48u && mul_used;
+            if (rotate && (raddr_b == 48u || mux[2] > 3u || mux[3] > 3u))
+                QSIM_FAIL("pc %u: only immediate full vector rotation modelled", pc);
             qsim_w_t in[4][16];
             for (int k = 0; k < 4; k++) {
                 for (int l = 0; l < 16; l++) {
                     const uint32_t m = mux[k];
-                    in[k][l] = m < 6u ? acc[m][l] : (m == 6u ? va[l] : vb[l]);
+                    const int lane = k >= 2 && rotate ? (l + 64 - raddr_b) & 15 : l;
+                    in[k][l] = m < 6u ? acc[m][lane] : (m == 6u ? va[l] : vb[l]);
                     if (unpack && m == 4u) {        /* a byte of r4 as 0..1 */
                         if (k < 2 ? op_add < 1u || op_add > 7u : op_mul != 1u)
                             QSIM_FAIL("pc %u: unpack into an integer operation", pc);

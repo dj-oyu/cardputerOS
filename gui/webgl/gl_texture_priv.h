@@ -5,7 +5,8 @@ enum { TEX_UNITS = 8, TEX_LEVELS = 11, TEX_SIZE = 1 << (TEX_LEVELS - 1),
 
 typedef struct {
     int w, h, format, bytes, depth;
-    int fp; /* 0 for normalized storage, otherwise bytes per floating component */
+    u8 fp; /* 0 for normalized storage, otherwise bytes per floating component */
+    bool fp_packed, fp_rejected; /* lossless TMU representation for this revision */
     u64 serial;     /* Identity of this image revision in the tiled cache. */
     u8 *rgba;       /* Bottom row first, A8, RGB565, RGBA8 or packed float components. */
     u8 *alpha;      /* Top-down alpha followed by low RGB bits in one allocation. */

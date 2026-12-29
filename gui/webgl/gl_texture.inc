@@ -604,6 +604,10 @@ void glTexSubImage2D(int target, int level, int x, int y, int w, int h,
         gl_error(GL_INVALID_VALUE);
     else if (w && h && gl_sync()) {
         if (tex_draw_attached(t, im)) tex_invalidate(g_ctx);
+#ifndef CZ_USER_LIB
+        if (im->fp_packed) tex_float_restore(im, im->w * im->h);
+        im->fp_rejected = false;
+#endif
         tex_upload(t, im, x, y, w, h, pixels, bpp);
     }
 }

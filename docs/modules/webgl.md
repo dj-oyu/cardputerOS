@@ -49,11 +49,15 @@ can be fixed-size arrays. The linker matches their element type, array shape
 and length across stages. Query a uniform array by base name or element name
 and use a counted setter to update consecutive elements. Matrix uniforms
 support mat2, mat3 and mat4. Integer uniform setters preserve the original
-integer for readback. Shader arithmetic uses the numeric FP32 representation
+integer for readback. Signed integer arithmetic uses the numeric FP32 representation
 and can round integers beyond the exact range of that format. Attribute arrays
 remain unsupported. Vertex uniforms can use 512 scalar words (128 vec4),
-fragment uniforms 64 (16 vec4). Vertex programs exceeding the 64-word
-native format use CPU evaluation. Use glUniform1iv for sampler2D arrays
+fragment uniforms 64 (16 vec4). Kernel vertex programs can select from all 512
+words. The native FIFO receives only live components (128 input tokens
+including driver parameters). For large arrays, up to eight recognized
+component selections indexed by a uniform are resolved when filling the
+FIFO. This does not handle arbitrary per-vertex indexing. ELF submissions
+retain the 64-word ceiling. Use glUniform1iv for sampler2D arrays
 indexed by constants or statically unrolled loop counters. Array elements
 and single samplers share the same eight slots.
 
@@ -63,7 +67,9 @@ including extrapolated samples beyond triangle edges. Gradients use
 perspective-correct interpolation and a bottom-left GL origin. Helpers
 follow the covered sample's control flow. Avoid derivatives in divergent
 branches and higher-order derivatives. Programs without derivatives use
-one lane.
+one lane. The linked fragment backend uses element numbers and
+predicated register rotations for neighbour exchange. Odd target heights
+stay on the CPU because the two quad origins would disagree.
 Use up to eight fragment samplers. Each `sampler2D` lookup
 can compute its own UVs. The sketch profile retains its four channels.
 For `GL_POINTS` the vertex shader can write `gl_PointSize` (default 1,
@@ -123,6 +129,9 @@ explicit locations, texture(), unsigned uniform setters and std140 blocks
 or block arrays). The software evaluator preserves all 32 bits for uint and
 uvec arithmetic, shifts, bitwise operators, division, remainder and bit
 casts. Signed int arithmetic still uses float and can round above 2^24.
+The linked QPU backends accept word addition,
+subtraction, bitwise logic, shifts and bit casts. Operations without an
+encoding, including unsigned division, keep the scalar path.
 Query std140 names, indices, offsets and strides with glGetUniformIndices,
 glGetActiveUniformsiv, glGetActiveUniformBlockiv and glGetActiveUniformBlockName.
 
@@ -154,6 +163,11 @@ to float before interpolation. RGB and RGBA work on all texture targets.
 2D and cube textures also support floating-point alpha, luminance and
 luminance-alpha. Mipmap generation averages in float. Scalar GLSL preserves
 values outside [0,1] through shader arithmetic.
+For nearest 2D and cube sampling, the driver can compact storage in
+place when every decoded component round-trips bit-for-bit via RGBA8
+and each input pixel occupies at least four bytes. The first use scans
+the image. Inexact values (including 0.5), HDR and negative zero keep
+software sampling. Partial updates restore the original format first.
 These extensions cover sampling only. Floating-point framebuffer attachments
 and framebuffer copies into floating-point storage are unavailable.
 `webgltest float` checks filtered negative, greater-than-one and sub-byte
@@ -322,13 +336,17 @@ Emulator timings do not measure GPU performance.
   `python tools/webgl_sweep.py build/s1/log.txt build/s2/log.txt --out build/report`
   for two sets. The CSVs contain paired timings and the median and range
   of set medians plus pooled p10/p90.
-* `webgltest native` compares four 128 × 96 draws. Each pair uses the
-  same program, matrix, geometry and VBO. After one warmup pair the timer
+* `webgltest native` compares nine 128 × 96 cases. Each pair uses the
+  same program, uniforms, geometry and VBO. The reference disables the
+  native shader path but still permits hardware coverage. The five added
+  cases exercise screen gradients, lossless half and float sampling on a
+  2×2 checker, changing uint words and alternating uniform array indices.
+  First-use texture compaction falls in the warmup. After one warmup pair the timer
   reports median microseconds for nine draws per path, from clear through
   completion. It excludes linking, comparisons and console output.
-  `diff` counts changed pixels over all ten pairs. Only gradients allow
+  `diff` counts changed pixels over all ten pairs. Only the original gradient case allows
   one RGB565 step per component. `bad` counts differences beyond that
-  tolerance and `zbad` counts depth errors in texture and discard cases.
+  tolerance and `zbad` counts depth errors in every depth-enabled case.
   On hardware every optimized draw must submit all three generated stages
   and read the original interleaved VBO. QEMU exercises the reference only.
 * `webgltest cube` warms up for 17 frames to fill the scheduler's bounded thread graveyard and draws 50 offscreen frames. Each frame

@@ -126,7 +126,7 @@ static void flags(qc_t *q)
     for (i32 i = 0; i < q->n; i++) {
         if (!(i & 127)) cz_yield();
         const sl_ins_t *s = &q->s[i];
-        if (s->op == SL_LOOP || s->op == SL_ENDSKIP) { now = -1; last = i; }
+        if (s->op == SL_LOOP || s->op == SL_ENDSKIP || s->op == SL_DERIV) { now = -1; last = i; }
         if (asks(s)) {
             if (s->a < 0 || s->a != now) {
                 i32 j = i - 1;
@@ -184,7 +184,9 @@ static void partners(qc_t *q)
             v->straight = boundary > v->to;
             v->sfu_free = special >= v->to;
         }
-        if (edge(s)) boundary = i;
+        /* The quad helper overwrites r0-r2 and flags. Keep live values
+         * in the register files across this IR instruction. */
+        if (edge(s) || s->op == SL_DERIV) boundary = i;
         if (sfu(s) || (s->op == SL_TEX || s->op == SL_CUBE)) special = i;
         i32 r[3];
         if (operands(s, r) != 2 || s->a == s->b) continue;
@@ -315,13 +317,47 @@ static void byte_of_r4(qpu_asm_t *a, u32 k, int to)
     qa_raw(a, v3d_qpu_msf(&i), wr_a, wr_b, false);
 }
 
+/* A 2x2 quad has X in element bit 0 and raster Y in bit 1. Rotate
+ * the original value in r0 in opposite directions for the two sides
+ * of each pair. Predicating the copies keeps partners inside the quad,
+ * even between lanes 3 and 4. The element mask instruction also covers
+ * the required cycle between writing r0 and rotating it. */
+static void quad_delta(qpu_asm_t *a, unsigned axis)
+{
+    const u32 step = 1u << axis;
+    v3d_qpu_msf_t mask = v3d_qpu_idle_pair(QPU_SIG_SMALL_IMM);
+    mask.raddr_a = 38; /* element number */
+    mask.raddr_b = step;
+    mask.mux_add_a = QPU_MUX_A;
+    mask.mux_add_b = QPU_MUX_B;
+    mask.op_add = QPU_OP_ADD_AND;
+    mask.cond_add = QPU_COND_ALWAYS;
+    mask.sf = true;
+    qa_raw(a, v3d_qpu_msf(&mask), -1, -1, false);
+    for (int side = 0; side < 2; ++side) {
+        v3d_qpu_msf_t rot = v3d_qpu_idle_pair(QPU_SIG_SMALL_IMM);
+        rot.raddr_b = 48 + (side ? step : 16 - step);
+        rot.mux_mul_a = rot.mux_mul_b = QPU_MUX_R0;
+        rot.op_mul = QPU_OP_MUL_V8MIN;
+        rot.waddr_mul = QPU_W_ACC1;
+        rot.cond_mul = side ? QPU_COND_ZC : QPU_COND_ZS;
+        qa_raw(a, v3d_qpu_msf(&rot), -1, -1, false);
+    }
+    /* Positive GL Y points up, opposite to the raster. */
+    qx_alu(a, false, QPU_OP_ADD_FSUB, axis ? QPU_COND_ZS : QPU_COND_ZC,
+           false, QR_R3, QR_R0, QR_R1);
+    qx_alu(a, false, QPU_OP_ADD_FSUB, axis ? QPU_COND_ZC : QPU_COND_ZS,
+           false, QR_R3, QR_R1, QR_R0);
+}
+
 static void emit(qc_t *q, qpu_asm_t *a, bool conditional)
 {
     bool alpha = false;
     q->block = 0;
     static const u8 op_of[] = { [SL_FADD] = QPU_OP_ADD_FADD, [SL_FSUB] = QPU_OP_ADD_FSUB, [SL_FMIN] = QPU_OP_ADD_FMIN, [SL_FMAX] = QPU_OP_ADD_FMAX,
                                 [SL_MAXABS] = QPU_OP_ADD_FMAXABS, [SL_FTOI] = QPU_OP_ADD_FTOI, [SL_ITOF] = QPU_OP_ADD_ITOF, [SL_IADD] = QPU_OP_ADD_ADD,
-                                [SL_AND] = QPU_OP_ADD_AND, [SL_OR] = QPU_OP_ADD_OR, [SL_XOR] = QPU_OP_ADD_XOR };
+                                [SL_AND] = QPU_OP_ADD_AND, [SL_OR] = QPU_OP_ADD_OR, [SL_XOR] = QPU_OP_ADD_XOR,
+                                [SL_USUB] = QPU_OP_ADD_SUB, [SL_USHL] = QPU_OP_ADD_SHL, [SL_USHR] = QPU_OP_ADD_SHR };
     static const int sfu_of[] = { QR_SFU_RCP, QR_SFU_RSQ, QX_SFU_EXP, QX_SFU_LOG };
     u32 mark[64], d = 0;                    /* a loop's start, or a branch to patch */
     for (i32 i = 0; i < q->n && a->n < a->cap; i++) {
@@ -332,6 +368,20 @@ static void emit(qc_t *q, qpu_asm_t *a, bool conditional)
         if (to == FLAGS_ONLY) to = QR_NOP;
         switch (s->op) {
         case SL_NOP: break;
+        case SL_DERIV:
+            if (to == QR_NOP) break;
+            copy(q, a, QPU_COND_ALWAYS, QR_R0, s->a);
+            if (s->cc == 2) {
+                quad_delta(a, 0);
+                QX_A(FMAXABS, QR_R2, QR_R3, QR_R3);
+                quad_delta(a, 1);
+                QX_A(FMAXABS, QR_R3, QR_R3, QR_R3);
+                QX_A(FADD, to, QR_R2, QR_R3);
+            } else {
+                quad_delta(a, s->cc);
+                qx_mov(a, QPU_COND_ALWAYS, to, QR_R3);
+            }
+            break;
         case SL_VARY:                       /* vary * W + C, W in r3           */
             if (!s->a) qx_mov(a, QPU_COND_ALWAYS, QR_R3, QRA(15));
             qa_raw(a, v3d_qpu_vary_mul_w(), -1, -1, false);
@@ -418,7 +468,7 @@ static u32 pack_arithmetic(const sl_ins_t *ins, u32 n, u64 *code, u32 words)
 {
     bool mul = false;
     for (u32 i = 0; i < n; ++i) {
-        if (edge(&ins[i]) || ins[i].op == SL_TEX || ins[i].op == SL_CUBE) return words;
+        if (edge(&ins[i]) || ins[i].op == SL_DERIV || ins[i].op == SL_TEX || ins[i].op == SL_CUBE) return words;
         if (ins[i].op == SL_FMUL) mul = true;
     }
     if (!mul || words > V3D_QS_MAX_WORDS) return words;

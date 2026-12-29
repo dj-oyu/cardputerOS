@@ -3,9 +3,12 @@
 #include "native_probe.h"
 #include <cz/board.h>
 
+enum { BENCH_DERIV = 4, BENCH_HALF, BENCH_FLOAT, BENCH_UINT, BENCH_BANK, BENCH_COUNT };
+
 static int native_case(cz_tty_t *tty, cz_gl_ctx_t *c, unsigned which, u16 *ref)
 {
-    static const char *names[] = {"flat","gradient","texture","discard"};
+    static const char *names[] = {"flat","gradient","texture","discard",
+                                  "deriv","half","float","uint","bank"};
     const char *vs =
         "attribute vec2 pos;attribute vec2 tex;attribute vec4 tint;"
         "uniform mat4 mvp; varying vec2 uv; varying vec3 rgb;"
@@ -14,10 +17,29 @@ static int native_case(cz_tty_t *tty, cz_gl_ctx_t *c, unsigned which, u16 *ref)
         "void main(){gl_FragColor=vec4(1.0,0.0,0.0,1.0);}",
         "void main(){gl_FragColor=vec4(rgb*gain+vec3(uv.x,uv.y,0.0)*0.25,1.0);}",
         "void main(){gl_FragColor=texture2D(atlas,uv);}",
-        "void main(){if(uv.x<gain) discard;gl_FragColor=vec4(0.0,1.0,0.0,1.0);}"
+        "void main(){if(uv.x<gain) discard;gl_FragColor=vec4(0.0,1.0,0.0,1.0);}",
+        "void main(){gl_FragColor=vec4(dFdx(uv.x)*29.,dFdy(uv.y)*43.,fwidth(uv.x-uv.y)*33.,1.);}",
+        "void main(){gl_FragColor=texture2D(atlas,uv);}",
+        "void main(){gl_FragColor=texture2D(atlas,uv);}",
+        "void main(){uint k=((seed>>31u)<<23u);"
+        "color=vec4(uintBitsToFloat(0x3f000000u|k),uintBitsToFloat((seed+1u)^0x3f800000u),"
+        "uintBitsToFloat((seed-0xc07fffffu)&0x7fffffffu),1.);}",
+        "void main(){gl_FragColor=vec4(rgb,1.);}"
     };
     const char *fs[] = {"precision mediump float;varying vec3 rgb;varying vec2 uv;"
                         "uniform float gain;uniform sampler2D atlas;",frag[which]};
+    if (which == BENCH_DERIV)
+        fs[0] = "#extension GL_OES_standard_derivatives : enable\nprecision highp float; varying vec2 uv;";
+    if (which == BENCH_UINT) {
+        vs = "#version 300 es\nin vec2 pos;uniform mat4 mvp;"
+             "void main(){gl_Position=mvp*vec4(pos,0.,1.);}";
+        fs[0] = "#version 300 es\nprecision highp float;precision highp int;uniform uint seed;out vec4 color;";
+    }
+    if (which == BENCH_BANK) {
+        fs[0] = "precision mediump float;varying vec3 rgb;";
+        vs = "attribute vec2 pos;uniform vec4 bank[127];uniform int which;varying vec3 rgb;"
+             "void main(){gl_Position=vec4(pos*.75,0.,1.);rgb=bank[which].rgb;}";
+    }
     u64 t = cz_time_us();
     unsigned p = glCreateProgram();
     for (int i = 0; i < 2; i++) {
@@ -40,6 +62,10 @@ static int native_case(cz_tty_t *tty, cz_gl_ctx_t *c, unsigned which, u16 *ref)
     glUniformMatrix4fv(glGetUniformLocation(p,"mvp"),1,GL_FALSE,matrix);
     glUniform1f(glGetUniformLocation(p,"gain"),.5f);
     glUniform1i(glGetUniformLocation(p,"atlas"),0);
+    if (which == BENCH_BANK) {
+        glUniform4f(glGetUniformLocation(p,"bank[126]"),1,0,1,1);
+        glUniform4f(glGetUniformLocation(p,"bank[32]"),0,1,0,1);
+    }
     static const float data[][8] = {
         {-1,-1,0,0, 1,0,0,1}, {1,-1,1,0, 0,1,0,1}, {1,1,1,1, 0,0,1,1},
         {-1,-1,0,0, 1,0,0,1}, {1,1,1,1, 0,0,1,1}, {-1,1,0,1, 0,1,0,1}
@@ -55,7 +81,17 @@ static int native_case(cz_tty_t *tty, cz_gl_ctx_t *c, unsigned which, u16 *ref)
     glGenTextures(1,&texture);
     glBindTexture(GL_TEXTURE_2D,texture);
     const u8 pixels[] = {255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,255,255};
-    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+    if (which == BENCH_HALF || which == BENCH_FLOAT) {
+        u16 half[16];
+        float fp[16];
+        for (int i=0; i<16; ++i) {
+            half[i] = pixels[i] ? 0x3c00 : 0;
+            fp[i] = pixels[i] ? 1.f : 0.f;
+        }
+        bool h = which == BENCH_HALF;
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,2,2,0,GL_RGBA,h ? GL_HALF_FLOAT_OES : GL_FLOAT,
+                     h ? (const void *)half : (const void *)fp);
+    } else glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glDisable(GL_CULL_FACE);
@@ -68,6 +104,10 @@ static int native_case(cz_tty_t *tty, cz_gl_ctx_t *c, unsigned which, u16 *ref)
     unsigned zbad = 0;
     gl_native_stats stats = {0};
     for (int run = -1; run < RUNS; run++) {
+        if (which == BENCH_BANK)
+            glUniform1i(glGetUniformLocation(p,"which"),run % 2 ? 32 : 126);
+        if (which == BENCH_UINT)
+            glUniform1ui(glGetUniformLocation(p,"seed"),run % 2 ? 0xc07fffffu : 0xffffffffu);
         for (int path = 0; path < 2; path++) {
             cz_gl_begin_frame(c);
             cz_webgl_probe_native(c, !path);
@@ -94,6 +134,8 @@ static int native_case(cz_tty_t *tty, cz_gl_ctx_t *c, unsigned which, u16 *ref)
             if (!out) return 3;
             if (!path) {
                 if (out[0] || !out[(H/2)*W+W*2/3]) return 4;
+                if (which == BENCH_BANK && out[(H/2)*W+W*2/3] != (run % 2 ? 0x07e0 : 0xf81f)) return 5;
+                if (which == BENCH_UINT && out[(H/2)*W+W*2/3] != (run % 2 ? 0xf800 : 0xffff)) return 6;
                 memcpy(ref,out,W*H*2);
             } else {
                 sample = out[(H/2)*W+W*2/3];
@@ -131,7 +173,7 @@ static int native_bench(cz_tty_t *tty)
     u16 *ref = cz_malloc(128*96*sizeof(u16));
     if (!ref) return 1;
     int failed = 0;
-    for (unsigned i=0; i<4; i++) {
+    for (unsigned i=0; i<BENCH_COUNT; i++) {
         cz_gl_ctx_t *c = cz_gl_create(128,96);
         if (!c) { failed++; break; }
         cz_gl_begin_frame(c);

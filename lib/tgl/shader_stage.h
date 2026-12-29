@@ -24,7 +24,7 @@ typedef struct {
 
 typedef struct {
     bool vertex, point_coord, derivatives;
-    bool integer_ops;          /* raw unsigned arithmetic, scalar stage only */
+    bool integer_ops;          /* raw unsigned words; ELF submits remain restricted */
     i32 point_size;             /* vertex operand, defaults to 1.0 */
     u32 cube_mask;             /* sampler indices that require cube binding */
     u32 volume_mask, array_mask;

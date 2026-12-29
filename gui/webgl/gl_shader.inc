@@ -757,8 +757,7 @@ void glLinkProgram(unsigned id)
     if (!p->linked) { sg_free_binary(b); return; }
 #ifndef CZ_USER_LIB
     /* A missed optimization must leave a valid CPU executable. */
-    if (b->fs.stage && !b->vs.stage->layout.integer_ops && !b->fs.stage->layout.integer_ops &&
-        b->vs.stage->program->uniforms <= SL_MAX_UNIFORMS &&
+    if (b->fs.stage &&
         !cz_is_emulated() && b->vs.stage->layout.attr_slots <= 8 &&
         b->vs.stage->layout.vary_slots <= 8 && !b->fs.stage->layout.point_coord) {
         sl_native_t *n = cz_calloc(1, sizeof(*n));

@@ -34,6 +34,10 @@ static int tex_float_format(int internal, int *fp)
 
 static void tex_float_load(const gl_image_t *im, int i, float v[4])
 {
+    if (im->fp_packed) {
+        for (int k = 0; k < 4; ++k) v[k] = im->rgba[4*i+k] / 255.0f;
+        return;
+    }
     const u8 *src = im->rgba + (size_t)i * im->bytes;
     if (im->fp == 4) memcpy(v, src, im->bytes);
     else {
@@ -69,3 +73,53 @@ static void tex_float_store(gl_image_t *im, int i, float v[4])
         }
     }
 }
+
+#ifndef CZ_USER_LIB
+/* The linked TMU path reads RGBA8. Keep the original allocation and logical
+ * stride. Compact forwards and restore backwards so unread pixels survive
+ * overlap. A failed conversion restores just the converted prefix. */
+static void tex_float_restore(gl_image_t *im, int n)
+{
+    while (n) {
+        float v[4];
+        --n;
+        if ((n & 8191) == 8191) cz_yield();
+        tex_float_load(im, n, v);
+        tex_float_store(im, n, v);
+    }
+    im->fp_packed = false;
+}
+
+static const u8 *tex_native_pixels(gl_image_t *im)
+{
+    if (!im->fp) return im->bytes == 4 ? im->rgba : NULL;
+    if (im->fp_packed) return im->rgba;
+    if (im->fp_rejected || !im->rgba || im->bytes < 4 || im->depth > 1 || im->dma)
+        return NULL;
+    for (int i = 0; i < im->w * im->h; ++i) {
+        if (i && !(i & 8191)) cz_yield();
+        float v[4];
+        u8 pixel[4];
+        tex_float_load(im, i, v);
+        for (int k = 0; k < 4; ++k) {
+            /* Reject negative zero, infinities and NaNs before casting. */
+            u32 bits;
+            memcpy(&bits, &v[k], sizeof(bits));
+            if (bits <= 0x3f800000u) {
+                pixel[k] = (u8)(v[k] * 255.0f + 0.5f);
+                float roundtrip = pixel[k] / 255.0f;
+                u32 decoded;
+                memcpy(&decoded, &roundtrip, sizeof(decoded));
+                if (decoded == bits) continue;
+            }
+            im->fp_packed = true;
+            tex_float_restore(im, i);
+            im->fp_rejected = true;
+            return NULL;
+        }
+        memcpy(im->rgba + 4*i, pixel, 4);
+    }
+    im->fp_packed = true;
+    return im->rgba;
+}
+#endif
