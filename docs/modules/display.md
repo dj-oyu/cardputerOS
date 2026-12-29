@@ -68,9 +68,16 @@ Compares against the PV frame buffer and copies only changed spans; `dirty_*` = 
 `lcd` (status + stats), `lcd on|off`, `lcd bl <0-100>`, `lcd splash [text]`, `lcd test` (colour bars, grey ramp,
 1-px checker, red border: checks offsets/orientation/byte order on hardware).
 
+On hardware, `lcd recover` sleeps and software-resets the panel, replays the
+panel configuration including inversion and RAMCTRL, then transfers the whole
+shadow before DISPON. An active raw DMA owner or startup makes the command
+unavailable. Direct show buffers are caller-owned and cannot be replayed.
+The board driver requests the same recovery after a successful EXT 5V rising
+edge, outside the IO expander lock. A sleeping display stays asleep until wake.
+
 ## Tests
 * `tests/host/display/run.sh` — both suites; `--host-only` for the first.
-  1. Host unit test (122 checks): real `st7789.c` + `splash.c` + `kernel/hal/hal.c` against a cooperative mock
+  1. Host unit test: real `st7789.c` + `splash.c` + `kernel/hal/hal.c` against a cooperative mock
      kernel (pthreads + global lock: threads switch only at blocking calls) and mock SPI/GPIO/DMA/PWM that record
      the wire stream; DMA completes asynchronously at 60 MHz wire speed and fails the test if the source buffer
      changes mid-transfer. The stream is replayed into an ST7789 RAM model. Checks: command sequence = vendor

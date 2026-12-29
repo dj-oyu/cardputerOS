@@ -548,14 +548,34 @@ static void panel_sleep(void)
     CZ_LOGD(TAG, "panel sleep");
 }
 
+static bool recover_pending;
+
 static void panel_wake(void)
 {
     sleep_until(t_slpin + ST7789_SLEEP_GAP_MS);
+    if (recover_pending) {
+        cz_mutex_lock(&bus_lock);
+        lcd_cmd(ST_SWRESET, NULL, 0);
+        cz_mutex_unlock(&bus_lock);
+        /* If SLPIN was lost too, SWRESET needs the full warm-start gap. */
+        cz_sleep_ms(125);
+    }
     cz_mutex_lock(&bus_lock);
     lcd_cmd(ST_SLPOUT, NULL, 0);
     t_slpout = cz_time_ms();
     cz_mutex_unlock(&bus_lock);
     cz_sleep_ms(5);              /* datasheet: 5 ms before the next command */
+    if (recover_pending) {
+        cz_mutex_lock(&bus_lock);
+        run_seq(panel_config, sizeof(panel_config));
+        little = !ST7789_RAM_LITTLE_ENDIAN;  /* force RAMCTRL over the wire */
+        set_little(ST7789_RAM_LITTLE_ENDIAN);
+        cz_mutex_unlock(&bus_lock);
+        shown = false;
+        pending[0] = (cz_rect_t){ 0, 0, W, H };
+        npending = 1;
+        recover_pending = false;
+    }
     flush_pending_and_wait();    /* RAM up to date while the booster settles */
     sleep_until(t_slpout + ST7789_WAKE_MS);
     flush_pending_and_wait();    /* whatever changed during the settle time */
@@ -643,6 +663,26 @@ static void lcd_worker(void *arg)
 /* ---- HAL ops ------------------------------------------------------------------ */
 /* ---- raw mode: a DMA chain owns the panel link --------------------------------- */
 static bool raw_on;
+
+/* Do not turn a sleeping display on. In that case repair it at next wake. */
+int cz_st7789_recover(void)
+{
+    if (!active || atomic_ctx())
+        return -CZ_EAGAIN;
+    cz_mutex_lock(&pwr_lock);
+    if (raw_on || state == ST_INIT) {
+        cz_mutex_unlock(&pwr_lock);
+        return -CZ_EAGAIN;
+    }
+    recover_pending = true;
+    if (state == ST_ON) {
+        panel_sleep();
+        if (want_on)
+            panel_wake();
+    }
+    cz_mutex_unlock(&pwr_lock);
+    return 0;
+}
 
 int cz_st7789_raw_begin(void)
 {

@@ -46,6 +46,11 @@ static int cmd_lcd(cz_tty_t *tty, int argc, char **argv)
                       st.sleeps, st.wakes, cz_st7789_shows());
         return 0;
     }
+    if (!strcmp(argv[1], "recover") && cz_platform() == CZ_PLATFORM_HW) {
+        int rc = cz_st7789_recover();
+        cz_tty_printf(tty, "lcd recovery %s\n", rc ? "unavailable" : "requested");
+        return rc ? 1 : 0;
+    }
     if (!strcmp(argv[1], "on") || !strcmp(argv[1], "off")) {
         cz_display_set_power(argv[1][1] == 'n');
         return 0;
@@ -90,7 +95,7 @@ static int cmd_lcd(cz_tty_t *tty, int argc, char **argv)
                       (unsigned long long)(t1 - t0), (unsigned long long)(t2 - t0));
         return 0;
     }
-    cz_tty_printf(tty, "usage: lcd [on|off|bl <0-100>|hz [100 kHz units]|splash [text]|test [show]]\n");
+    cz_tty_printf(tty, "usage: lcd [on|off|recover|bl <0-100>|hz [100 kHz units]|splash [text]|test [show]]\n");
     return 1;
 }
-CZ_SHELL_CMD(lcd, "lcd [on|off|bl N|hz [N]|splash|test [show]] - display status and control", cmd_lcd);
+CZ_SHELL_CMD(lcd, "lcd [on|off|recover|bl N|hz [N]|splash|test [show]] - display status and control", cmd_lcd);
