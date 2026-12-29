@@ -169,7 +169,7 @@ el1t_irq:
     eret
 
 #ifdef CZ_POOL_RESIDENT
-/* An interrupt sent the fiber here, with what it was doing on its stack.  Maybe on another core afterwards, so the masks are
+/* An interrupt sent the fiber (x0) here, with what it was doing on its stack.  Maybe on another core afterwards, so the masks are
  * the ones of now; the rest of the flags is the fiber's. */
     .global cz__fiber_bent
 cz__fiber_bent:

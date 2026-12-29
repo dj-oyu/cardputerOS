@@ -31,13 +31,13 @@ change, change the model first, see the proofs or the replay fail, then change t
 ## Waiting for a core (`Wait`)
 
 `Worker` and the compiler wait in a queue, earliest deadline (time of the request + a grace) first. Page scripts and parsing never queue: without a
-core they go on at core 0. A core that comes free looks at the queue itself; a page's script gives its core back at a checkpoint
+core they go on at core 0. A core that comes free looks at the queue itself; a page's script or parser gives its core back at a checkpoint
 if somebody with room in their group is past the deadline.
 
 * Proved: no core stays free while a job that may use it waits; nobody cuts in; a script that gives its core back always lets a waiting
   job start (unless the power manager's limit was exceeded); a cancelled job never starts.
 * The bound: a compile starts by *max(its deadline, the end of the compile before it) + max(P, L)*, also when the power manager allows no
   worker at all. A `Worker` too, while the limit is all three cores and it has room in its group.
-* Assumed: a script reaches a checkpoint within `P` and a file is parsed within `L`. Measured on the device: `P` is 5 ms, also inside long built-in
-  functions (an interrupt looks, `cz_fiber_watch()`), `L` up to 0.7 s (docs/HW_BRINGUP.md). The delay of timers, of the switch and of `cz_parallel_for` comes on top. One lock covers each step.
+* Assumed: a script reaches a checkpoint within `P` and a parser within `L`. Measured on the device: both are 5 ms, also inside long built-in
+  functions (an interrupt looks, `cz_fiber_watch()`) (docs/HW_BRINGUP.md). The delay of timers, of the switch and of `cz_parallel_for` comes on top. One lock covers each step.
 * Needed: `Worker`s and compiles together may hold no more than the three cores (2 + 1); `bad_workers` shows why.

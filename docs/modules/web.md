@@ -167,10 +167,11 @@ connections (`cz_http_cancel`), but those with `keepalive`. The log says for eac
 
 **Parsing on other cores.** The front end of the engine's compiler (text to tree) is about 70 % of the time to compile and touches nothing of the engine. `lib/oxide/ahead.inc` gives every script or
 module of 1 KB and more that has arrived and is not in use yet to a worker core (`cz_res_start_in()`, two at once, one of them the scripts themselves if they compute; one core is left for drawing), with a heap of its own in one block. A
-thread on core 0 (`webparse`) looks after each worker and has its stack, none while there is nothing to parse. When the page gets to the script, `page.rs` asks for the tree (`web_ahead_take()`: the same kind, name and
+thread on core 0 (`webparse`) looks after each worker and has its stack, none while there is nothing to parse. When somebody waits for the core past the deadline, the parser stops where it is (a fiber,
+`cz_fiber_watch()`) and goes on when a core is free, or on core 0 once the page waits for the tree; if the page has gone, it is dropped. When the page gets to the script, `page.rs` asks for the tree (`web_ahead_take()`: the same kind, name and
 bytes), makes the code from it on core 0, and the block goes. The page's thread parses itself what nobody has begun, inline scripts, texts that are not UTF-8, scripts with an error (so errors are the same) and
 those for which the block was too small: a panic on the worker only gives up that block. The block is generous (1 MB, 170 bytes for each byte of the text up to 96 KB, 40 after that) and shrinks to what the
-tree takes; 128 MB or half of the free heap for all together. The log says for each page: `scripts: 57 (2700 KB) parsed on other cores, 0 ms waited for 0, 10 (60 KB) here`. Test: `web.ahead`.
+tree takes; 128 MB or half of the free heap for all together. The log says for each page: `scripts: 57 (2700 KB) parsed on other cores, 0 ms waited for 0, 10 (60 KB) here`. Tests: `web.ahead`, `cores.parse`.
 
 **No JIT.** The scripts of pages run in the engine's interpreter (`backend_mode(2)` in `page.rs`; the cargo feature `web` brings `oracle`, which has the loop). TypeScript apps keep the JIT, which works from the
 types the compiler found. Pages have none, so it mostly calls a helper for each instruction, and compiles each function at its first call. On the device the interpreter takes 10-27 % less time for work on the

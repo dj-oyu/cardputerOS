@@ -5,12 +5,15 @@
 #include <cz/types.h>
 
 #ifdef CZ_POOL_RESIDENT
-typedef struct {
+typedef struct cz_fiber {
     u64 sp, back;                /* private, like the rest but `done` */
     void (*fn)(void *);
     void *arg;
     u8 *stack;
     size_t size;
+    uintptr_t from, to;          /* cz_fiber_watch() */
+    bool (*wanted)(struct cz_fiber *);
+    void (*bend)(struct cz_fiber *);
     bool done;                   /* fn has returned */
 } cz_fiber_t;
 
@@ -25,6 +28,9 @@ void cz_fiber_pause(cz_fiber_t *f);
  * 5 ms, on core 0 after each one that comes anyway.  If so, the fiber calls fn() where it is, which may pause it or
  * yield, and then goes on as if nothing had been.  Only between instructions in [from, to): code that has no lock, masks no
  * interrupts and keeps nothing that belongs to a core, so no kernel code; elsewhere it is tried again soon.
- * wanted() is called with interrupts masked and may not block.  One fiber at a time, set on core 0 while it does not run; NULL: none. */
-void cz_fiber_watch(cz_fiber_t *f, const void *from, const void *to, bool (*wanted)(void), void (*fn)(void));
+ * wanted() is called with interrupts masked and may not block.  Core 0, while the fiber does not run.  False: too many (CZ_FIBERS_WATCHED).
+ * cz_fiber_unwatch() before its memory goes. */
+#define CZ_FIBERS_WATCHED 4
+bool cz_fiber_watch(cz_fiber_t *f, const void *from, const void *to, bool (*wanted)(cz_fiber_t *), void (*fn)(cz_fiber_t *));
+void cz_fiber_unwatch(cz_fiber_t *f);
 #endif

@@ -357,6 +357,7 @@ void cz__smp_lend_limit(int workers)
     step(now, 'l', 0, workers, 0);
     fill(now);
     unlock(f);
+    cz_group_wake();
 }
 
 void cz__smp_lend_waits(cz_res_waits_t *o, bool reset)
@@ -418,6 +419,9 @@ int cz_group_room(const cz_group_t *g)
     unlock(f);
     return CZ_MAX(room, 0);
 }
+
+void cz_group_wait(const cz_group_t *g, bool (*stop)(void *), void *arg) { cz_wait_event(&wq, stop(arg) || cz_group_room(g) > 0, -1); }
+void cz_group_wake(void) { cz_waitq_wake_all(&wq); }
 
 int cz_res_start(cz_resident_t *r, int (*run)(void *), void *arg) { return cz_res_start_in(NULL, r, run, arg); }
 

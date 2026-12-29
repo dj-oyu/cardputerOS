@@ -4,6 +4,7 @@
 #include <cz/board.h>
 #include <cz/kernel.h>
 #include <cz/mmio.h>
+#include <cz/smp.h>
 #include <string.h>
 #include "../arch/arch.h"
 
@@ -52,26 +53,46 @@ void cz_fiber_init(cz_fiber_t *f, void *stack, size_t size, void (*fn)(void *), 
 #define ROOM      8192                   /* stack for the frame and fn */
 #define TIMER_CTL(n) (CZ_LOCAL_BASE + 0x40u + 4u * (u32)(n))
 #define MBOX_CTL(n)  (CZ_LOCAL_BASE + 0x50u + 4u * (u32)(n))
-static struct {
-    cz_fiber_t *f;
-    uintptr_t from, to;
-    bool (*wanted)(void);
-    void (*fn)(void);
-} watch;
+static cz_fiber_t *watched[CZ_FIBERS_WATCHED];  /* core 0's */
+static cz_fiber_t *visitor[CZ_MAX_CORES];       /* a worker's own; it may not look at others, which may be gone */
 void cz__fiber_bent(void);               /* vectors.S */
 
-void cz_fiber_watch(cz_fiber_t *f, const void *from, const void *to, bool (*wanted)(void), void (*fn)(void))
+bool cz_fiber_watch(cz_fiber_t *f, const void *from, const void *to, bool (*wanted)(cz_fiber_t *), void (*fn)(cz_fiber_t *))
 {
-    cz_irqflags_t s = cz_irq_save();
-    watch.f = f;
-    watch.from = (uintptr_t)from;
-    watch.to = (uintptr_t)to;
-    watch.wanted = wanted;
-    watch.fn = fn;
-    cz_irq_restore(s);
+    for (int i = 0; i < CZ_FIBERS_WATCHED; i++)
+        if (!watched[i]) {
+            f->from = (uintptr_t)from;
+            f->to = (uintptr_t)to;
+            f->bend = fn;
+            f->wanted = wanted;
+            __atomic_store_n(&watched[i], f, __ATOMIC_RELEASE);     /* an interrupt finds all of it */
+            return true;
+        }
+    return false;
 }
 
-void cz__fiber_bend(void) { watch.fn(); }
+void cz_fiber_unwatch(cz_fiber_t *f)
+{
+    for (int i = 0; i < CZ_FIBERS_WATCHED; i++)
+        if (watched[i] == f)
+            __atomic_store_n(&watched[i], NULL, __ATOMIC_RELEASE);
+    f->wanted = NULL;
+}
+
+static bool on_stack(const cz_fiber_t *f, uintptr_t sp) { return f && sp - (uintptr_t)f->stack < f->size; }
+
+/* The watched one whose stack this is. */
+static cz_fiber_t *whose(int core, uintptr_t sp)
+{
+    if (core)
+        return on_stack(visitor[core], sp) ? visitor[core] : NULL;
+    for (int i = 0; i < CZ_FIBERS_WATCHED; i++)
+        if (on_stack(watched[i], sp))
+            return watched[i];
+    return NULL;
+}
+
+void cz__fiber_bend(cz_fiber_t *f) { f->bend(f); }
 
 /* A worker has its interrupts masked, except here: its own timer, and not the mailbox, whose messages wait. */
 static void ticks(int core, bool on)
@@ -95,15 +116,16 @@ static void ticks(int core, bool on)
  * registers go on its own stack: it may go on on another core. */
 void cz__fiber_irq(struct cz_regs *r)
 {
-    const cz_fiber_t *f = watch.f;
-    const bool worker = (cz_read_mpidr() & 3) != 0;
-    u32 next = worker ? TICK_US : 0;
-    if (f && r->sp_el0 - (uintptr_t)f->stack < f->size && watch.wanted()) {
-        if (r->elr >= watch.from && r->elr < watch.to && r->sp_el0 - (uintptr_t)f->stack >= ROOM) {
+    const int core = (int)(cz_read_mpidr() & 3);
+    cz_fiber_t *f = whose(core, r->sp_el0);
+    u32 next = core ? TICK_US : 0;
+    if (f && f->wanted(f)) {
+        if (r->elr >= f->from && r->elr < f->to && r->sp_el0 - (uintptr_t)f->stack >= ROOM) {
             r->sp_el0 -= FRAME;
             memcpy((void *)r->sp_el0, (u8 *)(r + 1) - FRAME, FRAME);
             ((struct cz_regs *)(r->sp_el0 + FRAME) - 1)->sp_el0 += FRAME;
             r->elr = (uintptr_t)cz__fiber_bent;
+            r->x[0] = (uintptr_t)f;
         } else {
             next = AGAIN_US;             /* core 0's timer too: its interrupt sets it anew from who sleeps */
         }
@@ -114,9 +136,11 @@ void cz__fiber_irq(struct cz_regs *r)
 
 void cz_fiber_run(cz_fiber_t *f)
 {
-    const int core = f == watch.f ? (int)(cz_read_mpidr() & 3) : 0;
-    if (core)
+    const int core = f->wanted ? (int)(cz_read_mpidr() & 3) : 0;
+    if (core) {
+        visitor[core] = f;
         ticks(core, true);
+    }
     cz__fiber_switch(&f->back, f->sp);
     if (core)
         ticks(core, false);

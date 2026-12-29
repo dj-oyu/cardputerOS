@@ -128,9 +128,14 @@ void web_side_move(void)
 }
 
 /* From an interrupt: should the scripts give way?  And then, in the engine's code: they do. */
-static bool others(void) { return cz_res_on_worker() ? cz_res_wanted(&B.r) : !B.serving && cz_should_yield(); }
-static void give_way(void)
+static bool others(cz_fiber_t *f)
 {
+    (void)f;
+    return cz_res_on_worker() ? cz_res_wanted(&B.r) : !B.serving && cz_should_yield();
+}
+static void give_way(cz_fiber_t *f)
+{
+    (void)f;
     if (!cz_res_on_worker()) {
         if (B.serving)
             return;
@@ -202,7 +207,7 @@ int web_side_run(int (*entry)(void), bool wanted)
                 cz_fiber_run(&B.f);
             }
         }
-        cz_fiber_watch(NULL, NULL, NULL, NULL, NULL);
+        cz_fiber_unwatch(&B.f);
         side_drain(B.q);
         CZ_LOGI("web", "scripts ran %u times on a core of their own, %u times on core 0", (unsigned)B.trips, (unsigned)B.home);
     }

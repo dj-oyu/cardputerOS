@@ -61,6 +61,9 @@ int  cz_res_start(cz_resident_t *r, int (*run)(void *), void *arg);
 int  cz_res_start_in(cz_group_t *g, cz_resident_t *r, int (*run)(void *), void *arg);
 /* Core 0: how many more could start now. */
 int  cz_group_room(const cz_group_t *g);
+/* Core 0: until there is room, or stop(arg), which is asked again when a worker says something and after cz_group_wake(). */
+void cz_group_wait(const cz_group_t *g, bool (*stop)(void *), void *arg);
+void cz_group_wake(void);
 /* Any core: time that the workers have spent in residents, all together. */
 u64  cz_res_busy_us(void);
 /* Wait until status->sequence is out of date (0: never), ms = -1: for ever. */

@@ -6,6 +6,24 @@ import time
 from czlib import test, check
 from test_web_loading import _Loading
 
+# Two Workers come and go for argv[2] seconds.
+CHURN = """import {Worker} from "node:worker_threads";
+const end = Date.now() + process.argv[2] * 1000; let turns = 0;
+const up = () => new Promise((ok, no) => {
+  const w = new Worker('const p = require("node:worker_threads").parentPort; p.postMessage("up"); p.on("message", () => {});', {eval: true});
+  w.on("message", () => ok(w)); w.on("error", no);
+});
+console.log("CHURN BEGINS");
+while (Date.now() < end) {
+  const both = await Promise.all([up(), up()]);
+  await new Promise(ok => setTimeout(ok, 200));
+  for (const w of both) await w.terminate();
+  turns++;
+  await new Promise(ok => setTimeout(ok, 300));
+}
+console.log("CHURN ENDED", turns);
+process.exit(0);
+"""
 # Computes for ever, and says so now and then (the log takes 60 messages of a page).
 BUSY = """<title>Busy</title><p>x<script>
 for (let n = 1, s = 0; ; n++) {
@@ -40,6 +58,18 @@ for (let n = 1; ; n++) {
   for (let i = 1; i < a.length; i += 997) good = good && a[i - 1] <= a[i];
   console.log("native " + n + " " + (Date.now() - t) + " ms " + good);
 }</script>"""
+# Files that take long to parse, and are right only if all of each has arrived in the tree.
+PARTS = 6
+PIECES = 9000
+PARSE = "<title>Parse</title><p>x" + "".join(f"<script src=part{i}.js></script>" for i in range(PARTS)) + \
+    "<script>console.log('parsed ' + [" + ",".join(f"sum{i}(1)" for i in range(PARTS)) + "].join(' '));</script>"
+
+
+def part(i):
+    body = "".join(f"function f{i}_{k}(a, b) {{ if (a > {k}) return [a, b, {{k: {k}}}]; return a * {k} + b; }}\n" for k in range(PIECES))
+    return body + f"function sum{i}(a) {{ let s = 0; for (const f of [{','.join(f'f{i}_{k}' for k in range(PIECES))}]) {{ const x = f(a, {i}); s += Array.isArray(x) ? x[2].k : x; }} return s; }}\n"
+
+
 # Has 72 MB in many pieces and one, and keeps them.
 LARGE = """<title>Large</title><p>x<script>
 const keep = [];
@@ -52,17 +82,18 @@ FRESH = "const n: number = 40; interface A { a: number }\nconst x: A = {a: n + 2
 
 class _Pages:
     def answer(self, h, path, query, body):
-        text = {"/busy": BUSY, "/large": LARGE, "/native": NATIVE}.get(path)
-        if text:
-            h.reply(text.encode(), ctype="text/html")
-        return bool(text)
+        text = {"/busy": BUSY, "/large": LARGE, "/native": NATIVE, "/parse": PARSE}.get(path)
+        m = re.fullmatch(r"/part(\d)\.js", path)
+        if text or m:
+            h.reply((text or part(int(m.group(1)))).encode(), ctype="text/html" if text else "text/javascript")
+        return bool(text or m)
 
 
 class _Cores(_Loading):
     """A guest with the programs on its card.  What goes wrong is kept, so that one run tells everything."""
     def __init__(self, ctx, name):
         extra = []
-        for file, text in {"two.mjs": TWO, "fresh0.ts": FRESH % 0, "fresh1.ts": FRESH % 1}.items():
+        for file, text in {"two.mjs": TWO, "churn.mjs": CHURN, "fresh0.ts": FRESH % 0, "fresh1.ts": FRESH % 1}.items():
             path = ctx.artifact(f"{name}-{file}")
             with open(path, "w", newline="\n") as f:
                 f.write(text)
@@ -179,6 +210,48 @@ def cores_native(ctx):
         b.took.append(f"{len(said)} calls of {said[0][0]} ms and more")
         if any(good != "true" for _, good in said):
             b.wrong.append("a call went wrong")
+        return b.result()
+
+
+@test("parse", "cores")
+def cores_parse(ctx):
+    """Cores that parse a page's scripts are given back in the middle too, and the trees are whole nevertheless."""
+    want = "parsed " + " ".join(str(sum(k if 1 > k else k + i for k in range(PIECES))) for i in range(PARTS))
+    with _Cores(ctx, "cores-parse") as b:
+        g = b.g
+        g.cmd("cores reset")
+        for name, turn in ("alone", 0), ("while Workers come and go", 1):
+            if turn:
+                b.limit(3)               # the Workers want both, again and again
+                began = b.expect("Workers", "node /sd/churn.mjs 25 &", "CHURN BEGINS", "node: [^\r\n]*", 25)
+            at, t = g.mark(), time.time()
+            g.serial(f"web '{b.base}/cores/parse?{turn}'\n")
+            m = g.wait(r"script: (parsed [^\r\n]*|[^\r\n]*[Ee]rror[^\r\n]*)", 60, start=at)
+            b.took.append(f"{name} {time.time() - t:.1f} s")
+            if not m or m.group(1) != want:
+                b.wrong.append(f"{name}: {m.group(1) if m else 'nothing'!r}, not {want!r}")
+            if not turn:
+                blind = int(re.search(r"(\d+) us without any", g.cmd("cores")).group(1)) / 1000
+                b.took.append(f"{blind:.0f} ms without a look")
+                if blind > 60:
+                    b.wrong.append(f"{blind:.0f} ms of parsing without a look at who waits")
+        for wait in 0.4, 0.8, 1.2:       # leave it in the middle
+            g.serial(f"web '{b.base}/cores/parse?left'\n")
+            time.sleep(wait)
+            g.serial("web web:start\n")
+            time.sleep(0.5)
+        time.sleep(2)
+        if "webparse" in g.cmd("ps"):
+            b.wrong.append("somebody still parses for a page that has gone")
+        m = g.wait(r"CHURN ENDED (\d+)|Error[^\r\n]*", 30, start=began)
+        if m and m.group(1):
+            b.took.append(f"two Workers {m.group(1)} times")
+        else:
+            b.wrong.append(f"Workers: {m.group(0) if m else 'they do not end'}")
+        stops = sum(int(n) for n in re.findall(r"a worker parsed[^\r\n]*, stopped (\d+) times", g.cmd("dmesg 400")))
+        b.took.append(f"stopped {stops} times")
+        if stops < 2:
+            b.wrong.append("too few for a test")
         return b.result()
 
 
