@@ -290,7 +290,7 @@ static inline bool project_triangle(cz_gl_ctx_t *c, struct layer_compact *p,
             memset(p->projected, 0, sizeof p->projected);
             p->epoch = 1;
         }
-        p->valid = layer_projection_set(&p->projection, sg_current());
+        p->valid = layer_projection_set(&p->projection, sg_bound_binary(c));
         p->projection.cx = c->w / 2;
         p->projection.cy = c->h / 2;
     }
@@ -343,27 +343,35 @@ static bool append_projected(cz_gl_ctx_t *c, const u8 *indices)
     __builtin_memcpy(&blue, c->arrays.current[1]+2, 4);
     unsigned n = p->vertices;
     u16 *out = p->indices + c->batch_count;
-    float *stream = c->layer_stream;
+    float *dst = c->layer_stream + n*LAYER_WORDS;
 #if defined(__aarch64__) && defined(__ARM_NEON)
     int32x2_t centre = { p->projection.cx, p->projection.cy };
 #endif
     /* IDs increase monotonically. Everything above base was emitted
      * with the current RGB. A colour change closes the interval without
      * clearing the position table or changing previous vertices. */
-    if (!n || p->hit[0].rg != rg || p->hit[0].blue != blue) {
+    if (!n || ((p->hit[0].rg ^ rg) | (p->hit[0].blue ^ blue))) {
         p->base = n;
         p->hit[0].rg = rg;
         p->hit[0].blue = blue;
     }
     unsigned base = p->base;
+    /* There are exactly three references. Keep the output cursor still
+     * on a hit and let each slot use fixed offsets into the snapshots. */
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC unroll 3
+#endif
     for (unsigned i = 0; i < 3; ++i) {
         if (v[i].id > base) {
             out[i] = v[i].id - 1;
             continue;
         }
-        float *dst = stream + n*LAYER_WORDS;
 #if defined(__aarch64__) && defined(__ARM_NEON)
-        int32x2_t point = {v[i].x, v[i].y};
+        /* Widen XY together, avoiding scalar halfword loads and lane
+         * moves. The high lanes (ID and clip mask) are discarded. */
+        int16x4_t ref;
+        __builtin_memcpy(&ref, &v[i], sizeof ref);
+        int32x2_t point = vget_low_s32(vmovl_s16(ref));
         int32x2_t delta = vsub_s32(point, centre);
         int32x2_t bias = vorr_s32(vshr_n_s32(delta, 31), vdup_n_s32(1));
         vst1_f32(dst, vcvt_n_f32_s32(vadd_s32(vshl_n_s32(delta, 6), bias), 2));
@@ -374,6 +382,7 @@ static bool append_projected(cz_gl_ctx_t *c, const u8 *indices)
 #endif
         __builtin_memcpy(dst+2, &rg, 8);
         __builtin_memcpy(dst+4, &blue, 4);
+        dst += LAYER_WORDS;
         out[i] = n++;
         /* The last reference to a slot necessarily owns its key. If
          * two indices collide, the later key change also cleared its ID

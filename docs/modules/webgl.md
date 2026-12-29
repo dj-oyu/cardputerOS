@@ -879,9 +879,19 @@ the position calculation and the other the hardware primitive format.
 After a checked append, consecutive three-index unsigned-short draws can
 reuse the validated XYZ attribute layout. The draw still checks context
 ownership, index pointer arithmetic and error state, and rereads the
-client's indices and coordinates. Pointer changes, switching to
-buffers-only mode, invalidation and stream drains revoke the shortcut.
-No client memory becomes immutable as a result.
+client's indices and coordinates. A pointer update can keep this layout
+only for attribute zero with three non-normalized shorts, packed stride,
+client storage and a new base checked for the full u16 index range.
+Other pointer changes, buffers-only mode, invalidation and stream drains
+revoke the shortcut. No client memory becomes immutable as a result.
+
+Within a nonblocking operation the projection and uniform paths look up
+the active shader through the already checked context. They retain no
+binding across calls. On AArch64, NEON checks the four integer offsets
+together and rotates XY in two lanes. It scales each Q14 product during
+conversion to float, preserving separate product rounding before the
+addition. The output loop widens a pair of signed pixel coordinates at
+once and advances the output cursor only for new vertices.
 
 For snapped float XY draws using six unsigned-short indices in the order
 A B C A C D, the driver snaps four records and duplicates the two shared

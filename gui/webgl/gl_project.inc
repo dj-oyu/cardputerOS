@@ -52,12 +52,33 @@ static bool layer_projection_match(const cz_gl_ctx_t *c, const sg_binary *b)
  * integer translations, Q14 rotation and binary zoom factors. */
 static bool layer_projection_set(layer_projection *p, const sg_binary *b)
 {
-    float u[7];
     /* A supported zoom is an exact binary32 power of two from 1 to
      * 1/4096. Reject sign, fraction and out-of-range exponents together. */
     u32 bits = b->values[0][2];
     unsigned zoom = 127u - (bits >> 23);
     if ((bits & 0x7fffffu) || zoom > 12) return false;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    /* A uniform update changes all four offsets together. Check them
+     * in parallel, including the round-trip test for fractional values.
+     * The unsigned interval test accepts exactly [-32768,32767]. */
+    float32x4_t offsets = vreinterpretq_f32_u32(vld1q_u32(b->values[0] + 3));
+    int32x4_t whole = vcvtq_s32_f32(offsets);
+    uint32x4_t same = vceqq_f32(offsets, vcvtq_f32_s32(whole));
+    uint32x4_t biased = vaddq_u32(vreinterpretq_u32_s32(whole), vdupq_n_u32(32768));
+    float32x2_t rot = vmul_n_f32(vreinterpret_f32_u32(vld1_u32(b->values[0])), 16384.f);
+    int32x2_t q14 = vcvt_s32_f32(rot);
+    uint32x2_t exact = vceq_f32(rot, vcvt_f32_s32(q14));
+    /* The L1 bound implies the signed-short range for each component.
+     * Check the float magnitude before using the converted values. */
+    if (!vminvq_u32(same) || vmaxvq_u32(biased) > 65535 || !vminv_u32(exact) ||
+        !(vpadds_f32(vabs_f32(rot)) <= 24576.f)) return false;
+    i32 co = vget_lane_s32(q14, 0), sn = vget_lane_s32(q14, 1);
+    if ((!co || !sn) && co + sn != 16384 && co + sn != -16384) return false;
+    p->co = co; p->sn = sn;
+    p->ox = vgetq_lane_s32(whole, 0); p->oy = vgetq_lane_s32(whole, 1);
+    p->sx = vgetq_lane_s32(whole, 2); p->sy = vgetq_lane_s32(whole, 3);
+#else
+    float u[7];
     __builtin_memcpy(u, b->values[0], sizeof u);
     u[0] *= 16384.f;
     u[1] *= 16384.f;
@@ -70,6 +91,7 @@ static bool layer_projection_set(layer_projection *p, const sg_binary *b)
     p->co = (i32)u[0]; p->sn = (i32)u[1];
     p->ox = (i32)u[3]; p->oy = (i32)u[4];
     p->sx = (i32)u[5]; p->sy = (i32)u[6];
+#endif
     p->zoom = zoom;
     return true;
 }
@@ -92,9 +114,23 @@ static inline layer_point layer_project_pixel(const layer_projection *p, i32 rx,
 static inline layer_point layer_project_exact(const layer_projection *p, i16 x, i16 y, i16 z)
 {
     i32 a = x + p->ox, b = y + p->oy;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    /* Rotate two coordinates at once. Scaling each integer product by
+     * 2^-14 during conversion preserves its binary32 rounding. Neither
+     * the products nor the sum can approach underflow or overflow. */
+    int32x2_t axis = {p->co, p->sn};
+    float32x2_t ax = vcvt_n_f32_s32(vmul_n_s32(axis, a), 14);
+    float32x2_t by = vcvt_n_f32_s32(vmul_n_s32(vrev64_s32(axis), b), 14);
+    /* Negate the rounded first lane, matching the shader's FSUB. */
+    uint32x2_t sign = {0x80000000u, 0};
+    by = vreinterpret_f32_u32(veor_u32(vreinterpret_u32_f32(by), sign));
+    int32x2_t xy = vcvt_s32_f32(vadd_f32(ax, by));
+    return layer_project_pixel(p, vget_lane_s32(xy, 0), vget_lane_s32(xy, 1), z);
+#else
     float rx = (float)(a * p->co) - (float)(b * p->sn);
     float ry = (float)(a * p->sn) + (float)(b * p->co);
     return layer_project_pixel(p, (i32)(rx / 16384.f), (i32)(ry / 16384.f), z);
+#endif
 }
 
 static inline layer_point layer_project(const layer_projection *p, i16 x, i16 y, i16 z)

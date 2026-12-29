@@ -590,7 +590,11 @@ void glVertexAttribPointer(u32 index, int size, int type, bool normalized,
         gl_array_source_t *s = &c->arrays.attrib[index];
         c->arrays.stream.buffer = NULL;
         c->batch_int_xy = NULL;
-        c->batch_xyz = false;
+        /* The packed short case above proves size 3 and stride 6. Keep
+         * the layout only when replacing its base with a checked range.
+         * append_projected still reloads all six bytes of each point. */
+        c->batch_xyz = c->batch_xyz && index == 0 && type == GL_SHORT &&
+            !normalized && pointer && (uintptr_t)pointer <= (uintptr_t)-1 - 65536u * 6u;
         s->pointer = (uintptr_t)pointer;
         s->components = size;
         s->type = type;
@@ -964,7 +968,7 @@ void glDrawElements(int mode, int count, int type, const void *indices)
 #ifndef CZ_USER_LIB
     /* Test the fixed-size range before looking up the owner. Once the
      * signature is known, only the index pointer must survive the call.
-     * Pointer changes and drains revoke the XYZ layout proof. */
+     * Layout changes and drains revoke the XYZ layout proof. */
     if (layer_triangle(mode, count, type, indices)) {
         cz_gl_ctx_t *c = gl_hot_context();
         if (c && c->batch_xyz && !c->lost && !c->failure && !c->in_begin) {
