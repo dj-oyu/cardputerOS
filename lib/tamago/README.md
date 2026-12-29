@@ -36,8 +36,8 @@ Rebuild and replace the file together after changing the Go probe.
   dynamic linkage, then flattens ELF load segments at build time.
   The kernel stores image metadata and the expected digest. G6 also records the offset
   of the runtime memory counter.
-* G2 asks the OS heap for a 32 MiB test arena at 64 MiB. If the allocator
-  returns any other address, the probe releases it and fails. There is no
+* G2 asks the OS heap (`cz_alloc_at`) for a 32 MiB test arena at `RamStart` of `goos/cz.go`, near the
+  heap's upper end, and fails if something is in use there. There is no
   fixed reservation at boot. The 32 MiB includes code, data, stack and Go
   heap and is a fixture size, not a budget for tsgo. The command streams
   the SD file into that allocation and verifies it before execution.

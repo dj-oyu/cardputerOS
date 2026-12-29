@@ -15,7 +15,7 @@ const (
 )
 
 var (
-	RamStart       uint = 0x04000000
+	RamStart       uint = 0x11E00000 // tools/tamago.py reads it: near the upper end of the kernel's heap, which fills from below
 	RamSize        uint = arenaMiB << 20
 	RamStackOffset uint
 	Bloc, BlocMax  uintptr

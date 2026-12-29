@@ -845,6 +845,26 @@ static void test_heap(void)
     LOG("heap stress: %d malloc %d memalign %d realloc %d free, %d errors, %llu ms, peak %zu KiB",
         nmalloc, nalign, nrealloc, nfree, bad, (unsigned long long)(dt / 1000), h1.peak_used / 1024);
 
+    /* at an address: twice the same, never over somebody else's, and all as before in the end */
+    const size_t big = 8u << 20;
+    u8 *hole = cz_malloc(big), *at = hole ? hole + 4096 : NULL;
+    CHECK(hole && !cz_alloc_at((uintptr_t)at, 65536));
+    cz_free(hole);
+    void *mine = cz_alloc_at((uintptr_t)at, big / 2);
+    CHECK(mine == at && cz_heap_check() == 0);
+    CHECK(!cz_alloc_at((uintptr_t)at, big / 2) && !cz_alloc_at((uintptr_t)at - 4000, 8192));
+    CHECK(!cz_alloc_at((uintptr_t)at + 8, 64) && !cz_alloc_at(0, 64) && !cz_alloc_at(CZ_HEAP_END - 4096, 8192));
+    if (mine)
+        memset(mine, 0x5a, big / 2);
+    void *next = cz_alloc_at((uintptr_t)at + big / 2 + 32, 4096);        /* right behind it, with the header between */
+    CHECK(next && cz_heap_check() == 0);
+    cz_free(mine);
+    CHECK((mine = cz_alloc_at((uintptr_t)at, big / 2)) == at);
+    cz_free(next);
+    cz_free(mine);
+    cz_heap_stats(&h1);
+    CHECK(cz_heap_check() == 0 && h1.used == h0.used);
+
     /* edge cases */
     void *z = cz_malloc(0);
     CHECK(z != NULL);

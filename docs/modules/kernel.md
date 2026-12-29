@@ -129,7 +129,8 @@ empty without the flag.
   On the device (2026-12-29, docs/HW_BRINGUP.md): a page of plain script looks every 0.4 ms and makes room within 0.3 ms of the deadline. Built-in functions do not look: a page
   that did `JSON.parse`, `replace` and sorting on large data one after the other kept its core for up to 1.6 s, and the longest run of parsing or script without a look on real sites was 0.7 s.
   A start may be that late.
-* The compiler needs its memory at a fixed address. With a page open that uses much memory, `node` may say `fixed address unavailable`; that has nothing to do with cores.
+* The compiler needs 128 MB at a fixed address (`cz_alloc_at()`, `RamStart` in `lib/tamago/goos/cz.go`). They are near the upper end of the heap, which fills from below, so a page or program has to
+  use about 250 MB before they collide. Then `node` says `fixed address unavailable` until the page is closed. Test: `cores.memory`.
 * **Fibers** (`include/cz/fiber.h`): a computation with a stack of its own that can pause anywhere and go on on another core, or on a thread of core 0. The Web app's scripts are one.
 * `cz_res_busy_us()` counts as load for the CPU governor (docs/modules/power.md).
 * Faults and panics take the way of the other workers. The stack is checked when it ends.

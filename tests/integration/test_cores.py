@@ -28,12 +28,19 @@ for (let i = 0; i < 2; i++) {
 }
 setTimeout(async () => { for (const w of list) await w.terminate(); console.log(tag, "ENDED", n); process.exit(0); }, process.argv[2] * 1000);
 """
+# Has 72 MB in many pieces and one, and keeps them.
+LARGE = """<title>Large</title><p>x<script>
+const keep = [];
+for (let i = 0; i < 40; i++) keep.push(new Uint8Array(1 << 20).fill(i));
+keep.push(new Uint8Array(32 << 20).fill(1));
+console.log("large " + keep.length);
+</script>"""
 FRESH = "const n: number = 40; interface A { a: number }\nconst x: A = {a: n + 2};\nconsole.log('FRESH%d', x.a);\n"
 
 
 class _Pages:
     def answer(self, h, path, query, body):
-        text = {"/busy": BUSY}.get(path)
+        text = {"/busy": BUSY, "/large": LARGE}.get(path)
         if text:
             h.reply(text.encode(), ctype="text/html")
         return bool(text)
@@ -48,7 +55,7 @@ class _Cores(_Loading):
             with open(path, "w", newline="\n") as f:
                 f.write(text)
             extra.append((path, file))
-        super().__init__(ctx, name, sd=ctx.sd_image(name, no_music=True, no_apps=True, extra=extra, settings=["web.script_seconds=60"]))
+        super().__init__(ctx, name, sd=ctx.sd_image(name, no_music=True, no_apps=True, extra=extra, settings=["web.script_seconds=60", "web.script_mb=128"]))
         self.srv.hooks["cores"] = _Pages()
         self.wrong, self.took = [], []
 
@@ -129,4 +136,17 @@ def cores_none(ctx):
             b.wrong.append(f"Workers did not wait for a core: {early.group(0)}")
         elif not b.g.wait("C BOTH", 10, start=at):
             b.wrong.append("Workers do not begin when there is a core again")
+        return b.result()
+
+
+@test("memory", "cores")
+def cores_memory(ctx):
+    """The compiler has its fixed place in memory also while a page holds much of it, and after the page."""
+    with _Cores(ctx, "cores-memory") as b:
+        b.do(lambda: b.g.serial(f"web '{b.base}/cores/large'\n"), r"script: large 41", 30)
+        used = int(re.search(r"heap: +\d+ +(\d+)", b.g.cmd("free")).group(1))
+        check(used > 70 << 10, f"the page has only {used} KB")
+        b.compile(f"a compile beside {used >> 10} MB", 0)
+        b.g.cmd("app home")
+        b.compile("a compile after it", 1)
         return b.result()

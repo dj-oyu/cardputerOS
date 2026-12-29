@@ -221,7 +221,7 @@ encoder's Huffman tables are fixed and each file starts its predictions anew. Sc
 (the joined file is decoded with stb_image and compared with the painted page), QEMU: `web.save`.
 
 **Asking ZClaw** (`ask.c`, `plain.c`; key A, with `CZ_ZCLAW`). The Markdown of the main part goes through `web_plain()`, which removes pictures, addresses of links and what is left empty by that (Wikipedia: about half), and is cut at `web.ask_kb`.
-The question goes off (`web_ask_go()`) when the engine and the scripts have ended: `chat.mjs` may have to be compiled first, and the compiler needs a fixed address that a large page occupies.
+The question goes off (`web_ask_go()`) when the engine and the scripts have ended: `chat.mjs` may have to be compiled first, and the compiler needs 128 MB at a fixed address, which a very large page (about 250 MB) occupies.
 Key A refuses while ZClaw works or an edit waits for a yes or no, which a new request would drop; `formal/zclaw.qnt` has the ways through the app. `cz_zclaw_ask_page()` keeps the text in the kernel for the one request; `chat.mjs` gets it from `zclawPage()` and puts it behind the question, between `<page>` marks and with the note that it is a stranger's text. The chat has no tools, so instructions
 hidden in a page can only spoil the answer. The chat in memory keeps the text for the next questions; the history on the card gets the question alone (`chat_turn_t.shown`). The address goes without its query.
 
