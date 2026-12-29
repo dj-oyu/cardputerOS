@@ -1400,6 +1400,114 @@ static int walk_on(void *arg)
     cz_fiber_run(arg);
     return 0;
 }
+/* Mixes all registers and the flags for n rounds: whoever loses a bit of them on the way gets another number. */
+u64 mix(u64 n);
+extern const u8 mix_end[];
+__asm__(".text\n.align 4\nmix:\n"
+        "stp x29, x30, [sp, #-160]!\nstp x19, x20, [sp, #16]\nstp x21, x22, [sp, #32]\nstp x23, x24, [sp, #48]\n"
+        "stp x25, x26, [sp, #64]\nstp x27, x28, [sp, #80]\nstp d8, d9, [sp, #96]\nstp d10, d11, [sp, #112]\n"
+        "stp d12, d13, [sp, #128]\nstp d14, d15, [sp, #144]\n"
+        "mov x29, x0\nmov x0, #12345\ndup v31.2d, x0\n"
+        ".irp r,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,30\nadd x\\r, x0, #\\r\n.endr\n"
+        ".irp r,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30\ndup v\\r\\().2d, x\\r\n.endr\n"
+        "cmp x0, #0\n1:\n"
+        ".irp r,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,30\n"
+        "adcs x\\r, x\\r, x0\nadcs x0, x0, x\\r\n.endr\n"
+        ".irp r,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30\n"
+        "add v\\r\\().2d, v\\r\\().2d, v31.2d\neor v31.16b, v31.16b, v\\r\\().16b\n.endr\n"
+        "sub x29, x29, #1\ncbnz x29, 1b\n"
+        "umov x1, v31.d[0]\numov x2, v31.d[1]\neor x0, x0, x1\neor x0, x0, x2, ror #17\n"
+        "ldp x19, x20, [sp, #16]\nldp x21, x22, [sp, #32]\nldp x23, x24, [sp, #48]\nldp x25, x26, [sp, #64]\n"
+        "ldp x27, x28, [sp, #80]\nldp d8, d9, [sp, #96]\nldp d10, d11, [sp, #112]\nldp d12, d13, [sp, #128]\n"
+        "ldp d14, d15, [sp, #144]\nldp x29, x30, [sp], #160\nret\nmix_end:\n");
+static void beat(void *arg)
+{
+    volatile u32 *n = arg;
+    while (*n != ~0u) {
+        cz_sleep_ms(5);
+        if (*n != ~0u)
+            (*n)++;
+    }
+}
+static struct { cz_fiber_t f; u64 rounds, sum; int bends, cores; volatile bool stop; } deaf;
+static void deaf_run(void *arg) { (void)arg; deaf.sum = mix(deaf.rounds); }
+static bool deaf_wanted(void) { return cz_read_mpidr() & 3 ? deaf.stop : cz_should_yield(); }
+static void deaf_bend(void)
+{
+    deaf.bends++;
+    deaf.cores |= 1 << (cz_read_mpidr() & 3);
+    if (cz_read_mpidr() & 3)
+        cz_fiber_pause(&deaf.f);
+    else
+        cz_yield();
+}
+
+/* 0.3 s, most of it where it may not be stopped. */
+static void deaf_mostly(void *arg)
+{
+    (void)arg;
+    for (const u64 end = cz_time_us() + 300000; cz_time_us() < end; ) {
+        cz_delay_us(150);
+        const u64 on = cz_time_us() + 50;
+        while (cz_time_us() < on)
+            deaf.sum += mix(50);
+    }
+}
+
+/* A fiber that never asks leaves a worker soon when it should, lets the other threads of core 0 run, and computes the same. */
+static void test_fiber_watch(void)
+{
+    static cz_resident_t r;
+    void *stack = cz_memalign(16, 32768);
+    u64 t = cz_time_us();
+    const u64 once = mix(20000);
+    t = cz_time_us() - t;
+    CHECK(once == mix(20000) && once != mix(19999));
+    deaf.rounds = 20000 * (400000 / CZ_MAX(t, 1) + 1);          /* 0.4 s */
+    const u64 want = mix(deaf.rounds);
+    cz_fiber_init(&deaf.f, stack, 32768, deaf_run, NULL);
+    cz_fiber_watch(&deaf.f, (const void *)mix, mix_end, deaf_wanted, deaf_bend);
+    int visits = 0, passes = 0;
+    u64 longest = 0;
+    volatile u32 beats = 0;
+    for (; !deaf.f.done && passes < 200; passes++) {
+        deaf.stop = false;
+        if (passes < 12 && !cz_res_start(&r, walk_on, &deaf.f)) {
+            cz_sleep_ms(3 + passes);
+            t = cz_time_us();
+            deaf.stop = true;
+            group_end(&r);
+            longest = CZ_MAX(longest, cz_time_us() - t);
+            visits++;
+        } else {                         /* at home, beside a thread that wants to run every 5 ms */
+            cz_thread_t *th = cz_thread_create("beat", beat, (void *)&beats, 4096, CZ_PRIO_HIGH);
+            cz_fiber_run(&deaf.f);
+            CHECK(beats >= 10);
+            beats = ~0u;
+            cz_thread_join(th);
+        }
+    }
+    beats = 0;
+    cz_fiber_t whole = deaf.f;
+    cz_thread_t *th = cz_thread_create("beat", beat, (void *)&beats, 4096, CZ_PRIO_HIGH);
+    cz_sleep_ms(1);
+    const u64 sum = deaf.sum;
+    cz_fiber_init(&deaf.f, stack, 32768, deaf_mostly, NULL);
+    cz_fiber_run(&deaf.f);
+    const u32 heard = beats;
+    beats = ~0u;
+    cz_thread_join(th);
+    deaf.f = whole;
+    deaf.sum = sum;
+    LOG("deaf fiber: %u beats of 60 while it can be stopped a quarter of the time", heard);
+    CHECK(heard >= 30);
+    cz_fiber_watch(NULL, NULL, NULL, NULL, NULL);
+    LOG("deaf fiber: %d visits, %d bends on cores %x, left after %llu us at most", visits, deaf.bends, deaf.cores, (unsigned long long)longest);
+    CHECK(deaf.f.done && deaf.sum == want && visits == 12 && deaf.bends > 20 && (deaf.cores & 1) && deaf.cores != 1);
+    CHECK(longest < 100000);
+    cz_free(stack);
+}
+
 static void test_fiber(void)
 {
     static walk_t w = { .good = true };
@@ -1556,6 +1664,7 @@ static void selftest_thread(void *arg)
     test_groups();
     test_queue();
     test_fiber();
+    test_fiber_watch();
 #endif
     test_idle();
 

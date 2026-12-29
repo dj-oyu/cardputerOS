@@ -191,6 +191,9 @@ while it computes; everything it needs of the system core 0 does on the thread `
   past its deadline (`make_room()`, looked at every 1000 steps of the interpreter), go on at core 0, and take a core again when one is free (docs/modules/kernel.md, "Lending a core").
 * **Memory**: a private heap that grows by blocks (4 MB, later half of what it has) which core 0 gets; empty ones go back while the page rests. All of it goes with the page.
 * **Time**: `web.script_seconds` does not count waiting for core 0 of more than 20 ms.
+* A single call into the engine may take seconds (a sort, a regular expression). An interrupt stops the scripts in it (`cz_fiber_watch()`): on a worker if somebody waits for the core past the
+  deadline, on core 0 if another thread is ready, so the app stays usable. `linker.ld` puts the engine's code between `__engine_start` and `__engine_end`; nothing there may take a lock that
+  others share or keep something of its core. Test: `cores.native`.
 * The log says for each page `scripts ran 126 times on a core of their own, 1 times on core 0`.
 * The queue and the groups have a model with proofs, `formal/side`. Tests: `web.beside`, `tests/host/side/run.sh`, `boot.selftest`. New operations: add them to `no_answer()` only if `page.js` never uses
   what `host()` answers. On the device (2026-12-29, docs/HW_BRINGUP.md) the parts of `web.speed` take the same time with `web.script_core` 0 and 1, within 3 %; the two times above are not tuned for it.

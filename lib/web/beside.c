@@ -9,6 +9,9 @@
  * A call from another core costs two messages and two switches more than one from core 0, so only work is worth the way:
  * scripts that come back at once a few times stay here until they have computed for a while without a call.
  *
+ * A single call into the engine can take seconds (a sort, a regular expression).  So an interrupt looks as well who waits, and
+ * the scripts give way in the middle of it, on core 0 to its other threads (cz_fiber_watch).
+ *
  * So everything that js.c, load.c, state.c and gl.c keep belongs to core 0, and they need no locks.  On the scripts'
  * side of the fence are the engine, its heap, `B.answer` between two calls, and what js.c says so of. */
 #if defined(CZ_WEB) && defined(CZ_OXIDE_SHELL)
@@ -124,6 +127,18 @@ void web_side_move(void)
     }
 }
 
+/* From an interrupt: should the scripts give way?  And then, in the engine's code: they do. */
+static bool others(void) { return cz_res_on_worker() ? cz_res_wanted(&B.r) : !B.serving && cz_should_yield(); }
+static void give_way(void)
+{
+    if (!cz_res_on_worker()) {
+        if (B.serving)
+            return;
+        web_js_yield();
+    }
+    web_side_move();
+}
+
 /* ---- on core 0 ---- */
 bool web_side_away(void) { return B.away && !B.calling; }
 
@@ -177,6 +192,8 @@ int web_side_run(int (*entry)(void), bool wanted)
         memset(B.q, 0, sizeof *B.q);
         web_side_stack = (uintptr_t)stack;
         cz_fiber_init(&B.f, stack, WEB_SIDE_STACK, begin, NULL);
+        extern const u8 __engine_start[], __engine_end[];        /* linker.ld */
+        cz_fiber_watch(&B.f, __engine_start, __engine_end, others, give_way);
         while (!B.f.done) {
             side_drain(B.q);             /* first, or it might find its answer missing and leave again */
             if (!travel()) {
@@ -185,6 +202,7 @@ int web_side_run(int (*entry)(void), bool wanted)
                 cz_fiber_run(&B.f);
             }
         }
+        cz_fiber_watch(NULL, NULL, NULL, NULL, NULL);
         side_drain(B.q);
         CZ_LOGI("web", "scripts ran %u times on a core of their own, %u times on core 0", (unsigned)B.trips, (unsigned)B.home);
     }

@@ -21,5 +21,6 @@ bool web_side_scripts(void);             /* are we the scripts? */
 /* Core 0: do the scripts run on another core at this moment? */
 bool web_side_away(void);
 
-/* js.c: does what was posted. */
+/* js.c: the others have the CPU for a while.  And: does what was posted. */
+void web_js_yield(void);
 void web_js_posted(i32 op, const i32 *a, const char *s, size_t sn, const char *t, size_t tn);

@@ -126,12 +126,14 @@ empty without the flag.
 * The rules and what follows from them (no core stays free while somebody may have it, nobody is overtaken, how long a compile waits at most) are proved in `formal/side`, `Wait`. `boot.selftest`
   replays its log there; `run_all.py -k cores.` has a page, two `Worker`s and a compile at once.
 * `cores` shows how long starts have waited, how far past the deadline, and how long a page kept a core without a look at who waits; `cores reset` clears it.
-  On the device (2026-12-29, docs/HW_BRINGUP.md): a page of plain script looks every 0.4 ms and makes room within 0.3 ms of the deadline. Built-in functions do not look: a page
-  that did `JSON.parse`, `replace` and sorting on large data one after the other kept its core for up to 1.6 s, and the longest run of parsing or script without a look on real sites was 0.7 s.
-  A start may be that late.
+  On the device (2026-12-29, docs/HW_BRINGUP.md): a page of plain script looks every 0.4 ms and makes room within 0.3 ms of the deadline; inside a
+  sort of 2 s, where only the interrupt looks, within 4 ms. Those who parse a script for a page do not look and end soon: 0.7 s at most on real sites, and a start may be that late.
 * The compiler needs 128 MB at a fixed address (`cz_alloc_at()`, `RamStart` in `lib/tamago/goos/cz.go`). They are near the upper end of the heap, which fills from below, so a page or program has to
   use about 250 MB before they collide. Then `node` says `fixed address unavailable` until the page is closed. Test: `cores.memory`.
 * **Fibers** (`include/cz/fiber.h`): a computation with a stack of its own that can pause anywhere and go on on another core, or on a thread of core 0. The Web app's scripts are one.
+  `cz_fiber_watch()` stops one that does not ask, between any two instructions of a range of code: an interrupt asks (on a worker its own timer every 5 ms, on core 0 whichever comes), puts all
+  registers on the fiber's stack and sends it to a function that pauses or yields. Elsewhere (`memcpy`, the kernel) it tries again after 50 µs. These are the only interrupts a worker takes.
+  Test: `boot.selftest` ("deaf fiber").
 * `cz_res_busy_us()` counts as load for the CPU governor (docs/modules/power.md).
 * Faults and panics take the way of the other workers. The stack is checked when it ends.
 * Tests: `tests/integration/tamago.py --resident` (`schedprobe`, `goprobe`). Not run on the device in this form.

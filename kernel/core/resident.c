@@ -108,6 +108,8 @@ static int lent(void)
 /* A guest had its core until now without a look. */
 static void held(cz_resident_t *r, u32 *longest, u64 now)
 {
+    if (now < r->looked)                    /* an interrupt has looked since (cz_fiber_watch) */
+        return;
     const u32 us = (u32)(now - r->looked);
     if (us > __atomic_load_n(longest, __ATOMIC_RELAXED))
         __atomic_store_n(longest, us, __ATOMIC_RELAXED);    /* two at once may lose one: only for people to read */

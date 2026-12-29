@@ -1,8 +1,11 @@
 /* cz/fiber.h */
 #include <cz/fiber.h>
 #ifdef CZ_POOL_RESIDENT
+#include <cz/board.h>
 #include <cz/kernel.h>
+#include <cz/mmio.h>
 #include <string.h>
+#include "../arch/arch.h"
 
 #define CANARY 0x5AFEF1BE5AFEF1BEull
 
@@ -33,7 +36,7 @@ CZ_NORETURN void cz__fiber_main(cz_fiber_t *f)
 void cz_fiber_init(cz_fiber_t *f, void *stack, size_t size, void (*fn)(void *), void *arg)
 {
     CZ_ASSERT(size >= CZ_FIBER_MIN);
-    *f = (cz_fiber_t){ .fn = fn, .arg = arg, .stack = stack };
+    *f = (cz_fiber_t){ .fn = fn, .arg = arg, .stack = stack, .size = size };
     *(u64 *)stack = CANARY;
     u64 *sp = (u64 *)(((uintptr_t)stack + size) & ~(uintptr_t)15) - 20;
     memset(sp, 0, 160);
@@ -42,9 +45,81 @@ void cz_fiber_init(cz_fiber_t *f, void *stack, size_t size, void (*fn)(void *), 
     f->sp = (u64)(uintptr_t)sp;
 }
 
+/* ---- stopping one that does not ask ------------------------------------------- */
+#define TICK_US   5000
+#define AGAIN_US  50                     /* it was where it may not stop */
+#define FRAME     (528 + sizeof(struct cz_regs))        /* what vectors.S saves: FP, then the rest */
+#define ROOM      8192                   /* stack for the frame and fn */
+#define TIMER_CTL(n) (CZ_LOCAL_BASE + 0x40u + 4u * (u32)(n))
+#define MBOX_CTL(n)  (CZ_LOCAL_BASE + 0x50u + 4u * (u32)(n))
+static struct {
+    cz_fiber_t *f;
+    uintptr_t from, to;
+    bool (*wanted)(void);
+    void (*fn)(void);
+} watch;
+void cz__fiber_bent(void);               /* vectors.S */
+
+void cz_fiber_watch(cz_fiber_t *f, const void *from, const void *to, bool (*wanted)(void), void (*fn)(void))
+{
+    cz_irqflags_t s = cz_irq_save();
+    watch.f = f;
+    watch.from = (uintptr_t)from;
+    watch.to = (uintptr_t)to;
+    watch.wanted = wanted;
+    watch.fn = fn;
+    cz_irq_restore(s);
+}
+
+void cz__fiber_bend(void) { watch.fn(); }
+
+/* A worker has its interrupts masked, except here: its own timer, and not the mailbox, whose messages wait. */
+static void ticks(int core, bool on)
+{
+    if (on) {
+        mmio_write32(MBOX_CTL(core), 0);
+        mmio_set32(TIMER_CTL(core), 1u << 3);
+        CZ_DSB();
+        cz_timer_hw_set_deadline(cz_time_us() + TICK_US);
+        __asm__ volatile("msr daifclr, #2" ::: "memory");
+    } else {
+        __asm__ volatile("msr daifset, #2" ::: "memory");
+        cz_timer_hw_set_deadline(~0ull);
+        mmio_clr32(TIMER_CTL(core), 1u << 3);
+        mmio_write32(MBOX_CTL(core), 1);
+        CZ_DSB();
+    }
+}
+
+/* The end of every interrupt from a thread or a fiber, on any core; r is what it interrupted.  To bend the fiber's way, the
+ * registers go on its own stack: it may go on on another core. */
+void cz__fiber_irq(struct cz_regs *r)
+{
+    const cz_fiber_t *f = watch.f;
+    const bool worker = (cz_read_mpidr() & 3) != 0;
+    u32 next = worker ? TICK_US : 0;
+    if (f && r->sp_el0 - (uintptr_t)f->stack < f->size && watch.wanted()) {
+        if (r->elr >= watch.from && r->elr < watch.to && r->sp_el0 - (uintptr_t)f->stack >= ROOM) {
+            r->sp_el0 -= FRAME;
+            memcpy((void *)r->sp_el0, (u8 *)(r + 1) - FRAME, FRAME);
+            ((struct cz_regs *)(r->sp_el0 + FRAME) - 1)->sp_el0 += FRAME;
+            r->elr = (uintptr_t)cz__fiber_bent;
+        } else {
+            next = AGAIN_US;             /* core 0's timer too: its interrupt sets it anew from who sleeps */
+        }
+    }
+    if (next)
+        cz_timer_hw_set_deadline(cz_time_us() + next);
+}
+
 void cz_fiber_run(cz_fiber_t *f)
 {
+    const int core = f == watch.f ? (int)(cz_read_mpidr() & 3) : 0;
+    if (core)
+        ticks(core, true);
     cz__fiber_switch(&f->back, f->sp);
+    if (core)
+        ticks(core, false);
     if (CZ_UNLIKELY(*(volatile u64 *)f->stack != CANARY))
         cz_panic("stack overflow in fiber %p", (void *)f->fn);
 }

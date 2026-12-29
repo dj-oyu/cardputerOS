@@ -28,6 +28,18 @@ for (let i = 0; i < 2; i++) {
 }
 setTimeout(async () => { for (const w of list) await w.terminate(); console.log(tag, "ENDED", n); process.exit(0); }, process.argv[2] * 1000);
 """
+# One call into the engine after the other, each long and without a look at anything else.
+NATIVE = """<title>Native</title><p>x<script>
+const from = new Float64Array(1 << 20), a = new Float64Array(1 << 20);
+for (let i = 0, x = 7; i < from.length; i++) from[i] = x = (x * 48271) % 2147483647;
+for (let n = 1; ; n++) {
+  a.set(from);
+  const t = Date.now();
+  a.sort();
+  let good = true;
+  for (let i = 1; i < a.length; i += 997) good = good && a[i - 1] <= a[i];
+  console.log("native " + n + " " + (Date.now() - t) + " ms " + good);
+}</script>"""
 # Has 72 MB in many pieces and one, and keeps them.
 LARGE = """<title>Large</title><p>x<script>
 const keep = [];
@@ -40,7 +52,7 @@ FRESH = "const n: number = 40; interface A { a: number }\nconst x: A = {a: n + 2
 
 class _Pages:
     def answer(self, h, path, query, body):
-        text = {"/busy": BUSY, "/large": LARGE}.get(path)
+        text = {"/busy": BUSY, "/large": LARGE, "/native": NATIVE}.get(path)
         if text:
             h.reply(text.encode(), ctype="text/html")
         return bool(text)
@@ -136,6 +148,37 @@ def cores_none(ctx):
             b.wrong.append(f"Workers did not wait for a core: {early.group(0)}")
         elif not b.g.wait("C BOTH", 10, start=at):
             b.wrong.append("Workers do not begin when there is a core again")
+        return b.result()
+
+
+@test("native", "cores")
+def cores_native(ctx):
+    """A page inside one long call of the engine gives its core back in time, and without a core it leaves core 0 to the others."""
+    with _Cores(ctx, "cores-native") as b:
+        g = b.g
+        b.do(lambda: g.serial(f"web '{b.base}/cores/native'\n"), r"script: native 1 ", 30)
+        g.cmd("cores reset")
+        at = g.mark()
+        check(g.wait(r"script: native \d+[\s\S]*?script: native \d+", 30, start=at), "the page stands still")
+        look = int(re.search(r"had a core for (\d+) us", g.cmd("cores")).group(1)) / 1000
+        b.took.append(f"looks {look:.0f} ms apart")
+        if look > 60:
+            b.wrong.append(f"{look:.0f} ms on a core without a look at who waits")
+        b.limit(1)
+        at, slow = g.mark(), 0
+        for n in range(20):
+            t = time.time()
+            g.serial(f"echo pong{n}\n")
+            check(g.wait(rf"[\r\n]pong{n}\b", 10, start=at), "the shell does not answer")
+            slow = max(slow, time.time() - t)
+            time.sleep(0.1)
+        b.took.append(f"the shell answers 20 times in {slow * 1000:.0f} ms")
+        if slow > 0.25:
+            b.wrong.append(f"without a core for the page the shell takes {slow * 1000:.0f} ms")
+        said = re.findall(r"script: native \d+ (\d+) ms (\w+)", g.since(0))
+        b.took.append(f"{len(said)} calls of {said[0][0]} ms and more")
+        if any(good != "true" for _, good in said):
+            b.wrong.append("a call went wrong")
         return b.result()
 
 

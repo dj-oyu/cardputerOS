@@ -38,6 +38,6 @@ if somebody with room in their group is past the deadline.
   job start (unless the power manager's limit was exceeded); a cancelled job never starts.
 * The bound: a compile starts by *max(its deadline, the end of the compile before it) + max(P, L)*, also when the power manager allows no
   worker at all. A `Worker` too, while the limit is all three cores and it has room in its group.
-* Assumed: a script reaches a checkpoint within `P` and a file is parsed within `L`. Measured on the device: `P` is 0.4 ms for plain script but up to
-  1.6 s with long built-in functions, `L` up to 0.7 s (docs/HW_BRINGUP.md). The delay of timers, of the switch and of `cz_parallel_for` comes on top. One lock covers each step.
+* Assumed: a script reaches a checkpoint within `P` and a file is parsed within `L`. Measured on the device: `P` is 5 ms, also inside long built-in
+  functions (an interrupt looks, `cz_fiber_watch()`), `L` up to 0.7 s (docs/HW_BRINGUP.md). The delay of timers, of the switch and of `cz_parallel_for` comes on top. One lock covers each step.
 * Needed: `Worker`s and compiles together may hold no more than the three cores (2 + 1); `bad_workers` shows why.

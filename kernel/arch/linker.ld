@@ -10,6 +10,10 @@ SECTIONS
     .text : {
         KEEP(*(.text.boot))
         *(.text.vectors)
+        /* the JavaScript engine, nothing of the kernel: a page's scripts may be stopped anywhere in it (lib/web/beside.c) */
+        __engine_start = .;
+        *libcz_source.a:*(.text .text.*)
+        __engine_end = .;
         *(.text .text.*)
     }
 

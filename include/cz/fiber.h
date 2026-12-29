@@ -10,6 +10,7 @@ typedef struct {
     void (*fn)(void *);
     void *arg;
     u8 *stack;
+    size_t size;
     bool done;                   /* fn has returned */
 } cz_fiber_t;
 
@@ -19,4 +20,11 @@ void cz_fiber_init(cz_fiber_t *f, void *stack, size_t size, void (*fn)(void *), 
 void cz_fiber_run(cz_fiber_t *f);
 /* In the fiber: back to whoever runs it.  Returns in the next cz_fiber_run(), maybe on another core. */
 void cz_fiber_pause(cz_fiber_t *f);
+
+/* For a fiber that computes for long without asking whether it should stop: an interrupt asks wanted(), on a worker every
+ * 5 ms, on core 0 after each one that comes anyway.  If so, the fiber calls fn() where it is, which may pause it or
+ * yield, and then goes on as if nothing had been.  Only between instructions in [from, to): code that has no lock, masks no
+ * interrupts and keeps nothing that belongs to a core, so no kernel code; elsewhere it is tried again soon.
+ * wanted() is called with interrupts masked and may not block.  One fiber at a time, set on core 0 while it does not run; NULL: none. */
+void cz_fiber_watch(cz_fiber_t *f, const void *from, const void *to, bool (*wanted)(void), void (*fn)(void));
 #endif
