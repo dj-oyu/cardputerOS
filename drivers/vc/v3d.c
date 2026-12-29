@@ -48,6 +48,9 @@
 #include <cz/v3d_tex.h>
 #include <cz/v3d_linked.h>
 #include <cz/v3d_stall.h>
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 #ifdef CZ_QPU_REPLAY
 #include <cz/tty.h>
 #include <cz/vfs.h>
@@ -111,6 +114,7 @@
 #define PK_WAIT_SEMAPHORE 8u
 #define PK_BRANCH_SUB     17u
 #define PK_STORE_MS_EOF   25u
+#define PK_INDEX_PRIM     32u
 #define PK_ARRAY_PRIM     33u
 #define PK_LINE_WIDTH     99u
 #define PK_SHADER_STATE_GL 64u
@@ -1015,8 +1019,11 @@ static int linked_record(const cz_v3d_linked_draw_t *d)
         if (!rc) rc = linked_stage(&draw, &p->fs, 2, 0, r, fifo + vs + cs);
         if (rc) return rc;
     }
+    unsigned vertices = d->indices ? d->vertex_count : d->count;
     if (v3d_cached(d->vertices))
-        cz_dcache_clean(d->vertices, (size_t)(d->count - 1) * stride + bytes);
+        cz_dcache_clean(d->vertices, (size_t)(vertices - 1) * stride + bytes);
+    if (d->indices && v3d_cached(d->indices))
+        cz_dcache_clean(d->indices, d->count * sizeof(*d->indices));
     g_gl_draws = n;
     return 0;
 }
@@ -1380,10 +1387,20 @@ static void v3d_bcl_gl_draws(v3d_cl_t *cl, const cz_v3d_frame_t *f,
             const u8 *rec = &g_gl_recs[(i + j) * V3D_GL_REC_BYTES];
             /* VS selects all arrays, mask 1 for linked or 3 for fixed. */
             cl_p32(sh, 0, V3D_BUS(rec) | (rec[14] == 1 ? 1u : 2u));
-            u8 *ap = cl_pkt(cl, PK_ARRAY_PRIM, 9);
-            cl_p8(ap, 0, (u8)d->mode);
-            cl_p32(ap, 1, count);
-            cl_p32(ap, 5, first);
+            if (linked && linked->indices) {
+                /* VC4 Indexed Primitive List, 16-bit indices. Keep the same
+                 * vertex base for every shader record and advance the list. */
+                u8 *ip = cl_pkt(cl, PK_INDEX_PRIM, 13);
+                cl_p8(ip, 0, (u8)(d->mode | 0x10u));
+                cl_p32(ip, 1, count);
+                cl_p32(ip, 5, V3D_BUS(linked->indices + first));
+                cl_p32(ip, 9, linked->vertex_count - 1);
+            } else {
+                u8 *ap = cl_pkt(cl, PK_ARRAY_PRIM, 9);
+                cl_p8(ap, 0, (u8)d->mode);
+                cl_p32(ap, 1, count);
+                cl_p32(ap, 5, first);
+            }
             first += count;
         }
     }
@@ -2910,6 +2927,38 @@ int cz_v3d_submit_linked(const cz_v3d_linked_draw_t *d)
         }
         if (remaining) return -CZ_EINVAL;
     }
+    if (d->indices) {
+        if (((uintptr_t)d->indices & 1u) || !d->vertex_count || d->vertex_count > 65536u)
+            return -CZ_EINVAL;
+        /* Sharing vertices across uniform changes would let a transformed
+         * vertex stand in for one computed with different inputs. */
+        unsigned first = 0, lower = 0;
+        for (unsigned i = 0; i < (d->range_count ? d->range_count : 1); ++i) {
+            unsigned end = first + (d->range_count ? d->ranges[i].count : d->count);
+            unsigned highest = 0;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+            /* Both limits are constant inside this uniform range. */
+            if (end - first >= 8) {
+                uint16x8_t lo = vld1q_u16(d->indices + first), hi = lo;
+                first += 8;
+                while (end - first >= 8) {
+                    uint16x8_t ids = vld1q_u16(d->indices + first);
+                    lo = vminq_u16(lo, ids);
+                    hi = vmaxq_u16(hi, ids);
+                    first += 8;
+                }
+                highest = vmaxvq_u16(hi);
+                if (vminvq_u16(lo) < lower || highest >= d->vertex_count) return -CZ_EINVAL;
+            }
+#endif
+            for (; first < end; ++first) {
+                unsigned id = d->indices[first];
+                if (id < lower || id >= d->vertex_count) return -CZ_EINVAL;
+                if (id > highest) highest = id;
+            }
+            lower = highest + 1;
+        }
+    } else if (d->vertex_count) return -CZ_EINVAL;
     if (d->program->attribute_words > 32 || (d->vertex_stride & 3u) ||
         d->vertex_stride > 255 ||
         (d->vertex_stride ? d->vertex_stride : 32u) < linked_bytes(d->program)) return -CZ_EINVAL;

@@ -129,6 +129,11 @@ typedef struct {
     const float *instance; /* 32 scalar slots, read during submission */
     const cz_v3d_linked_range_t *ranges;
     unsigned range_count; /* zero uses the single pair of uniform pointers above */
+    /* Optional kernel-owned u16 stream. Both count and range counts then
+     * measure indices. The indices address the whole vertex buffer. Each
+     * uniform range gets a separate, ascending span of vertex IDs. */
+    const u16 *indices;
+    unsigned vertex_count;
 } cz_v3d_linked_draw_t;
 
 /* GL scissor is measured from the lower left. Clip before narrowing, even

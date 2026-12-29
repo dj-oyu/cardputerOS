@@ -152,6 +152,63 @@ static int matrix_case(cz_tty_t *tty, cz_gl_ctx_t *ctx, int mode)
     return bad || error || n != count ? 8 : 0;
 }
 
+/* Each column reuses the same local grid with a different transform and
+ * tint. Rewrite both client arrays in place between calls. A colour seam
+ * in the last cell must split the two otherwise shared corners. */
+static int matrix_grid_case(cz_tty_t *tty, cz_gl_ctx_t *ctx, int loc, int tint)
+{
+    gl_native_stats start = cz_webgl_probe_native(ctx, false);
+    cz_gl_begin_frame(ctx);
+    glClear(GL_COLOR_BUFFER_BIT);
+    i16 xyz[4][3];
+    u16 indices[3];
+    glVertexAttribPointer(0, 3, GL_SHORT, false, 6, xyz);
+    for (int col = 0; col < 8; ++col) {
+        glUniform2f(loc, (float)(16*col-56), 0);
+        glUniform3f(tint, 1, 1, col & 1);
+        for (int row = 0; row < 8; ++row) {
+            int y = 8*row - 32 - 3;
+            for (int j = 0; j < 4; ++j) {
+                xyz[j][0] = j == 0 || j == 3 ? -6 : 6;
+                xyz[j][1] = y + (j < 2 ? 0 : 8);
+                xyz[j][2] = 3;
+            }
+            indices[0] = 0; indices[1] = 1; indices[2] = 2;
+            glVertexAttrib4Nub(1, 255, 0, 255, 255);
+            glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, indices);
+            indices[1] = 2; indices[2] = 3;
+            if (row == 7) glVertexAttrib4Nub(1, 0, 255, 255, 255);
+            glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, indices);
+        }
+    }
+    memset(xyz, 0, sizeof xyz);
+    memset(indices, 0, sizeof indices);
+    glUniform2f(loc, 0, 48);
+    if (cz_gl_end_frame(ctx, NULL) != 128 || glGetError()) return 8;
+    const u16 *out = cz_gl_output(ctx);
+    if (!out) return 9;
+    unsigned bad = 0;
+    for (int col = 0; col < 8; ++col) {
+        u16 blue = (col & 1) ? 31 : 0;
+        for (int row = 0; row < 8; ++row) {
+            const u16 *cell = out + (7-row)*8*128 + 16*col;
+            bad += cell[2*128 + 4] != ((row == 7 ? 0x07e0 : 0xf800) | blue);
+            bad += cell[6*128 + 12] != (0xf800 | blue);
+            bad += cell[4*128] != 0;
+        }
+    }
+    gl_native_stats end = cz_webgl_probe_native(ctx, false);
+    unsigned elements = end.indexed_elements - start.indexed_elements;
+    unsigned vertices = end.indexed_vertices - start.indexed_vertices;
+    unsigned submits = end.submits - start.submits;
+    cz_tty_printf(tty,"matrix grid submits=%u elements=%u vertices=%u bad=%u\n",
+                  submits, elements, vertices, bad);
+    if (!cz_is_emulated() && (submits != 1 || end.draws-start.draws != 128 ||
+        end.scalar_draws != start.scalar_draws || elements != 384 || !vertices || vertices >= elements))
+        return 10;
+    return bad ? 11 : 0;
+}
+
 /* Gather independent client meshes whose storage can be reused immediately.
  * The last setter must not affect a pending range. Test both full and
  * partial triangles by checking the interior and a clear gap. */
@@ -208,7 +265,7 @@ static int matrix_layer_case(cz_tty_t *tty, cz_gl_ctx_t *ctx)
     cz_tty_printf(tty,"matrix layer native=%u scalar=%u submits=%u bad=%u\n",
                   st.draws, st.scalar_draws, st.submits, bad);
     if (!cz_is_emulated() && (st.submits != 1 || st.draws != 8 || st.scalar_draws)) return 6;
-    return bad ? 7 : 0;
+    return bad ? 7 : matrix_grid_case(tty, ctx, loc, tint);
 }
 
 static int probe_matrix(cz_tty_t *tty)

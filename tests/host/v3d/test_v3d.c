@@ -61,6 +61,7 @@ static u32 pkt_size(u8 code)
     case 24: case 25: return 1;
     case 17: return 5;
     case 28: case 29: return 7;
+    case 32: return 14;
     case 33: return 10;
     case 99: return 5;
     case 64: case 65: return 5;
@@ -1251,6 +1252,49 @@ static void test_linked_ranges(cz_v3d_linked_draw_t d)
     }
     CHECK(find_pkt(pk, count, 64, at) < 0 && find_pkt(pk, count, 5, at) == at,
           "flush only at the end");
+    u16 idx[] = {2,1,0, 3,4,5, 5,4,6};
+    d.indices = idx;
+    d.vertex_count = 7;
+    shim_dma_uncached = 1;
+    shim_cached = NULL;
+    shim_cache_bytes = 0;
+    CHECK(!cz_v3d_submit_linked(&d), "uncached geometry with texture upload");
+    size_t texture_bytes = shim_cache_bytes;
+    shim_cached = idx;
+    shim_cache_bytes = 0;
+    CHECK(!cz_v3d_submit_linked(&d) && shim_cache_bytes == texture_bytes + sizeof(idx),
+          "clean the index list once");
+    cl = cz_v3d_bcl_bytes(&n);
+    count = parse_cl(cl, n, pk);
+    at = 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        at = find_pkt(pk, count, 64, at);
+        CHECK(at >= 0 && at+1 < count && pk[at+1].code == 32 &&
+              cl[pk[at+1].off+1] == (0x10 | CZ_V3D_PRIM_TRIANGLES) &&
+              rd_u32(cl, pk[at+1].off+2) == ranges[i].count &&
+              rd_u32(cl, pk[at+1].off+6) == CZ_DMA_BUS(idx + i*3) &&
+              rd_u32(cl, pk[at+1].off+10) == 6, "u16 primitive list, range %u", i);
+        at += 2;
+    }
+    CHECK(find_pkt(pk, count, 33, 0) < 0 && find_pkt(pk, count, 5, at) == at,
+          "no redundant array packet");
+    shim_cached = verts;
+    shim_cache_bytes = 0;
+    CHECK(!cz_v3d_submit_linked(&d) && shim_cache_bytes == texture_bytes + 7 * 32,
+          "clean only compact vertex data");
+    shim_cached = NULL;
+    shim_dma_uncached = 0;
+    idx[3] = 2;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "no reuse across uniform changes");
+    d.range_count = 0;
+    CHECK(!cz_v3d_submit_linked(&d), "reuse is valid for one uniform state");
+    d.vertex_count = 6;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "index beyond compact vertex buffer");
+    d.vertex_count = 65537;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "u16 vertex limit");
+    d.vertex_count = 0;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "empty compact buffer");
+    d.indices = NULL;
     ranges[1].count = 3;
     d.range_count = CZ_V3D_LINKED_MAX_RANGES;
     d.count = d.range_count * 3;

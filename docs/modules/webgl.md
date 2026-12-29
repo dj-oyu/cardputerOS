@@ -793,3 +793,22 @@ The layer case of `webgltest matrix` changes both vertex and fragment
 uniforms, overwrites client arrays after each call, changes the final
 uniform without drawing and verifies the resulting pixels. On hardware
 it requires one submission for eight draws.
+
+### Indexed vertex reuse in kernel GL layers
+
+For linked triangles with an unnormalized tightly packed GL_SHORT xyz
+client array at location 0, constant RGB at location 1 and unsigned-short
+indices, the driver can submit a VC4 indexed primitive list. Each draw
+still reads the client's current data. A 128-slot lookup keyed by the
+source index compares all three coordinates and the exact colour bits
+before reusing a packed vertex. A new uniform range starts a disjoint
+interval of indices. Neither a reused client pointer nor an equal index
+alone proves the transformed vertex is reusable.
+
+The driver allocates the index list (16,384 entries) and lookup on demand
+against the context budget. It falls back to expanded geometry if the
+allocation fails. Software replay walks the saved indices in draw order.
+No cached transformed output is shared across submissions or contexts.
+The grid case in `webgltest matrix` overwrites client data, changes colours
+and exercises uniform boundaries. It reports element and packed vertex
+counts. These are input counts, not hardware cache hit counters.

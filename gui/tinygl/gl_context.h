@@ -138,6 +138,9 @@ struct cz_gl_ctx {
     float *layer_stream, layer_xy[2][2];
     void *layer_private;
     const void *layer_client;
+#ifndef CZ_USER_LIB
+    struct layer_compact *compact;
+#endif
 #endif
 };
 

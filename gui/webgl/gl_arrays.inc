@@ -41,6 +41,7 @@ static void arrays_destroy(cz_gl_ctx_t *c)
 #ifndef CZ_USER_LIB
     cz_free(c->runs);
     cz_free(c->batch_indices);
+    if (!c->lost) cz_free(c->compact);
 #endif
     for (unsigned i = 0; i < ARR_BUFFERS; ++i)
         arrays_release(&c->arrays.pool[i]);
@@ -580,17 +581,19 @@ void glVertexAttribPointer(u32 index, int size, int type, bool normalized,
                            int stride, const void *pointer)
 {
     cz_gl_ctx_t *c = gl_hot_context();
-    if (index < ARR_ATTRIBUTES && size == 2 && (type == GL_INT || type == GL_FLOAT) &&
-        (stride == 8 || !stride) && attrib_snapshot(c) && !c->buffers_only &&
+    int packed = size == 2 && (type == GL_INT || type == GL_FLOAT) ? 8 :
+                 size == 3 && type == GL_SHORT ? 6 : 0;
+    if (index < ARR_ATTRIBUTES && packed &&
+        (stride == packed || !stride) && attrib_snapshot(c) && !c->buffers_only &&
         !c->arrays.vertex && !c->arrays.attrib[index].buffer) {
         gl_array_source_t *s = &c->arrays.attrib[index];
         c->arrays.stream.buffer = NULL;
         c->batch_int_xy = NULL;
         s->pointer = (uintptr_t)pointer;
-        s->components = 2;
+        s->components = size;
         s->type = type;
         s->requested_stride = stride;
-        s->stride = 8;
+        s->stride = packed;
         s->normalized = normalized;
         return;
     }

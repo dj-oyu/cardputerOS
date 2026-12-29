@@ -3,6 +3,16 @@
  * Unsupported state continues through the private CPU implementation. */
 #ifdef CZ_USER_LIB
 extern int cz__gl_elf_submit(u32 *, const char *, const cz_v3d_linked_draw_t *, bool);
+#else
+/* CPU-readable and GPU-readable indices, charged to the owning context.
+ * Cache entries are hints. Never assume a client kept memory unchanged
+ * between calls, even when both pointer and index are identical. */
+struct layer_compact {
+    /* High 48 bits are the raw XYZ, low 16 bits a one-based vertex ID. */
+    struct layer_hit { u64 xyz_id, rg; u32 blue; } hit[128];
+    unsigned vertices, run, base;
+    u16 indices[16384];
+};
 #endif
 
 static bool elf_submit_stream(cz_gl_ctx_t *c, sg_binary *b, const float *stream,
@@ -41,6 +51,10 @@ static bool elf_submit_stream(cz_gl_ctx_t *c, sg_binary *b, const float *stream,
         d.ranges = c->runs->range;
         d.range_count = c->runs->n;
     }
+    if (c->compact && c->compact->vertices && c->compact->vertices < count) {
+        d.indices = c->compact->indices;
+        d.vertex_count = c->compact->vertices;
+    }
     int rc = cz_v3d_submit_linked(&d);
 #endif
     submitting = NULL;
@@ -54,7 +68,11 @@ static bool elf_submit_stream(cz_gl_ctx_t *c, sg_binary *b, const float *stream,
         return true;
     }
 #ifndef CZ_USER_LIB
-    if (d.range_count) damage_full(c);
+    if (d.indices) {
+        c->native.indexed_elements += count;
+        c->native.indexed_vertices += d.vertex_count;
+    }
+    if (d.range_count || d.indices) damage_full(c);
     else
 #endif
         damage_stream(c, b, stream, count, stride);
@@ -97,6 +115,8 @@ static bool elf_flush_gather(cz_gl_ctx_t *c, unsigned count)
             b->values[1] = (u32 *)range->fragment_uniforms;
             end += range->count;
         }
+        if (c->compact && c->compact->vertices)
+            v = c->layer_stream + c->compact->indices[i] * 6;
 #endif
         float restored[5];
         const float *input = v;
@@ -173,15 +193,98 @@ static inline void pixel_snap(float *xy, const cz_gl_ctx_t *c)
 #endif
 }
 
+static bool xyz_client(const cz_gl_ctx_t *c)
+{
+    const gl_array_source_t *s = &c->arrays.attrib[0];
+    return s->enabled && !s->buffer && s->pointer && !s->divisor &&
+        s->components == 3 && s->type == GL_SHORT && s->stride == 6 && !s->normalized &&
+        !c->arrays.attrib[1].enabled && s->pointer <= (uintptr_t)-1 - 65536u * 6u;
+}
+
+#ifndef CZ_USER_LIB
+/* Keep the element count for uniform boundaries, statistics and replay.
+ * Each run gets a disjoint interval of vertex IDs, including when a
+ * shader uses identical positions with a different transform. */
+static bool compact_append(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
+{
+    struct layer_compact *p = c->compact;
+    if (c->batch_count + count > CZ_ARRAY_SIZE(p->indices) ||
+        (p->vertices + count) * 6 > c->layer_capacity * LAYER_WORDS) return false;
+    unsigned run = c->runs ? c->runs->n : 0;
+    if (run != p->run) {
+        p->base = p->vertices;
+        p->run = run;
+    }
+    const u8 *src = (const u8 *)c->arrays.attrib[0].pointer;
+    /* Take one bit-exact RGB snapshot per call. Keep it beside the
+     * position to avoid a dependent read of an older stream vertex. */
+    u64 rg;
+    u32 blue;
+    __builtin_memcpy(&rg, c->arrays.current[1], 8);
+    __builtin_memcpy(&blue, c->arrays.current[1]+2, 4);
+    unsigned base = p->base;
+    float *stream = c->layer_stream;
+    u16 *out = p->indices + c->batch_count;
+    unsigned n = p->vertices;
+    for (unsigned i = 0; i < count; ++i) {
+        u16 index;
+        u32 xy;
+        i16 z;
+        __builtin_memcpy(&index, indices + 2*i, 2);
+        __builtin_memcpy(&xy, src + 6*index, 4);
+        __builtin_memcpy(&z, src + 6*index + 4, 2);
+        u64 xyz = ((u64)xy << 16) | ((u64)(u16)z << 48);
+        struct layer_hit *slot = &p->hit[index % CZ_ARRAY_SIZE(p->hit)];
+        unsigned id = (u16)slot->xyz_id;
+        u64 diff = ((slot->xyz_id ^ xyz) >> 16) | (slot->rg ^ rg) | (slot->blue ^ blue);
+        if (id > base && !diff) {
+            out[i] = id - 1;
+            continue;
+        }
+        float *dst = stream + n*6;
+        dst[0] = (i16)xy;
+        dst[1] = (i16)(xy >> 16);
+        dst[2] = z;
+        __builtin_memcpy(dst+3, &rg, 8);
+        __builtin_memcpy(dst+5, &blue, 4);
+        out[i] = n++;
+        slot->xyz_id = xyz | n;
+        slot->rg = rg;
+        slot->blue = blue;
+    }
+    p->vertices = n;
+    c->batch_count += count;
+    ++c->batch_calls;
+    return true;
+}
+
+static bool compact_begin(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
+{
+    if (!c->compact) {
+        c->compact = cz_malloc(sizeof(*c->compact));
+        if (!c->compact) return false;
+    }
+    memset(c->compact->hit, 0, sizeof(c->compact->hit));
+    c->compact->vertices = c->compact->run = c->compact->base = c->batch_calls = 0;
+    if (!compact_append(c, indices, count)) return false;
+    c->batch_stride = 6 * sizeof(float);
+    c->batch_first = 1;
+    c->batch_pixels = false;
+    return true;
+}
+#endif
+
 /* Subsequent small u16 draws append directly to the existing packed
  * stream. Validate pointer arithmetic even when indices are unaligned. */
 static bool elf_append_xyz(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
 {
+    if (!c->batch_first || !xyz_client(c)) return false;
+#ifndef CZ_USER_LIB
+    if (c->compact && c->compact->vertices)
+        return compact_append(c, indices, count);
+#endif
     const gl_array_source_t *s = &c->arrays.attrib[0];
-    if (!c->batch_first || !s->enabled || s->buffer || !s->pointer || s->divisor ||
-        s->components != 3 || s->type != GL_SHORT || s->stride != 6 || s->normalized ||
-        c->arrays.attrib[1].enabled || s->pointer > (uintptr_t)-1 - 65536u * 6u ||
-        (c->batch_count + count) * 6 > c->layer_capacity * LAYER_WORDS) return false;
+    if ((c->batch_count + count) * 6 > c->layer_capacity * LAYER_WORDS) return false;
     float *dst = c->layer_stream + c->batch_count * 6;
     for (unsigned i = 0; i < count; ++i, dst += 6) {
         u16 index;
@@ -310,6 +413,11 @@ static bool stream_gather(cz_gl_ctx_t *c, sg_binary *b, unsigned first, unsigned
         if (s->kind == SG_ATTR && (s->result < 1 ||
             (unsigned)(s->result - 1 + sg_width(s->type)) > words)) return false;
     }
+#ifndef CZ_USER_LIB
+    if (c->compact) c->compact->vertices = 0;
+    if (words == 6 && indices && width == 2 && xyz_client(c) && elf_position_layout(b, 3) &&
+        compact_begin(c, indices, count)) return true;
+#endif
     unsigned pos = 0;
     while (pos < count) {
         unsigned capacity = c->layer_capacity * LAYER_WORDS / words;
