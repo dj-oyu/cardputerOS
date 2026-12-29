@@ -74,6 +74,44 @@ try {
         gl.readPixels(8,8,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
         check(rgba[i]===255 && rgba[1-i]===0,"output " + i + " " + rgba);
     }
+    // from the first output to a texture of half the size, with a depth buffer of 24 bits
+    const source = gl.getParameter(gl.FRAMEBUFFER_BINDING), small = gl.createFramebuffer(), half = gl.createTexture(), depth = gl.createRenderbuffer();
+    gl.readBuffer(gl.COLOR_ATTACHMENT0);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,small);
+    check(gl.getParameter(gl.READ_FRAMEBUFFER_BINDING)===source && gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING)===small,"two framebuffers");
+    gl.bindTexture(gl.TEXTURE_2D,half);
+    gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,32,32);
+    gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,half,0);
+    gl.bindRenderbuffer(gl.RENDERBUFFER,depth);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER,gl.getParameter(gl.MAX_SAMPLES),gl.DEPTH_COMPONENT24,32,32);
+    gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,depth);
+    check(gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE,"second framebuffer");
+    gl.blitFramebuffer(0,0,64,64,0,0,32,32,gl.COLOR_BUFFER_BIT,gl.NEAREST);
+    check(true,"blit");
+    const dot = (x,y) => { const p = new Uint8Array(4); gl.readPixels(x,y,1,1,gl.RGBA,gl.UNSIGNED_BYTE,p); return String(p); };
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER,small);
+    check(dot(4,4)==="255,0,0,255" && dot(30,30)==="0,0,0,0","blitted " + dot(4,4) + " " + dot(30,30));
+    // the middle of a larger picture, and a canvas with sizes before it
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH,4); gl.pixelStorei(gl.UNPACK_SKIP_ROWS,1); gl.pixelStorei(gl.UNPACK_SKIP_PIXELS,1);
+    const picture = new Uint8Array(64).fill(9);
+    picture.set([1,2,3,255],20); picture.set([4,5,6,255],40);
+    gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,2,2,gl.RGBA,gl.UNSIGNED_BYTE,picture);
+    for (const k of [gl.UNPACK_ROW_LENGTH,gl.UNPACK_SKIP_ROWS,gl.UNPACK_SKIP_PIXELS]) gl.pixelStorei(k,0);
+    check(dot(0,0)==="1,2,3,255" && dot(1,1)==="4,5,6,255" && dot(1,0)==="9,9,9,9","row length " + dot(0,0) + " " + dot(1,1));
+    const flat = document.createElement("canvas"), pen = flat.getContext("2d");
+    flat.width = flat.height = 2; pen.fillStyle = "#00f"; pen.fillRect(0,0,2,2);
+    gl.texSubImage2D(gl.TEXTURE_2D,0,8,8,2,2,gl.RGBA,gl.UNSIGNED_BYTE,flat);
+    check(dot(8,8)==="0,0,255,255","picture " + dot(8,8));
+    const done = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);
+    check(gl.isSync(done) && gl.clientWaitSync(done,0,0)===gl.ALREADY_SIGNALED && gl.getSyncParameter(done,gl.SYNC_STATUS)===gl.SIGNALED,"sync");
+    check(gl.getSupportedExtensions().includes("OES_texture_float_linear") && !gl.getExtension("OES_vertex_array_object"),"extensions");
+    // more than the 8 MiB that a context has at first
+    for (let i=0;i<4;i++) {
+        gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1024,1024,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        check(true,"large texture " + i);
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER,null);
     gl.clearColor(0,0.6,0.3,1);
     gl.clear(gl.COLOR_BUFFER_BIT);

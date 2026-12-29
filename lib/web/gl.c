@@ -15,7 +15,10 @@
 
 #ifdef CZ_OXIDE_SHELL
 #define CONTEXTS   16
-#define PAYLOAD    (16u << 20)    /* buffers and textures of a context */
+/* Of the buffers and textures of a context: the first, and the most after growing.  The C API has 56 MiB for
+ * all that contexts want beyond their first 8, so a context asks for more only when it needs it. */
+#define FIRST      (8u << 20)
+#define PAYLOAD    (64u << 20)
 #define OBJECTS    352
 #define CHUNK      3072          /* vertices of one draw: the scripts can be stopped in between */
 #define SPRITES    512           /* points of one draw */
@@ -58,6 +61,7 @@ typedef struct {
     int  w, h;                   /* of the target */
     int  page_w;                 /* of the picture for the page, up to 7 pixels narrower */
     int  cw, ch;                 /* of the canvas, which coordinates are meant for */
+    u32  budget;                 /* bytes */
     bool es;                     /* WebGL 2 command set */
     bool keep;                   /* preserveDrawingBuffer */
     bool alpha;                  /* the target has it: RGBA8, else RGB565 */
@@ -67,7 +71,8 @@ typedef struct {
     bool framed;                 /* between begin_frame and end_frame */
     bool drawn;                  /* the canvas has changed since the last WEB_GL_SHOW */
     int  error;                  /* one that the C API does not see */
-    u32  framebuffer, program;
+    u32  framebuffer, program;   /* that is drawn into */
+    u32  reading;                /* the framebuffer that is read: another one only in WebGL 2 */
     int  viewport[4], box[4];    /* as the page has set them */
     float color[4], depth;
     int  stencil;
@@ -90,7 +95,7 @@ static void fail(context_t *c, int error)
 {
     if (error == GL_OUT_OF_MEMORY && !c->full) {     /* few pages ask, and all go on without the picture */
         c->full = true;
-        CZ_LOGW("web", "webgl: no memory (textures and buffers of a canvas: %u MB)", PAYLOAD >> 20);
+        CZ_LOGW("web", "webgl: no memory (textures and buffers of a canvas: %u MB)", c->budget >> 20);
     }
     if (!c->error)
         c->error = error;
@@ -128,7 +133,7 @@ static void place(context_t *c, const int v[4], void (*set)(int, int, int, int))
 
 static void clear_all(context_t *c)
 {
-    if (c->framebuffer) glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (c->framebuffer) glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
     if (c->scissor) glDisable(GL_SCISSOR_TEST);
     glColorMask(true, true, true, true);
     glDepthMask(true);
@@ -144,7 +149,7 @@ static void clear_all(context_t *c)
     glClearDepthf(c->depth);
     glClearStencil(c->stencil);
     if (c->scissor) glEnable(GL_SCISSOR_TEST);
-    if (c->framebuffer) glBindFramebuffer(GL_FRAMEBUFFER, c->framebuffer);
+    if (c->framebuffer) glBindFramebuffer(GL_DRAW_FRAMEBUFFER, c->framebuffer);
 }
 
 /* Before anything that draws.  bits: it is a clear of these. */
@@ -179,9 +184,27 @@ static bool begin_frame(context_t *c, u32 bits)
 static bool fine(context_t *c)
 {
     int e = glGetError();
-    if (e)
+    if (e == GL_OUT_OF_MEMORY && c->budget < PAYLOAD) {  /* a draw: the next one has more, so it is not for the log */
+        cz_gl_set_limits(c->gl, c->budget *= 2, OBJECTS);
+        if (!c->error)
+            c->error = e;
+    } else if (e)
         fail(c, e);
     return !e;
+}
+
+/* The last call had no memory: true if there may be more now, so that it is worth another try. */
+static bool more_memory(context_t *c)
+{
+    int e = glGetError();
+    if (e == GL_OUT_OF_MEMORY && c->budget < PAYLOAD) {
+        c->budget *= 2;
+        cz_gl_set_limits(c->gl, c->budget, OBJECTS);
+        return true;
+    }
+    if (e)
+        fail(c, e);
+    return false;
 }
 
 /* All attributes in use come from one buffer in one step: the V3D reads it in place, however long it is. */
@@ -284,6 +307,8 @@ static void delete(context_t *c, int kind, u32 name)
             place(c, c->viewport, glViewport);
             place(c, c->box, glScissor);
         }
+        if (c->reading == name)
+            c->reading = 0;
         return;
     case K_RENDERBUFFER: glDeleteRenderbuffers(1, &name); return;
     case K_PROGRAM: glDeleteProgram(name); return;
@@ -294,8 +319,8 @@ static void delete(context_t *c, int kind, u32 name)
     }
 }
 
-/* The target has the pixels that the page counts. */
-static bool exact(const context_t *c) { return c->framebuffer || (c->w == c->cw && c->h == c->ch); }
+/* What is read has the pixels that the page counts. */
+static bool exact(const context_t *c) { return c->reading || (c->w == c->cw && c->h == c->ch); }
 
 /* RGBA of a part, the lowest row first; `to` is empty, and stays so outside. */
 static bool pixels(context_t *c, int x, int y, int w, int h, u32 *to)
@@ -394,8 +419,12 @@ static void one(context_t *c, int op, const value_t *v)
         glBindBuffer(v[0].i, v[1].u);
         return;
     case C_FRAMEBUFFER:
+        if (v[0].i != GL_FRAMEBUFFER && !(c->es && (v[0].i == GL_DRAW_FRAMEBUFFER || v[0].i == GL_READ_FRAMEBUFFER)))
+            return fail(c, GL_INVALID_ENUM);
         glBindFramebuffer(v[0].i, v[1].u);
-        if (v[0].i == GL_FRAMEBUFFER) {
+        if (v[0].i != GL_DRAW_FRAMEBUFFER)
+            c->reading = v[1].u;
+        if (v[0].i != GL_READ_FRAMEBUFFER) {
             c->framebuffer = v[1].u;
             place(c, c->viewport, glViewport);
             place(c, c->box, glScissor);
@@ -449,17 +478,20 @@ static void one(context_t *c, int op, const value_t *v)
     case C_ELEMENTS: draw(c, v[0].i, 0, v[1].i, v[2].i ? v[2].i : -1, v[3].u, 1); return;
     case C_ELEMENTS_ALL: draw(c, v[0].i, 0, v[1].i, v[2].i ? v[2].i : -1, v[3].u, v[4].i); return;
     case C_FB_RENDERBUFFER:
-        if (!c->framebuffer)
+        if (!(v[0].i == GL_READ_FRAMEBUFFER ? c->reading : c->framebuffer))
             return fail(c, GL_INVALID_OPERATION);
         glFramebufferRenderbuffer(v[0].i, v[1].i, v[2].i, v[3].u);
         return;
     case C_FB_TEXTURE:
-        if (!c->framebuffer)
+        if (!(v[0].i == GL_READ_FRAMEBUFFER ? c->reading : c->framebuffer))
             return fail(c, GL_INVALID_OPERATION);
         glFramebufferTexture2D(v[0].i, v[1].i, v[2].i, v[3].u, v[4].i);
         return;
     case C_FRONT: glFrontFace(v[0].i); return;
-    case C_MIPMAP: glGenerateMipmap(v[0].i); return;
+    case C_MIPMAP:
+        fine(c);
+        do glGenerateMipmap(v[0].i); while (more_memory(c));
+        return;
     case C_LINE: glLineWidth(v[0].f); return;
     case C_LINK: glLinkProgram(v[0].u); return;
     case C_STORE:                /* for upload() */
@@ -471,6 +503,8 @@ static void one(context_t *c, int op, const value_t *v)
     case C_OFFSET: glPolygonOffset(v[0].f, v[1].f); return;
     case C_STORAGE: {
         int f = v[1].i == 0x8056 || v[1].i == 0x8057 ? GL_RGBA8 : v[1].i;    /* 4444 and 5551: more is allowed */
+        if (c->es && f == 0x81A6)  /* DEPTH_COMPONENT24 */
+            f = GL_DEPTH24_STENCIL8;
         glRenderbufferStorage(v[0].i, f, v[2].i, v[3].i);
         return;
     }
@@ -649,7 +683,7 @@ static void upload(context_t *c, bool part, const i32 *v, const u8 *s, size_t n,
     cz_free(own);
 }
 
-static void data(context_t *c, int kind, bool given, const char *s, size_t n, const i32 *v)
+static void data_once(context_t *c, int kind, bool given, const char *s, size_t n, const i32 *v)
 {
     switch (kind) {
     case DATA_BUFFER:            /* target, usage, and the size if there are no bytes */
@@ -683,6 +717,12 @@ static void data(context_t *c, int kind, bool given, const char *s, size_t n, co
     case DATA_TEXTURE: upload(c, false, v, (const u8 *)s, n, given); return;
     case DATA_TEXTURE_PART: upload(c, true, v, (const u8 *)s, n, given); return;
     }
+}
+
+static void data(context_t *c, int kind, bool given, const char *s, size_t n, const i32 *v)
+{
+    fine(c);
+    do data_once(c, kind, given, s, n, v); while (more_memory(c));
 }
 
 /* ---- answers ---- */
@@ -787,10 +827,10 @@ static void value(u32 program, int at, web_reply_t *out)
 
 /* Extra commands share ASK's synchronous flush and context selection.
  * Numeric fields travel separately from names and binary uploads. */
-enum { ES_STORAGE2, ES_STORAGE3, ES_DRAWS, ES_READ_BUFFER, ES_BIND_SAMPLER, ES_SAMPLER_I, ES_SAMPLER_F, ES_SAMPLER_GET, ES_BASE, ES_RANGE, ES_INDEXED, ES_BLOCK_AT, ES_BLOCK_BIND, ES_BLOCK_NAME, ES_BLOCK_PARAM, ES_UNIFORM_INDEX, ES_UNIFORM_PARAM, ES_TF_BIND, ES_TF_VARYINGS, ES_TF_START, ES_TF_PAUSE, ES_TF_RESUME, ES_TF_END, ES_TF_GET };
+enum { ES_STORAGE2, ES_STORAGE3, ES_DRAWS, ES_READ_BUFFER, ES_BIND_SAMPLER, ES_SAMPLER_I, ES_SAMPLER_F, ES_SAMPLER_GET, ES_BASE, ES_RANGE, ES_INDEXED, ES_BLOCK_AT, ES_BLOCK_BIND, ES_BLOCK_NAME, ES_BLOCK_PARAM, ES_UNIFORM_INDEX, ES_UNIFORM_PARAM, ES_TF_BIND, ES_TF_VARYINGS, ES_TF_START, ES_TF_PAUSE, ES_TF_RESUME, ES_TF_END, ES_TF_GET, ES_BLIT };
 static void es_command(context_t *c, int op, const char *s, size_t sn, const i32 *v, int n, web_reply_t *out)
 {
-    static const u8 arity[] = {5,6,5,1,2,3,3,2,3,5,2,1,3,2,3,1,3,2,3,1,0,0,0,2};
+    static const u8 arity[] = {5,6,5,1,2,3,3,2,3,5,2,1,3,2,3,1,3,2,3,1,0,0,0,2,10};
     if (!c->es || (unsigned)op >= CZ_ARRAY_SIZE(arity) || n != arity[op])
         return fail(c, GL_INVALID_OPERATION);
     int k = 0;
@@ -806,8 +846,11 @@ static void es_command(context_t *c, int op, const char *s, size_t sn, const i32
         if (v[3] < 1 || v[3] > SIDE || v[4] < 1 || v[4] > SIDE || depth < 1 || depth > 256)
             return fail(c, GL_INVALID_VALUE);
         if ((size_t)v[3]*v[4]*depth > PAYLOAD / 4) return fail(c, GL_OUT_OF_MEMORY);
-        if (op == ES_STORAGE2) glTexStorage2D(v[0],v[1],v[2],v[3],v[4]);
-        else glTexStorage3D(v[0],v[1],v[2],v[3],v[4],depth);
+        fine(c);
+        do {
+            if (op == ES_STORAGE2) glTexStorage2D(v[0],v[1],v[2],v[3],v[4]);
+            else glTexStorage3D(v[0],v[1],v[2],v[3],v[4],depth);
+        } while (more_memory(c));
         return;
     }
     case ES_DRAWS:
@@ -889,6 +932,16 @@ static void es_command(context_t *c, int op, const char *s, size_t sn, const i32
             if (end) cur = end + 1;
         }
         glTransformFeedbackVaryings(v[0], v[1], names, v[2]);
+        return;
+    }
+    case ES_BLIT: {
+        i32 at[8];
+        for (int i = 0; i < 8; i++) {   /* the canvas may have a smaller target than the page counts */
+            bool to = i > 3, whole = to ? c->framebuffer != 0 : c->reading != 0;
+            at[i] = whole ? v[i] : i & 1 ? up(c, v[i]) : across(c, v[i]);
+        }
+        if (begin_frame(c, 0))
+            glBlitFramebuffer(at[0], at[1], at[2], at[3], at[4], at[5], at[6], at[7], (u32)v[8], v[9]);
         return;
     }
     case ES_TF_START: glBeginTransformFeedback(v[0]); return;
@@ -1143,7 +1196,7 @@ static int start(const i32 *a, const char *s, size_t sn)
         c->rgba = NULL;
         return -1;
     }
-    cz_gl_set_limits(c->gl, PAYLOAD, OBJECTS);
+    cz_gl_set_limits(c->gl, c->budget = FIRST, OBJECTS);
     cz_gl_buffers_only(c->gl);
     c->cw = more[0], c->ch = more[1];
     c->viewport[2] = c->box[2] = c->cw;
@@ -1181,10 +1234,10 @@ static bool resize(context_t *c, const i32 *v)
     place(c, c->viewport, glViewport);
     place(c, c->box, glScissor);
     u32 f = c->framebuffer;
-    if (f) glBindFramebuffer(GL_FRAMEBUFFER, c->framebuffer = 0);
+    if (f) glBindFramebuffer(GL_DRAW_FRAMEBUFFER, c->framebuffer = 0);
     if (begin_frame(c, 0))
         clear_all(c);
-    if (f) glBindFramebuffer(GL_FRAMEBUFFER, c->framebuffer = f);
+    if (f) glBindFramebuffer(GL_DRAW_FRAMEBUFFER, c->framebuffer = f);
     return other;
 }
 
