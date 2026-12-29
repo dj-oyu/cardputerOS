@@ -76,7 +76,7 @@ typedef struct {
     u8 from[32];
     sl_native_t *native, *sprite;
 #ifndef CZ_USER_LIB
-    sl_native_t *mrt[3];
+    sl_native_t *mrt[3], *hdr, *sample_mask;
     unsigned mrt_failed;
 #endif
     bool sprite_tried;
@@ -336,6 +336,8 @@ static void sg_free_binary(sg_binary *b)
     cz_free(b->linked_sources);
 #else
     for (int i = 0; i < 3; ++i) cz_free(b->mrt[i]);
+    cz_free(b->hdr);
+    gl_release(b->sample_mask, false);
 #endif
     cz_free(b->native);
     cz_free(b->sprite);
@@ -764,7 +766,7 @@ void glLinkProgram(unsigned id)
 #ifndef CZ_USER_LIB
     /* A missed optimization must leave a valid CPU executable. */
     if (b->fs.stage &&
-        !cz_is_emulated() && b->vs.stage->layout.attr_slots <= 8 &&
+        !cz_is_emulated() && b->vs.stage->layout.attr_slots <= 32 &&
         b->vs.stage->layout.vary_slots <= 8 && !b->fs.stage->layout.point_coord) {
         sl_native_t *n = cz_calloc(1, sizeof(*n));
         if (n && sg_build_native(p, b, n)) b->native = n;

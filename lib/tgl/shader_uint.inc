@@ -81,9 +81,62 @@ static i32 ui_div(uint_ir_t *u, i32 x, u32 d, bool mod)
     return ui_op(u, SL_USUB, x, prod);
 }
 
+/* ITOF is signed. Convert at most 24 significant bits and add the
+ * scale to the binary32 exponent. Explicit nearest-even rounding also
+ * handles 0xffffffff rounding up to 2^32. The exponent of x >> 8 is
+ * exact because the shifted value is always representable. */
+static i32 ui_float(uint_ir_t *u, i32 x)
+{
+    i32 hi = ui_op(u, SL_USHR, x, ui_const(u, 8));
+    i32 exp = ui_op(u, SL_USHR, ui_op(u, SL_ITOF, hi, 0), ui_const(u, 23));
+    i32 n = ui_op(u, SL_USUB, exp, ui_const(u, 127 + 23 - 8));
+    /* Clamp negative shifts to zero using the sign bit. */
+    i32 neg = ui_op(u, SL_USHR, n, ui_const(u, 31));
+    i32 shift = ui_op(u, SL_AND, n, ui_op(u, SL_USUB, neg, ui_const(u, 1)));
+    i32 one = ui_reg(u, ui_const(u, 1));
+    i32 unit = ui_op(u, SL_USHL, one, shift);
+    i32 half = ui_op(u, SL_USHR, unit, one);
+    i32 mant = ui_op(u, SL_USHR, x, shift);
+    i32 lo = ui_op(u, SL_AND, x, ui_op(u, SL_USUB, unit, one));
+    i32 odd = ui_op(u, SL_AND, mant, one);
+    i32 bias = ui_op(u, SL_IADD, ui_op(u, SL_USUB, half, one), odd);
+    i32 carry = ui_op(u, SL_USHR, ui_op(u, SL_IADD, lo, bias), shift);
+    /* When shift is zero the mantissa is exact and bias may underflow. */
+    carry = ui_op(u, SL_AND, carry, ui_op(u, SL_USUB, unit, one));
+    i32 rounded = ui_op(u, SL_IADD, mant, carry);
+    i32 scale = ui_op(u, SL_USHL, shift, ui_const(u, 23));
+    return ui_op(u, SL_IADD, ui_op(u, SL_ITOF, rounded, 0), scale);
+}
+
 static void sl_uint_done(sl_prog_t *p)
 {
     if (p->ins) cz_free(p->ins);
+}
+
+/* Expansion changes instruction indices but not the nesting of control
+ * regions. Pair the endpoints again for live-range analysis, and charge
+ * the unrolled divider against the existing per-invocation loop budget. */
+static bool ui_relocate(sl_prog_t *p)
+{
+    u32 open[64], depth = 0;
+    u64 trips = 1, divide_cost = 0, outer[64];
+    for (u32 i=0; i<p->nraw; ++i) {
+        sl_ins_t *s = p->raw + i;
+        if (s->op == SL_LOOP || s->op == SL_SKIP) {
+            if (depth == 64) return false;
+            open[depth] = i;
+            outer[depth++] = trips;
+            if (s->op == SL_LOOP) trips = CZ_MIN(trips * (u64)s->c, 1u << 24);
+        } else if (s->op == SL_ENDLOOP || s->op == SL_ENDSKIP) {
+            if (!depth) return false;
+            s->b = open[--depth];
+            p->raw[s->b].b = i;
+            trips = outer[depth];
+        } else if (s->op == SL_UDIV) {
+            divide_cost += 280 * trips;
+        }
+    }
+    return !depth && divide_cost + sl_cost(p->raw, p->nraw) <= SL_MAX_COST;
 }
 
 static bool sl_uint_lower(const sl_prog_t *p, sl_prog_t *dst)
@@ -95,16 +148,15 @@ static bool sl_uint_lower(const sl_prog_t *p, sl_prog_t *dst)
     for (u32 i=0; i<p->nraw; ++i) {
         const sl_ins_t *s = &p->raw[i];
         if (s->op >= SL_LOOP && s->op <= SL_ENDSKIP) flow = true;
+        if (s->op == SL_UTOF) extra += 26;
         if (s->op == SL_UMUL || (s->op >= SL_ULT && s->op <= SL_UMAX)) extra += 16;
         if (s->op == SL_UDIV || s->op == SL_UMOD) {
-            if (s->b >= 0) return false;
             extra += 40;
         }
         if (extra > 4096) return false;
     }
     if (!extra) return true;
-    /* No relocation of branch targets in this straight-line pass. */
-    if (flow || p->nraw > 4096 || p->nk > 4096) return false;
+    if (p->nraw > 4096 || p->nk > 4096) return false;
     uint_ir_t u = {.dst=dst,.end=p->nraw+extra,.kend=p->nk+extra};
     dst->ins = cz_malloc(u.end*sizeof(sl_ins_t) + u.kend*sizeof(u32));
     if (!dst->ins) return false;
@@ -112,13 +164,39 @@ static bool sl_uint_lower(const sl_prog_t *p, sl_prog_t *dst)
     dst->k = (u32 *)(dst->raw + u.end);
     if (p->nk) memcpy(dst->k, p->k, p->nk*sizeof(u32));
     dst->nraw = 0;
+    i32 dividend = 0, divisor = 0, quotient = -1;
     for (u32 i=0; i<p->nraw; ++i) {
         sl_ins_t s = p->raw[i];
-        if (s.op == SL_UMUL || s.op == SL_UDIV || s.op == SL_UMOD ||
+        /* A branch can skip a prior division. Loop-carried values can
+         * also redefine either operand without changing its IR number. */
+        if ((s.op >= SL_LOOP && s.op <= SL_ENDSKIP) ||
+            (s.d >= 0 && (s.d == dividend || s.d == divisor))) quotient = -1;
+        if (s.op == SL_UTOF) {
+            i32 result = ui_float(&u, ui_reg(&u, s.a));
+            s = (sl_ins_t){.op=SL_MOV,.d=s.d,.a=result};
+        } else if (s.op == SL_UMUL || s.op == SL_UDIV || s.op == SL_UMOD ||
             (s.op >= SL_ULT && s.op <= SL_UMAX)) {
             i32 x = ui_reg(&u, s.a), r;
             if (s.op == SL_UDIV || s.op == SL_UMOD) {
-                r = ui_div(&u, x, p->k[~s.b], s.op == SL_UMOD);
+                if (s.b < 0) r = ui_div(&u, x, p->k[~s.b], s.op == SL_UMOD);
+                else {
+                    /* Use one restoring division for a quotient/remainder
+                     * pair. Retain SSA IDs, not physical registers. */
+                    if (quotient < 0 || dividend != s.a || divisor != s.b) {
+                        dividend = s.a;
+                        divisor = s.b;
+                        quotient = ui_op(&u, SL_UDIV, x, divisor);
+                    }
+                    r = quotient;
+                    if (s.op == SL_UMOD) {
+                        i32 prod = ui_product(&u, quotient, divisor, false);
+                        i32 rem = ui_op(&u, SL_USUB, x, prod);
+                        if (dst->nraw >= u.end) { sl_uint_done(dst); return false; }
+                        r = dst->nv++;
+                        dst->raw[dst->nraw++] = (sl_ins_t){.op=SL_SEL,.cc=SL_ZC,.d=r,
+                            .a=divisor,.b=rem,.c=ui_const(&u,0)};
+                    }
+                }
             } else {
                 i32 y = ui_reg(&u, s.b);
                 if (s.op == SL_UMUL) r = ui_product(&u, x, y, false);
@@ -141,5 +219,6 @@ static bool sl_uint_lower(const sl_prog_t *p, sl_prog_t *dst)
         if (u.failed || dst->nraw >= u.end) { sl_uint_done(dst); return false; }
         dst->raw[dst->nraw++] = s;
     }
+    if (flow && !ui_relocate(dst)) { sl_uint_done(dst); return false; }
     return true;
 }

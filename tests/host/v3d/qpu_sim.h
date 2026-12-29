@@ -47,6 +47,7 @@ typedef struct {
     float           vary_c[8][16];  /* its C, in r5 from the next instruction on  */
     int             payload;        /* 0: W = 1, Z = 0.5                          */
     float           w[16], z[16];
+    uint32_t        x_pixel[16], y_pixel[16]; /* top-down, before center offset */
     uint32_t        dst[16];        /* the tile buffer's colours (TLB colour load) */
     /* one TMU lookup of 16 lanes with the two configuration words */
     void          (*tmu)(void *ctx, const float s[16], const float t[16], const uint32_t p[2], uint32_t out[16]);
@@ -258,6 +259,8 @@ static inline int qsim_run_perf(qsim_t *s, uint64_t max_instructions, qperf_t *p
                     for (int l = 0; l < 16; l++) va[l].u = s->vpm[vr_addr][l];
                     vr_addr++;
                     vr_left--;
+                } else if (raddr_a == 41u) {
+                    for (int l = 0; l < 16; l++) va[l].u = s->x_pixel[l];
                 } else if (raddr_a == 35u) {
                     if (vary_pos >= 8u)
                         QSIM_FAIL("pc %u: more than 8 varyings", pc);
@@ -282,6 +285,8 @@ static inline int qsim_run_perf(qsim_t *s, uint64_t max_instructions, qperf_t *p
                         QSIM_FAIL("pc %u: uniform %u too soon or past the stream", pc, unif_pos);
                     for (int l = 0; l < 16; l++) vb[l].u = s->unif[unif_pos];
                     unif_pos++;
+                } else if (raddr_b == 41u) {
+                    for (int l = 0; l < 16; l++) vb[l].u = s->y_pixel[l];
                 } else if (raddr_b == 35u) {
                     if (vary_pos >= 8u)
                         QSIM_FAIL("pc %u: more than 8 varyings", pc);

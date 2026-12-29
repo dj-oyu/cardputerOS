@@ -2366,11 +2366,14 @@ webgltest texnative     # 300 KiB base image, six filters and cube faces
 webgltest budget        # default and raised payload limits for a 512-pixel cube
 webgltest es            # matrix attributes, uniform blocks and transform feedback
 webgltest uint          # high-bit unsigned arithmetic, UBO inputs and bit casts
-webgltest mrt           # time four colour outputs, check attachment selection and readback
+webgltest mrt           # time four colour targets with and without depth and blending
 webgltest formats       # volume and array mip sampling with R8 and RG16F
 webgltest storage       # texture storage, sampler objects and draw buffers
 webgltest fast          # check automatic rectangle routing, texture edits and VBO ordering
 webgltest sweep         # 36 offscreen rendering cases, timings in microseconds (see modules/webgl.md)
+webgltest lines         # compare independent lines, strip and loop
+webgltest wide          # compare instanced and per-vertex matrices
+webgltest zs            # compare stencil, MSAA and retained sample masks
 webgltest native        # compare CPU and QPU colour and depth, including gradients, uint, float textures and uniform indexing
 webgltest cube          # 50 rotating frames with context teardown and memory checks
 v3d gltest pipeline     # graphics and compute smoke test

@@ -3,10 +3,12 @@
  * The coordinate program drops the varying expressions and their uniforms. */
 #include "shader_native.h"
 #include "../../drivers/vc/v3d_vs_shader.h"
+#include "../../drivers/vc/v3d_feedback.h"
 #include <cz/mem.h>
 #include <cz/v3d.h>
 #include <string.h>
 #include "shader_uint.inc"
+#include "shader_divide.inc"
 
 enum { ATTRS = 8, VARYINGS = 8, MAX_VALUES = 4096 };
 
@@ -164,6 +166,10 @@ static bool expression(qpu_asm_t *a, const sl_prog_t *p, const value_t *v,
         unsigned op = s->op == SL_USUB ? QPU_OP_ADD_SUB :
                       s->op == SL_USHL ? QPU_OP_ADD_SHL : QPU_OP_ADD_SHR;
         qx_alu(a, false, op, QPU_COND_ALWAYS, false, dst, x, y);
+    } else if (s->op == SL_UDIV) {
+        QX_MOV(QR_R0, x);
+        QX_MOV(QR_R2, y);
+        qpu_divide(a, dst);
     } else if (s->op == SL_UMUL) {
         qx_alu(a, true, QPU_OP_MUL_MUL24, QPU_COND_ALWAYS, false, dst, x, y);
     } else if (s->op == SL_FMUL) {
@@ -203,12 +209,21 @@ static void screen(qpu_asm_t *a)
     QX_MOV(QR_VPM_WR, QR_R4);
 }
 
+/* The VPM read setup encodes 1..16 rows. A second request may
+ * follow only after the first FIFO has been drained. */
+static int input_reg(unsigned row)
+{
+    return row < 16 ? QRA(16+row) : QRB(row);
+}
+
 static bool build(const sl_prog_t *p, const sl_stage_t *s, value_t *v,
-                  sl_native_code_t *out, bool coord, bool sprites)
+                  sl_native_code_t *out, bool coord, bool sprites, const u8 rows[32], int inputs)
 {
     out->words = out->count = 0;
     memset(v, 0, p->nv * sizeof(*v));
-    if (sprites && !mark(p, v, s->point_size, p->nraw + 1)) return false;
+    bool feedback = !rows;
+    unsigned fifo_limit = SL_NATIVE_INPUTS - (sprites || feedback ? 4u : 2u);
+    if ((sprites || feedback) && !mark(p, v, s->point_size, p->nraw + 1)) return false;
     u32 outputs = 4 + (coord ? 0 : s->vary_slots);
     for (u32 k = 0; k < outputs; k++) {
         i32 id = k < 4 ? s->position[k] : s->outputs[k-4];
@@ -243,12 +258,24 @@ static bool build(const sl_prog_t *p, const sl_stage_t *s, value_t *v,
     qpu_asm_t *a = &asm_buf;
     /* Sprite corner offsets occupy the final two rows. Ordinary triangles
      * need only the interface's actual attribute slots, even for padded VBOs. */
-    int inputs = sprites ? ATTRS : (s->attr_slots ? (int)s->attr_slots : 1);
-    QX_LDU(QR_VR_SETUP, v3d_vpm_setup(inputs, 0));
-    QX_LDU(QR_VW_SETUP, v3d_vpm_setup(0, 0));
-    QX_LDU(QRA(5), 0xffffu);
-    for (int j = 0; j < inputs; j++) QX_MOV(QRA(16+j), QR_VPM_RD);
+    if (feedback) v3d_tf_load(a, inputs);
     u16 until[64] = {0};
+    for (int base = 0; base < inputs; base += 16) {
+        int n = CZ_MIN(16, inputs-base);
+        QX_LDU(QR_VR_SETUP, v3d_vpm_setup(n, base));
+        if (!base) {
+            QX_LDU(QR_VW_SETUP, v3d_vpm_setup(0, 0));
+            QX_LDU(QRA(5), 0xffffu);
+        } else {
+            qa_nop(a, QPU_SIG_NONE);
+            qa_nop(a, QPU_SIG_NONE);
+        }
+        for (int j = base; j < base+n; ++j) {
+            int r = input_reg(j);
+            until[r - QR_RA_BASE] = 0xffff;
+            QX_MOV(r, QR_VPM_RD);
+        }
+    }
     for (u32 i = 0; i < p->nraw; i++) {
         const sl_ins_t *ins = &p->raw[i];
         if (ins->op == SL_ALPHA || ins->op == SL_COLOR || ins->op == SL_NOP) continue;
@@ -257,15 +284,22 @@ static bool build(const sl_prog_t *p, const sl_stage_t *s, value_t *v,
         if (result->reg || a->n >= a->cap) return false;
         if (ins->op == SL_VARY) {
             if (ins->a < 4 || (u32)ins->a - 4 >= s->attr_slots) return false;
-            result->reg = QRA(16 + ins->a - 4);
-            continue;
+            if (feedback || rows[ins->a - 4] < 32) {
+                result->reg = input_reg(feedback ? ins->a - 4 : rows[ins->a - 4]);
+                continue;
+            }
         }
         int reg = alloc_reg(until, i + 1, result->last);
         if (reg < 0) return false;
-        if (ins->op == SL_UNIF || result->pick) {
-            if (out->count >= SL_NATIVE_INPUTS-(sprites ? 4u : 2u)) return false;
+        if (ins->op == SL_VARY) {
+            if (out->count >= fifo_limit) return false;
+            out->input[out->count++] = SL_NATIVE_INSTANCE + ins->a - 4;
+            QX_MOV(reg, QX_USRC);
+        } else if (ins->op == SL_UNIF || result->pick) {
+            if (out->count >= fifo_limit) return false;
             if (!result->pick && (u32)ins->a >= p->uniforms) return false;
             if (result->gather) {
+                if (feedback) return false; /* no TMU bus tokens in a feedback job */
                 int selector = v[result->gather - 1].reg;
                 if (!selector) return false;
                 out->input[out->count++] = SL_NATIVE_GATHER + result->pick - 1;
@@ -283,6 +317,19 @@ static bool build(const sl_prog_t *p, const sl_stage_t *s, value_t *v,
         i32 id = k < 4 ? s->position[k] : s->outputs[k-4];
         if (id >= 0 && !v[id].reg) return false;
     }
+    if (feedback) {
+        /* Capture clip coordinates before division and preserve lane
+         * order, including points outside the viewport and duplicate IDs. */
+        for (int k = 0; k < 4; ++k) move_value(a, p, v, QR_VPM_WR, s->position[k]);
+        move_value(a, p, v, QR_VPM_WR, s->point_size);
+        for (u32 k = 0; k < s->vary_slots; ++k)
+            move_value(a, p, v, QR_VPM_WR, s->outputs[k]);
+        v3d_tf_store(a, 5 + s->vary_slots);
+        v3d_vs_emit_end(a);
+        if (a->n > a->cap) return false;
+        out->words = a->n;
+        return true;
+    }
     for (int k = 0; k < 4; k++) move_value(a, p, v, QRB(4+k), s->position[k]);
     if (sprites) {
         /* The final two attributes are signed corner offsets. Expand in clip
@@ -298,7 +345,7 @@ static bool build(const sl_prog_t *p, const sl_stage_t *s, value_t *v,
         out->input[out->count++] = SL_NATIVE_INV_W;
         out->input[out->count++] = SL_NATIVE_INV_H;
         for (int j = 0; j < 2; ++j) {
-            QX_MUL(QR_R1, QR_R2, QRA(22+j));
+            QX_MUL(QR_R1, QR_R2, input_reg(inputs-2+j));
             QX_MUL(QR_R1, QR_R1, QX_USRC);
             QX_A(FADD, QRB(4+j), QRB(4+j), QR_R1);
         }
@@ -312,9 +359,9 @@ static bool build(const sl_prog_t *p, const sl_stage_t *s, value_t *v,
     if (!coord)
         for (u32 k = 0; k < s->vary_slots; k++) move_value(a, p, v, QR_VPM_WR, s->outputs[k]);
     if (!coord && sprites) {
-        QX_A(FADD, QR_R0, QRA(22), QX_SIMM(QPU_SIMM_1_0));
+        QX_A(FADD, QR_R0, input_reg(inputs-2), QX_SIMM(QPU_SIMM_1_0));
         QX_MUL(QR_VPM_WR, QR_R0, QX_SIMM(QPU_SIMM_0_5));
-        QX_A(FSUB, QR_R0, QX_SIMM(QPU_SIMM_1_0), QRA(23));
+        QX_A(FSUB, QR_R0, QX_SIMM(QPU_SIMM_1_0), input_reg(inputs-1));
         QX_MUL(QR_VPM_WR, QR_R0, QX_SIMM(QPU_SIMM_0_5));
     }
     v3d_vs_emit_end(a);
@@ -324,14 +371,14 @@ static bool build(const sl_prog_t *p, const sl_stage_t *s, value_t *v,
 }
 
 /* The common scheduler preserves the VPM and uniform FIFOs and the
- * SFU latencies. It may expand a stream to V3D_QS_MAX_WORDS, larger than
- * the linked shader record. Never schedule into the record directly. */
+ * SFU latencies. Pack into scratch space to keep the shorter of the
+ * original program and the scheduled result. */
 static void pack_vertex(sl_native_code_t *out, u64 *scratch)
 {
     /* Direct TMU_S consumes a uniform in the address instruction itself.
      * The texture scheduler expects paired T,S writes. */
     for (u32 i = 0; i < out->count; ++i)
-        if (out->input[i] >= SL_NATIVE_GATHER) return;
+        if (out->input[i] >= SL_NATIVE_GATHER && out->input[i] < SL_NATIVE_HDR) return;
     memcpy(scratch, out->code, out->words * sizeof(*scratch));
     u32 packed = cz_v3d_pack(scratch, out->words);
     if (packed && packed < out->words) {
@@ -340,18 +387,63 @@ static void pack_vertex(sl_native_code_t *out, u64 *scratch)
     }
 }
 
-static bool vertex_ir(const sl_prog_t *p, const sl_stage_t *s, sl_native_t *out, bool sprites)
+bool sl_native_feedback(const sl_prog_t *p, const sl_stage_t *s, sl_native_code_t *out)
 {
-    if (!p || !s || !out || !s->vertex || p->uniforms > SL_VERTEX_UNIFORMS || s->attr_slots > ATTRS ||
+    if (!p || !s || !out || !s->vertex || p->uniforms > SL_VERTEX_UNIFORMS ||
+        s->attr_slots > 32 || s->vary_slots > 32) return false;
+    sl_prog_t lowered;
+    if (s->integer_ops) {
+        if (!sl_uint_lower(p, &lowered)) return false;
+        p = &lowered;
+    }
+    bool ok = false;
+    if (p->nv <= MAX_VALUES && p->nraw <= MAX_VALUES) {
+        value_t *v = cz_malloc(CZ_MAX(1u, p->nv) * sizeof(*v));
+        if (v) {
+            ok = build(p, s, v, out, false, false, NULL, CZ_MAX(1u, s->attr_slots));
+            cz_free(v);
+        }
+    }
+    if (s->integer_ops) sl_uint_done(&lowered);
+    return ok;
+}
+
+static bool vertex_ir(const sl_prog_t *p, const sl_stage_t *s, sl_native_t *out, bool sprites, bool full)
+{
+    if (!p || !s || !out || !s->vertex || p->uniforms > SL_VERTEX_UNIFORMS || s->attr_slots > 32 || s->nattr > 8 ||
         s->vary_slots > VARYINGS || p->nv > MAX_VALUES || p->nraw > MAX_VALUES) return false;
-    if (sprites && (s->attr_slots > ATTRS-2 || s->vary_slots > VARYINGS-2)) return false;
+    if (sprites && s->vary_slots > VARYINGS-2) return false;
+    /* Prefer an eight-row VPM record. Move whole matrix attributes,
+     * then trailing fields, into the CS/VS FIFOs as needed. The draw
+     * path verifies the actual divisor of each column before submission. */
+    u8 rows[32];
+    unsigned limit = (full ? 32 : ATTRS) - (sprites ? 2 : 0), left = s->attr_slots;
+    if (full && left > limit) return false;
+    u32 mask = 0;
+    for (int pass = 0; pass < 2 && left > limit; ++pass) {
+        for (u32 i = s->nattr; i && left > limit; --i) {
+            const sl_field_t *f = &s->attr[i-1];
+            bool matrix = f->type >= 0x8b5a && f->type <= 0x8b5c;
+            if (matrix != (pass == 0)) continue;
+            unsigned end = i == s->nattr ? s->attr_slots : s->attr[i].offset;
+            if (end > s->attr_slots || f->offset >= end) return false;
+            for (unsigned j = f->offset; j < end; ++j) mask |= 1u << j;
+            left -= end - f->offset;
+        }
+    }
+    unsigned packed = 0;
+    for (unsigned j = 0; j < s->attr_slots; ++j)
+        rows[j] = mask & (1u << j) ? 255 : packed++;
+    if (packed > limit) return false;
+    out->instance_mask = mask;
+    out->attribute_words = sprites ? CZ_MAX((unsigned)ATTRS, packed+2) : (packed ? packed : 1);
     _Static_assert((unsigned)SL_VERTEX_UNIFORMS == SL_NATIVE_VERTEX_WORDS, "VS uniform layout");
     value_t *v = cz_malloc(CZ_MAX(1u, p->nv) * sizeof(*v));
     if (!v) return false;
-    bool ok = build(p, s, v, &out->cs, true, sprites) && build(p, s, v, &out->vs, false, sprites);
+    bool ok = build(p, s, v, &out->cs, true, sprites, rows, out->attribute_words) &&
+              build(p, s, v, &out->vs, false, sprites, rows, out->attribute_words);
     cz_free(v);
     out->sprites = sprites;
-    out->attribute_words = sprites ? ATTRS : (s->attr_slots ? s->attr_slots : 1);
     if (ok) {
         out->vary = s->vary_slots + (sprites ? 2 : 0);
         _Static_assert(SL_NATIVE_WORDS <= V3D_QS_MAX_WORDS, "vertex scratch capacity");
@@ -365,22 +457,29 @@ static bool vertex_ir(const sl_prog_t *p, const sl_stage_t *s, sl_native_t *out,
     return ok;
 }
 
-static bool vertex(const sl_prog_t *p, const sl_stage_t *s, sl_native_t *out, bool sprites)
+static bool vertex(const sl_prog_t *p, const sl_stage_t *s, sl_native_t *out, bool sprites, bool full)
 {
-    if (!p || !s || !s->integer_ops) return vertex_ir(p, s, out, sprites);
+    if (!p || !s || !s->integer_ops) return vertex_ir(p, s, out, sprites, full);
     sl_prog_t lowered;
     if (!sl_uint_lower(p, &lowered)) return false;
-    bool ok = vertex_ir(&lowered, s, out, sprites);
+    bool ok = vertex_ir(&lowered, s, out, sprites, full);
     sl_uint_done(&lowered);
     return ok;
 }
 
 bool sl_native_vertex(const sl_prog_t *p, const sl_stage_t *s, sl_native_t *out)
 {
-    return vertex(p, s, out, false);
+    return vertex(p, s, out, false, false) ||
+           (s && s->attr_slots > ATTRS && vertex(p, s, out, false, true));
 }
 
 bool sl_native_sprite(const sl_prog_t *p, const sl_stage_t *s, sl_native_t *out)
 {
-    return vertex(p, s, out, true);
+    return vertex(p, s, out, true, false) ||
+           (s && s->attr_slots > ATTRS-2 && vertex(p, s, out, true, true));
+}
+
+bool sl_native_vertex_vpm(const sl_prog_t *p, const sl_stage_t *s, sl_native_t *out, bool sprites)
+{
+    return vertex(p, s, out, sprites, true);
 }

@@ -6,7 +6,7 @@ from czlib import test
 def webgl(ctx):
     with ctx.guest("webgl") as g:
         g.boot(15)
-        for case in ("es", "derivatives", "samplers", "uniforms", "float", "uint", "mrt", "formats", "storage", "budget", "passes", "texnative"):
+        for case in ("es", "zs", "wide", "lines", "derivatives", "samplers", "uniforms", "float", "uint", "mrt", "formats", "storage", "budget", "passes", "texnative"):
             g.cmd(f"webgltest {case}", timeout=45, expect=f"webgltest {case} PASS stage=0")
         g.cmd("webgltest fast", timeout=65, expect="fast reference cases=16 failed=0")
         g.cmd("webgltest", expect="webgltest PASS stage=0 error=0")

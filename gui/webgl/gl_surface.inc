@@ -19,6 +19,41 @@ static void fill565_span(u16 *dst, int n, u16 col)
     for (int i = 0; i < n; ++i) dst[i] = col;
 }
 
+static u64 image_serial;
+
+/* Clear all representations together. Reconstructing bottom-up RGBA via
+ * texture_commit would reread every non-cacheable RGB565 pixel. */
+static bool clear_rgba_targets(gl_texture_t *t, int n, u16 col, u8 low, const u8 rgba[4])
+{
+    unsigned mask = tex_draw_mask(t);
+    if (!mask) return false;
+    for (unsigned slots = mask; slots; slots &= slots-1) {
+        unsigned k = __builtin_ctz(slots);
+        gl_image_t *im = tex_slot(t, t->framebuffer, k);
+        if (!t->fb[t->framebuffer].slot[k].tex || im->format != GL_RGBA ||
+            im->bytes != 4 || !im->low || !im->alpha || !im->dma || !im->rgba ||
+            im->w * im->h != n) return false;
+    }
+    u32 word;
+    memcpy(&word, rgba, sizeof word);
+    for (; mask; mask &= mask-1) {
+        unsigned k = __builtin_ctz(mask);
+        gl_image_t *im = tex_slot(t, t->framebuffer, k);
+        fill565_span(im->dma, n, col);
+        memset(im->alpha, rgba[3], n);
+        memset(im->low, low, n);
+        int i = 0;
+#ifdef __ARM_NEON
+        uint8x16_t pixels = vreinterpretq_u8_u32(vdupq_n_u32(word));
+        for (; i+4 <= n; i+=4) vst1q_u8(im->rgba + 4*i, pixels);
+#endif
+        for (; i<n; ++i) memcpy(im->rgba + 4*i, &word, sizeof word);
+        im->serial = ++image_serial;
+        t->obj[t->fb[t->framebuffer].slot[k].tex].dirty.base = 0;
+    }
+    return true;
+}
+
 /* A linked draw with retain=false clears every tile itself. Until then
  * background is authoritative, including if glClearColor changes. */
 static void resolve_clear(cz_gl_ctx_t *c)
@@ -174,6 +209,15 @@ void glClear(u32 bits)
     bool linear = c->rgba_default && !c->texture.framebuffer;
     u8 clear8[4];
     for (int k = 0; k < 4; ++k) clear8[k] = (u8)(sat(c->clear[k])*255 + .5f);
+    if (c->texture.framebuffer && !c->scissor && mask == 0xffff && c->mask[3] &&
+        !c->sample_color && clear_rgba_targets(&c->texture,w*h,col,clear_low,clear8)) {
+        if (d >= 0)
+            for (int i=0; i<w*h; ++i) c->z[d][i] = c->depth_clear;
+        if (s >= 0)
+            for (int i=0; i<w*h; ++i)
+                c->st[s][i] = (c->st[s][i] & ~c->swrite) | (c->sclear & c->swrite);
+        return;
+    }
     if (!c->texture.framebuffer && (mask || (linear && (bits & GL_COLOR_BUFFER_BIT)))) {
         c->solid = !c->scissor && mask == 0xffff && (!linear || c->mask[3]);
         if (linear) memcpy(&c->clear_rgba, clear8, 4);

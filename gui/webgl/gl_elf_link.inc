@@ -49,7 +49,7 @@ static bool elf_link_fields(const sl_stage_t *vs, const sl_stage_t *fs, u8 from[
 static bool elf_stage_ok(const sl_prog_t *p, const sl_stage_t *s)
 {
     if (!p || s->nsampler || s->cube_mask || p->uniforms > SL_MAX_UNIFORMS ||
-        p->nraw > SL_NATIVE_WORDS + 16) return false;
+        p->nraw > SL_ELF_STAGE_WORDS + 16) return false;
     for (unsigned i = 0; i < p->nraw; ++i) {
         const sl_ins_t *op = &p->raw[i];
         if (op->op == SL_TEX || op->op == SL_CUBE || op->op == SL_BYTE ||
@@ -71,7 +71,10 @@ static void elf_compile_pair(void *arg)
         f = sl_compile_private_stage(job->fs, strlen(job->fs), &err, &fs);
         if (elf_stage_ok(f, &fs) && elf_link_fields(&vs, &fs, from) &&
             sl_native_vertex(v, &vs, job->out) &&
-            sl_native_fragment(f, &fs, from, job->out)) job->result = 0;
+            sl_native_fragment(f, &fs, from, job->out) &&
+            job->out->cs.words <= SL_ELF_STAGE_WORDS &&
+            job->out->vs.words <= SL_ELF_STAGE_WORDS &&
+            job->out->fs.words <= SL_ELF_STAGE_WORDS) job->result = 0;
     }
     sl_free(f);
     sl_free(v);

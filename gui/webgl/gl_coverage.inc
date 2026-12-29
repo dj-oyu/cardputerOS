@@ -20,7 +20,7 @@ void glSampleCoverage(float value, bool invert)
 
 static void sample_release(cz_gl_ctx_t *c)
 {
-    cz_free(c->sample_color);
+    if (c->sample_color) gl_depth_release((float *)c->sample_color);
     cz_free(c->sample_depth);
     cz_free(c->sample_stencil);
     c->sample_color = NULL;
@@ -33,7 +33,7 @@ static bool sample_storage(cz_gl_ctx_t *c, int n, int d, int s)
     /* Sample zero uses the ordinary depth and stencil planes. Colour must
      * keep a separate resolved result for readback and presentation. */
     if (!c->sample_color) {
-        c->sample_color = cz_malloc(4 * n * sizeof(u16));
+        c->sample_color = (u16 *)gl_depth_plane(2 * n);
         if (!c->sample_color) goto fail;
         for (int i = 0; i < 4; ++i)
             memcpy(c->sample_color + i*n, c->out, n * sizeof(u16));

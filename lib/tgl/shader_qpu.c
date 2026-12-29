@@ -11,6 +11,7 @@
 #include <cz/smp.h>
 #include <cz/v3d.h>
 #include <stdio.h>
+#include "shader_divide.inc"
 #include <string.h>
 
 enum { MAX_WORDS = V3D_QS_MAX_WORDS, NO_REG = -1, FLAGS_ONLY = -2 };
@@ -126,7 +127,7 @@ static void flags(qc_t *q)
     for (i32 i = 0; i < q->n; i++) {
         if (!(i & 127)) cz_yield();
         const sl_ins_t *s = &q->s[i];
-        if (s->op == SL_LOOP || s->op == SL_ENDSKIP || s->op == SL_DERIV) { now = -1; last = i; }
+        if (s->op == SL_LOOP || s->op == SL_ENDSKIP || s->op == SL_DERIV || s->op == SL_UDIV) { now = -1; last = i; }
         if (asks(s)) {
             if (s->a < 0 || s->a != now) {
                 i32 j = i - 1;
@@ -186,7 +187,7 @@ static void partners(qc_t *q)
         }
         /* The quad helper overwrites r0-r2 and flags. Keep live values
          * in the register files across this IR instruction. */
-        if (edge(s) || s->op == SL_DERIV) boundary = i;
+        if (edge(s) || s->op == SL_DERIV || s->op == SL_UDIV) boundary = i;
         if (sfu(s) || (s->op == SL_TEX || s->op == SL_CUBE)) special = i;
         i32 r[3];
         if (operands(s, r) != 2 || s->a == s->b) continue;
@@ -383,6 +384,33 @@ static void emit(qc_t *q, qpu_asm_t *a, bool conditional)
             }
             break;
         case SL_VARY:                       /* vary * W + C, W in r3           */
+            if (s->cc == 0xfe) {
+                if (s->a == 2) {
+                    /* The hardware provides unsigned 24-bit window Z. */
+                    QX_A(ITOF, QR_R3, QRB(15), QRB(15));
+                    for (int j = 0; j < 3; ++j)
+                        QX_MUL(QR_R3, QR_R3, QX_SIMM(40)); /* 2^-8 */
+                    if (to != QR_NOP) qx_mov(a, QPU_COND_ALWAYS, to, QR_R3);
+                    break;
+                }
+                if (s->a == 3) {
+                    qx_mov(a, QPU_COND_ALWAYS, QR_SFU_RCP, QRA(15));
+                    if (to != QR_NOP) qx_mov(a, QPU_COND_ALWAYS, to, QR_R4);
+                    break;
+                }
+                /* XY_PIXEL_COORD (41) reads X on A, top-down Y on B. */
+                u32 mux = s->a ? QPU_MUX_B : QPU_MUX_A;
+                qa_raw(a, v3d_qpu_op1(false, QPU_OP_ADD_ITOF, QPU_W_ACC3, false,
+                       mux, mux, s->a ? QPU_R_NOP : 41, s->a ? 41 : QPU_R_NOP,
+                       false, 0), -1, -1, false);
+                QX_A(FADD, QR_R3, QR_R3, QX_SIMM(QPU_SIMM_0_5));
+                if (s->a)
+                    qa_raw(a, v3d_qpu_op1(false, QPU_OP_ADD_FSUB, QPU_W_ACC3, false,
+                           QPU_MUX_A, QPU_MUX_R3, QPU_R_UNIF, QPU_R_NOP, false, 0),
+                           -1, -1, false);
+                if (to != QR_NOP) qx_mov(a, QPU_COND_ALWAYS, to, QR_R3);
+                break;
+            }
             if (!s->a) qx_mov(a, QPU_COND_ALWAYS, QR_R3, QRA(15));
             qa_raw(a, v3d_qpu_vary_mul_w(), -1, -1, false);
             qa_raw(a, v3d_qpu_vary_add_c(), -1, -1, false);
@@ -398,6 +426,22 @@ static void emit(qc_t *q, qpu_asm_t *a, bool conditional)
             coordinate(q, a, 58 /* TMU0_R */, s->c);
             /* fall through */
         case SL_TEX:                        /* one at a time: the result is in r4 */
+            if (s->cc == 0xff) {
+                /* Direct linear address. The S write consumes exactly one
+                 * uniform (channel base) in this same instruction. */
+                copy(q, a, QPU_COND_ALWAYS, QR_R3, s->a);
+                v3d_qpu_msf_t t = v3d_qpu_idle_pair(QPU_SIG_NONE);
+                t.raddr_a = QPU_R_UNIF;
+                t.mux_add_a = QPU_MUX_R3;
+                t.mux_add_b = QPU_MUX_A;
+                t.op_add = QPU_OP_ADD_ADD;
+                t.cond_add = QPU_COND_ALWAYS;
+                t.waddr_add = QPU_W_TMU0_S;
+                qa_raw(a, v3d_qpu_msf(&t), -1, -1, false);
+                qa_nop(a, QPU_SIG_LOAD_TMU0);
+                qa_nop(a, QPU_SIG_NONE);
+                break;
+            }
             coordinate(q, a, QPU_W_TMU0_T, s->b);
             coordinate(q, a, QPU_W_TMU0_S, s->a);
             qa_nop(a, QPU_SIG_LOAD_TMU0);
@@ -414,6 +458,11 @@ static void emit(qc_t *q, qpu_asm_t *a, bool conditional)
             qx_mov(a, QPU_COND_ALWAYS, QR_R3, source(q, a, s->a));
             qa_raw(a, v3d_qpu_pack_lane(QPU_MUX_R3, 3), -1, -1, false);
             alpha = true;
+            break;
+        case SL_UDIV:
+            copy(q, a, QPU_COND_ALWAYS, QR_R0, s->a);
+            copy(q, a, QPU_COND_ALWAYS, QR_R2, s->b);
+            qpu_divide(a, to);
             break;
         case SL_UMUL: { /* shader_uint.inc supplies 16-bit limbs */
             const int x = source(q, a, s->a), y = source(q, a, s->b);
@@ -467,13 +516,12 @@ static void emit(qc_t *q, qpu_asm_t *a, bool conditional)
 /* Use the same dual-issue scheduler as fullscreen programs for straight-line
  * arithmetic. It pairs independent operations without changing FP order.
  * Keep TMU FIFO traffic, discard and control flow on their existing path.
- * The scheduler can grow a program and has no capacity argument, so never
- * schedule directly into the smaller linked-stage buffer. */
+ * Work in scratch space so a longer scheduled program can be discarded. */
 static u32 pack_arithmetic(const sl_ins_t *ins, u32 n, u64 *code, u32 words)
 {
     bool mul = false;
     for (u32 i = 0; i < n; ++i) {
-        if (edge(&ins[i]) || ins[i].op == SL_DERIV || ins[i].op == SL_TEX || ins[i].op == SL_CUBE) return words;
+        if (edge(&ins[i]) || ins[i].op == SL_UDIV || ins[i].op == SL_DERIV || ins[i].op == SL_TEX || ins[i].op == SL_CUBE) return words;
         if (ins[i].op == SL_FMUL) mul = true;
     }
     if (!mul || words > V3D_QS_MAX_WORDS) return words;

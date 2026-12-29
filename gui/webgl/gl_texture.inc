@@ -8,7 +8,6 @@ static bool tex_draw_attached(gl_texture_t *t, const gl_image_t *im)
         if (tex_slot(t, t->framebuffer, j) == im) return true;
     return false;
 }
-static u64 image_serial;
 
 static gl_texture_t *tex_state(void)
 {
@@ -576,7 +575,7 @@ void glTexImage2D(int target, int level, int internalformat, int w, int h,
                                  bpp : internalformat == GL_ALPHA ? 1 :
                                  internalformat == GL_RGB && bpp == 2 ? 2 : 4 };
     if (w && h) {
-        next.rgba = cz_calloc((size_t)w * h, next.bytes);
+        next.rgba = gl_image_payload((size_t)w*h,next.bytes,true);
         if (!next.rgba) { gl_error(GL_OUT_OF_MEMORY); return; }
         if (!tex_upload(t, &next, 0, 0, w, h, pixels, bpp)) {
             tex_free_image(&next);
@@ -644,7 +643,7 @@ static bool tex_build_levels(gl_image_t *prev, gl_image_t *chain, int target, in
         im->serial = ++image_serial;
         int slices = CZ_MAX(prev->depth, 1);
         im->depth = volume ? tex_half(slices) : slices;
-        im->rgba = cz_malloc((size_t)im->bytes * im->w * im->h * im->depth);
+        im->rgba = gl_image_payload((size_t)im->w*im->h*im->depth,im->bytes,false);
         if (!im->rgba) return false;
         /* Partition the full previous level, including odd trailing texels.
          * Array layers never mix, while a volume halves in all three axes. */
@@ -1423,7 +1422,7 @@ static void tex_copy(gl_texture_t *t, gl_image_t *im, int dx, int dy,
                               internalformat == GL_RG ? 2 : 4};
     gl_image_t *dst = internalformat ? &next : im;
     if (internalformat && w && h) {
-        dst->rgba = cz_malloc((size_t)w * h * dst->bytes);
+        dst->rgba = gl_image_payload((size_t)w*h,dst->bytes,false);
         if (!dst->rgba) return gl_error(GL_OUT_OF_MEMORY);
     }
     for (int j = 0; j < h; j++) {

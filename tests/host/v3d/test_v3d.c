@@ -17,6 +17,7 @@
 #include <cz/v3d.h>
 #include <cz/gl.h>
 #include "v3d_shaders.h"
+#include "v3d_feedback.h"
 #include "compute.h"
 #include <cz/v3d_batch.h>
 #include <cz/v3d_linked.h>
@@ -61,6 +62,7 @@ static u32 pkt_size(u8 code)
     case 17: return 5;
     case 28: case 29: return 7;
     case 33: return 10;
+    case 99: return 5;
     case 64: case 65: return 5;
     case 96: return 4;
     case 102: return 9;
@@ -1118,6 +1120,25 @@ static void test_shared_driver(void)
     CHECK(!cz_vc_group_finish(&ticket) && !cz_v3d_busy() && cz_v3d_hw_read(0x504) == 8,
           "preserve VPM partition after compute");
 
+    static sl_native_code_t tf;
+    qpu_asm_t a = {tf.code,0,SL_NATIVE_WORDS,-1,-1,0};
+    v3d_tf_load(&a,32);
+    v3d_tf_store(&a,7);
+    qa_nop(&a,QPU_SIG_PROG_END);
+    qa_nop(&a,QPU_SIG_NONE);
+    qa_nop(&a,QPU_SIG_NONE);
+    tf.words = a.n;
+    float input[32*16] = {0}, capture[37*16];
+    CHECK(!cz_v3d_feedback(&tf,NULL,0,input,32,capture,7) && !cz_v3d_busy(),
+          "bounded transform feedback DMA");
+    CHECK(cz_v3d_feedback(&tf,NULL,0,input,32,capture,33) == -CZ_ENOSYS,
+          "respect firmware row reservation");
+    CHECK(cz_v3d_feedback(&tf,NULL,0,input,31,capture,7) == -CZ_EINVAL &&
+          cz_v3d_feedback(&tf,NULL,0,input,32,capture,8) == -CZ_EINVAL,
+          "reject incorrect feedback DMA extents");
+    tf.count = 1;
+    CHECK(cz_v3d_feedback(&tf,NULL,0,input,32,capture,7) == -CZ_ENOSYS,
+          "reject missing vertex uniform");
     u16 *out = cz_dma_alloc(512 * 512 * 2, 64);
     cz_v3d_frame_t f = {.verts=cz_v3d_vertex_buffer(NULL), .count=3, .mode=CZ_V3D_PRIM_TRIANGLES,
                         .w=512, .h=512, .store_ms=true, .out_rgb565=out};
@@ -1251,6 +1272,21 @@ static void test_linked_draw(void)
     CHECK(at >= 0 && at + 2 < count && rd_u32(cl, pk[at].off + 3) == CZ_DMA_BUS(z) &&
           pk[at + 1].code == 115 && pk[at + 2].code == 25,
           "Z/S store followed by colour store with its own coordinates and EOF");
+    d.line_width = 4.f;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "reject incomplete line pair");
+    d.count = 2;
+    CHECK(!cz_v3d_submit_linked(&d), "submit linked line pair");
+    cl = cz_v3d_bcl_bytes(&n);
+    count = parse_cl(cl, n, pk);
+    at = find_pkt(pk, count, 99, 0);
+    CHECK(at >= 0 && rd_u32(cl, pk[at].off + 1) == 0x40800000, "line width 4");
+    at = find_pkt(pk, count, 33, 0);
+    CHECK(at >= 0 && cl[pk[at].off + 1] == 1 && rd_u32(cl, pk[at].off + 2) == 2,
+          "one independent line");
+    d.line_width = 65;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "reject out-of-range line width");
+    d.line_width = 0;
+    d.count = 3;
     /* The cat's compact position + RGB layout. Discard depth only after
      * testing fragments, with a regular final RGB565 tile store. */
     p.attribute_words = 6;
@@ -1433,6 +1469,61 @@ static void test_linked_draw(void)
     d.reload_depth = d.packed_depth = false;
     d.depth = d.retain = false;
     d.depth_out = NULL;
+    cz_v3d_linked_draw_t zs = d;
+    zs.rgba = false;
+    zs.msaa4 = true;
+    CHECK(!cz_v3d_submit_linked(&zs), "linked 4x MSAA resolve");
+    cl = cz_v3d_bcl_bytes(&n);
+    count = parse_cl(cl, n, pk);
+    at = find_pkt(pk, count, 96, 0);
+    CHECK(at >= 0 && (cl[pk[at].off+1] & 64), "FX MSAA raster enable");
+    zs.retain = true;
+    CHECK(cz_v3d_submit_linked(&zs) == -CZ_EINVAL, "cannot recover samples from resolved colour");
+    zs.msaa4 = false;
+    for (int j = 0; j < 4; ++j) {
+        zs.sample_index = j + 1;
+        CHECK(!cz_v3d_submit_linked(&zs), "retained sample %d", j);
+        cl = cz_v3d_bcl_bytes(&n);
+        count = parse_cl(cl, n, pk);
+        at = find_pkt(pk, count, 103, find_pkt(pk, count, 103, 0) + 1);
+        int x = zs.width * 8 + ((j & 1) ? -4 : 4);
+        int y = zs.height * 8 + ((j & 2) ? -4 : 4);
+        CHECK(at >= 0 && rd_u16(cl, pk[at].off+1) == x && rd_u16(cl, pk[at].off+3) == y,
+              "retained sample %d quarter-pixel offset", j);
+    }
+    zs.sample_index = 5;
+    CHECK(cz_v3d_submit_linked(&zs) == -CZ_EINVAL, "invalid retained sample");
+    zs.sample_index = 0;
+    zs.depth = zs.reload_depth = zs.packed_depth = zs.depth_read_only = true;
+    zs.depth_out = z;
+    zs.stencil_words = 1;
+    zs.stencil_setup[0] = 0xf24f00ff;
+    zs.depth_func = 5; /* GREATER */
+    p.fs.code[p.fs.words-4] = v3d_qpu_write_tlb_z(QPU_SIG_SB_WAIT);
+    CHECK(!cz_v3d_submit_linked(&zs), "linked read-only depth and stencil");
+    cl = cz_v3d_bcl_bytes(&n);
+    count = parse_cl(cl, n, pk);
+    at = find_pkt(pk, count, 96, 0);
+    CHECK(at >= 0 && cl[pk[at].off+2] == 0x40, "read-only GREATER");
+    u64 *tail = p.fs.code;
+    p.fs.words = 8;
+    const u64 cond = (u64)(QPU_COND_ALWAYS ^ QPU_COND_ZS) << V3D_QPU_COND_ADD_SHIFT;
+    tail[2] = v3d_qpu_nop(QPU_SIG_SB_WAIT);
+    tail[3] = v3d_qpu_write_tlb_z(QPU_SIG_NONE) ^ cond;
+    tail[4] = v3d_qpu_write_tlb_color(QPU_SIG_NONE) ^ cond;
+    tail[5] = v3d_qpu_nop(QPU_SIG_PROG_END);
+    tail[6] = v3d_qpu_nop(QPU_SIG_NONE);
+    tail[7] = v3d_qpu_sb_unlock();
+    zs.source_over = 3;
+    CHECK(!cz_v3d_submit_linked(&zs), "predicated blend retains stencil");
+    tail[3] ^= cond;
+    CHECK(cz_v3d_submit_linked(&zs) == -CZ_ENOSYS, "reject mismatched discard predicates");
+    zs.source_over = 0;
+    zs.stencil_words = 4;
+    CHECK(cz_v3d_submit_linked(&zs) == -CZ_EINVAL, "oversized stencil setup");
+    zs.stencil_words = 0;
+    zs.depth_func = 9;
+    CHECK(cz_v3d_submit_linked(&zs) == -CZ_EINVAL, "invalid depth function");
     p.cs.words = SL_NATIVE_WORDS + 1;
     CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "oversized CS");
     p.cs.words = 8;

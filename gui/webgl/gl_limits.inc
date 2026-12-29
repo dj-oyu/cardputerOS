@@ -57,6 +57,22 @@ static void *gl_payload(size_t n, size_t width, bool zero, bool dma)
     if (zero) memset(base + prefix, 0, bytes);
     return base + prefix;
 }
+/* A direct TMU request loads a complete little-endian word. The final
+ * R8, RG8, R16F or RGB16F texel can end inside it. Charge the padding
+ * only to texture storage and never expose bytes from an adjacent object. */
+static void *gl_image_payload(size_t n, size_t width, bool zero)
+{
+#ifdef CZ_USER_LIB
+    return gl_payload(n,width,zero,false);
+#else
+    if (!width || n > ((size_t)-1 - 3)/width) return NULL;
+    size_t bytes = n*width, padded = (bytes + 3) & ~(size_t)3;
+    u8 *data = gl_payload(padded,1,zero,false);
+    if (data && !zero && padded > bytes) memset(data+bytes,0,padded-bytes);
+    return data;
+#endif
+}
+
 /* Depth doubles as a cached Z/S DMA target. Own entire cache lines even
  * when the allocator puts another live object immediately next to us. */
 static float *gl_depth_plane(size_t n)

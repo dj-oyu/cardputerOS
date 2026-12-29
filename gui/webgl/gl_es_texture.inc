@@ -29,7 +29,7 @@ static void es_storage(gl_texture_t *t, int target, int levels, int format, int 
                                       base == GL_RG || format == GL_RGB565 ? 2 : 4, .serial=image_serial + 1};
             /* Reserve one cache identity per slice, including level zero. */
             image_serial += d;
-            im->rgba = cz_calloc((size_t)w*h*d, im->bytes);
+            im->rgba = gl_image_payload((size_t)w*h*d,im->bytes,true);
             if (!im->rgba) {
                 tex_reset(&next);
                 return gl_error(GL_OUT_OF_MEMORY);
@@ -102,7 +102,7 @@ static void es_volume(int target, int level, int internal, int x, int y, int z, 
                                             ((size_t)t->skip_pixels + w)*bpp)) return;
     gl_image_t next = {.w=w, .h=h, .depth=d, .format=internal, .fp=fp, .bytes=fp || internal == GL_RED || internal == GL_RG ? bpp : 4};
     if (!sub && w && h && d) {
-        next.rgba = cz_calloc((size_t)w*h*d, next.bytes);
+        next.rgba = gl_image_payload((size_t)w*h*d,next.bytes,true);
         if (!next.rgba) return gl_error(GL_OUT_OF_MEMORY);
     }
     gl_image_t slice = sub ? *im : next;

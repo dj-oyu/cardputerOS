@@ -210,6 +210,7 @@ GL-side status for the fourth orders (2026-12-29). The timings above
 describe the original browser report. The checks refer to the C API and
 offscreen probes, with the [profile limits](modules/webgl.md) below.
 
+- For kernel route checks, run `webgltest native`, `wide`, `zs` and `es`. Compare automatic scalar draw counts separately from forced references. These probes do not establish full browser coverage.
 - C18–C25. Run `webgltest texnative`, `passes`, `budget` and `es`.
   Native source-over supports straight and premultiplied inputs with an
   unconditional fragment output. Use aligned RGBA texture targets. Explicitly
@@ -221,7 +222,7 @@ offscreen probes, with the [profile limits](modules/webgl.md) below.
 - C27–C29. Run `webgltest uniforms`, `samplers`, `derivatives` and `float`.
   Run `webgltest native` for QPU coverage of draw-uniform indexing,
   derivatives, lossless nearest float sampling, integer operations,
-  per-vertex array selection and uniform volume/array slices. Use
+  variable division, HDR, per-vertex array selection and uniform volume/array slices. Use
   `webgltest mrt` to compare four colour passes with software.
   See the module profile for scalar fallbacks.
   Sampler arrays support constant and unrolled-loop indexing.

@@ -694,8 +694,26 @@ static void arrays_draw(int mode, unsigned first, unsigned count,
         glBegin(mode);
         if (!gl_inside()) break;
         bool ok = true;
-        if (!(shader && !a->feedback[a->tf_name].active && !a->discard && (mode == GL_TRIANGLES || mode == GL_POINTS) &&
-              native_draw(first, count, indices, width))) {
+        bool capture = a->feedback[a->tf_name].active && !a->feedback[a->tf_name].paused;
+        bool triangles = mode == GL_TRIANGLES || mode == GL_TRIANGLE_STRIP ||
+                         mode == GL_TRIANGLE_FAN || mode == GL_QUADS;
+        bool raster = triangles || mode == GL_POINTS;
+        /* Validate the framebuffer in glBegin even for side-effect-free draws. */
+        bool done = shader && !capture && (a->discard ||
+                    (!tex_draw_mask(&c->texture) && !c->depth_test && !c->stencil));
+#ifndef CZ_USER_LIB
+        raster |= mode == GL_LINES || mode == GL_LINE_STRIP || mode == GL_LINE_LOOP;
+#endif
+        if (!done && shader && !capture && raster)
+            done = native_draw(first, count, indices, width);
+#ifndef CZ_USER_LIB
+        if (shader && capture && (a->discard || raster))
+            done = native_feedback(first, count, !a->discard);
+#endif
+        if (!done) {
+#ifndef CZ_USER_LIB
+            if (shader && !c->reference) ++c->native.scalar_draws;
+#endif
             for (unsigned i = 0; i < count; ++i) {
                 unsigned element = indices ? arrays_index(indices, width, i) : first + i;
                 if (shader) {

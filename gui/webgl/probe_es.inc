@@ -1,6 +1,6 @@
 /* A non-symmetric per-instance translation exposes transposed matrices.
  * Read back both the captured clip coordinates and the final pixels. */
-static int probe_es(void)
+static int probe_es(cz_tty_t *tty, cz_gl_ctx_t *c)
 {
     const char *src[] = {
         "#version 300 es\nlayout(location=2) in mat4 model; in vec2 pos;"
@@ -94,9 +94,28 @@ static int probe_es(void)
     glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, 0);
     glResumeTransformFeedback();
     glDeleteTransformFeedbacks(1, &paused);
+    cz_webgl_probe_native(c, true);
+    u64 start = cz_time_us();
     glDrawArraysInstanced(GL_TRIANGLES, 0, 3, 2);
     glEndTransformFeedback();
+    glFinish();
+    unsigned cpu = cz_time_us() - start;
+    float ref[36];
+    glGetBufferSubData(GL_TRANSFORM_FEEDBACK_BUFFER, 0, sizeof(ref), ref);
+    memset(result, 0, sizeof(result));
+    glBufferSubData(GL_TRANSFORM_FEEDBACK_BUFFER, 0, sizeof(result), result);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    cz_webgl_probe_native(c, false);
+    glBeginTransformFeedback(GL_TRIANGLES);
+    start = cz_time_us();
+    glDrawArraysInstanced(GL_TRIANGLES, 0, 3, 2);
+    glEndTransformFeedback();
+    glFinish();
+    gl_native_stats st = cz_webgl_probe_native(c, false);
+    cz_tty_printf(tty,"feedback cpu_us=%u auto_us=%u jobs=%u rc=%d\n",
+                  cpu, (unsigned)(cz_time_us()-start), st.feedback_jobs, st.error);
     glGetBufferSubData(GL_TRANSFORM_FEEDBACK_BUFFER, 0, sizeof(result), result);
+    for (unsigned i = 0; i < 36; ++i) if (ref[i] != result[i]) return 18;
     for (int i = 0; i < 6; ++i) {
         float x = vertices[2*(i%3)], y = vertices[2*(i%3)+1] + .125f;
         const float *v = &result[6*i];

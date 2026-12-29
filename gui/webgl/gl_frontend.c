@@ -357,6 +357,7 @@ static bool shader_fragment(cz_gl_ctx_t *, unsigned, float [3], float, int, int,
 #include "gl_blit.inc"
 static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_t width);
 #ifndef CZ_USER_LIB
+static bool native_feedback(unsigned first, unsigned count, bool raster);
 static bool extend_stream(cz_gl_ctx_t *, unsigned, unsigned);
 #endif
 #if (defined(CZ_FOX_BENCH) || defined(CZ_FOX_GL)) && !defined(CZ_USER_LIB)
@@ -370,6 +371,7 @@ static bool fullscreen_draw(unsigned first, unsigned count);
 #ifndef CZ_USER_LIB
 #include "gl_elf_link.inc"
 #include "gl_native.inc"
+#include "gl_native_feedback.inc"
 #if defined(CZ_FOX_BENCH) || defined(CZ_FOX_GL)
 #include "gl_fullscreen.inc"
 #endif
@@ -502,8 +504,8 @@ static cz_gl_ctx_t *create_surface(int w, int h, bool rgba, bool cached)
     c->w = w;
     c->h = h;
 
-    /* Hardware stores whole 16-byte spans. A non-aligned canvas uses the
-     * CPU rasterizer. Size the queue for a later resize to an aligned width. */
+    /* Keep legacy coverage off unaligned surfaces. Linked shaders use
+     * their own aligned working planes in submit_pitched. */
     c->emulated = emulated || (w & 7);
     c->vert_max = 3072;
     if (!emulated) {

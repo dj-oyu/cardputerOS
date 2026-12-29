@@ -2,11 +2,17 @@
 #pragma once
 #include <cz/v3d_batch.h>
 
-enum { SL_NATIVE_WORDS = 512, SL_NATIVE_INPUTS = 128,
+/* Linked programs use the same stage budget as the VC4 scheduler.
+ * ELF links keep their separate private-compiler work bound. */
+enum { SL_NATIVE_WORDS = CZ_V3D_USER_MAX_WORDS, SL_ELF_STAGE_WORDS = 512,
+       SL_NATIVE_INPUTS = 128,
        SL_NATIVE_VERTEX_WORDS = 512, SL_NATIVE_WIDTH = SL_NATIVE_VERTEX_WORDS, SL_NATIVE_HEIGHT, SL_NATIVE_TEX0, SL_NATIVE_TEX1,
        SL_NATIVE_TEXTURES = 8, SL_NATIVE_INV_W = SL_NATIVE_TEX0 + 2 * SL_NATIVE_TEXTURES, SL_NATIVE_INV_H,
        SL_NATIVE_CUBE_STRIDE, SL_NATIVE_INDEXED, SL_NATIVE_PICKS = 8 };
 enum { SL_NATIVE_GATHER = SL_NATIVE_INDEXED + SL_NATIVE_PICKS };
+enum { SL_NATIVE_HDR = SL_NATIVE_GATHER + SL_NATIVE_PICKS,
+       SL_NATIVE_INSTANCE = SL_NATIVE_HDR + 4 * SL_NATIVE_TEXTURES,
+       SL_NATIVE_SAMPLE = SL_NATIVE_INSTANCE + 32 };
 typedef struct {
     u16 base, stride, elements, selector;
 } sl_native_pick_t;
@@ -33,6 +39,21 @@ static inline bool cz_v3d_linked_pick(const sl_native_pick_t *p, const u32 *valu
     *word = values[p->base + i * p->stride];
     return true;
 }
+/* Shape and filter mode are compile-time parameters. Only trusted
+ * host-side draw descriptors carry the memory addresses. */
+enum { SL_CHANNELS_RGB, SL_CHANNELS_ALPHA, SL_CHANNELS_LUMINANCE, SL_CHANNELS_565 };
+enum { SL_AXIS_CLAMP, SL_AXIS_REPEAT, SL_AXIS_MIRROR };
+typedef struct {
+    u16 w, h, depth;
+    u8 word_bytes, linear;
+    u8 wrap[3], array;
+    u8 fp, components, channels, next_mip; /* 0/2/4 bytes per floating component, or normalized */
+    float fraction; /* next_mip is a one-based direct descriptor, zero disables blending */
+} sl_native_image_t;
+typedef struct {
+    const u8 *base;
+    u32 bytes;
+} sl_native_plane_t;
 typedef struct {
     sl_native_code_t cs, vs, fs;
     bool sprites;
@@ -42,12 +63,19 @@ typedef struct {
      * uniform slot, otherwise layer_bits contains a binary32 literal. */
     u32 layer_bits[SL_NATIVE_TEXTURES];
     u8 layer_selector[SL_NATIVE_TEXTURES];
+    sl_native_image_t direct[SL_NATIVE_TEXTURES];
+    unsigned lod_mask, implicit_mask;
+    u8 gradient[SL_NATIVE_TEXTURES]; /* two bits per axis, 0 constant, 1 X, 2 Y, 255 unknown */
+    u8 lod_selector[SL_NATIVE_TEXTURES];
+    u32 lod_bits[SL_NATIVE_TEXTURES];
+    u32 instance_mask; /* attribute scalar slots supplied once per instance */
 } sl_native_t;
 typedef struct {
     const sl_native_t *program;
     const u32 *vertex_uniforms, *fragment_uniforms; /* 64 fragment slots, vertex extent below */
     const float *vertices; /* interleaved floats, triangles */
     unsigned count, width, height;
+    float line_width; /* positive for independent line pairs, zero for triangles */
     u16 *out;
     u16 clear;
     bool depth; /* LESS with writes, initial depth 1, otherwise always/no writes */
@@ -66,6 +94,13 @@ typedef struct {
     u8 source_over; /* 1 premultiplied, 2 straight, 3 straight RGB / premultiplied alpha */
     bool reload_depth, packed_depth; /* load/store Z24S8 directly */
     unsigned vertex_uniform_count; /* scalar slots, zero defaults to the legacy 64 */
+    const sl_native_plane_t *direct; /* kernel-owned, never user addresses */
+    u8 depth_func; /* 1..8 = NEVER..ALWAYS, zero selects legacy LESS/LEQUAL */
+    bool depth_read_only, msaa4;
+    u8 stencil_words;
+    u32 stencil_setup[3]; /* trusted front, back, write mask setup */
+    u8 sample_index; /* 1..4 select a retained sample, 0 is pixel centre */
+    const float *instance; /* 32 scalar slots, read during submission */
 } cz_v3d_linked_draw_t;
 
 /* GL scissor is measured from the lower left. Clip before narrowing, even
@@ -85,6 +120,11 @@ static inline bool cz_v3d_linked_scissor(cz_v3d_linked_draw_t *d, const int box[
 }
 
 int cz_v3d_submit_linked(const cz_v3d_linked_draw_t *draw);
+
+/* Trusted compiler output only. Each scalar occupies a 16-lane row.
+ * The caller pads the final block and consumes only live output lanes. */
+int cz_v3d_feedback(const sl_native_code_t *s, const u32 *values, unsigned count,
+                    const float *inputs, unsigned in_rows, float *outputs, unsigned out_rows);
 #if defined(CZ_FOX_BENCH) && !defined(CZ_USER_LIB)
 /* Private diagnostics. Borrowed pointers expire on yield or cache reset. */
 unsigned cz__gl_linked_count(void);

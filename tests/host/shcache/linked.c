@@ -24,18 +24,22 @@ static void release(void *p)
 }
 #define cz_malloc(n) charge(n)
 #define cz_free(p) release(p)
-typedef struct { void *program; int layout; } sg_stage;
+typedef struct { unsigned volume_mask, array_mask; } mock_layout;
+typedef struct { void *program; mock_layout layout; } sg_stage;
 typedef struct { sg_stage *stage; } ir;
 typedef struct { const char *source; bool source_current; ir ir; } sg_shader;
 typedef struct { sg_shader *attached[2]; } sg_program;
 typedef struct { ir vs, fs; u8 from[32]; } sg_binary;
 static unsigned generated;
-static bool sl_native_vertex(void *p, int *layout, sl_native_t *n)
+static bool sl_native_vertex(void *p, mock_layout *layout, sl_native_t *n)
 {
     n->vs.words = ++generated;
     return true;
 }
-static bool sl_native_fragment(void *p, int *layout, u8 *from, sl_native_t *n) { return true; }
+static bool sl_native_fragment(void *p, mock_layout *layout, u8 *from, sl_native_t *n)
+{
+    return !layout->volume_mask && !layout->array_mask;
+}
 #include "../../../gui/webgl/gl_link_cache.inc"
 
 int main(void)
@@ -81,5 +85,13 @@ int main(void)
     cz__gl_linked_reset();
     cz__gl_linked_stats(&h, &m, &bytes);
     assert(!h && !m && !bytes && n.vs.words == 44);
+    /* A program waiting for draw-time texture dimensions is not a
+     * completed cache entry, even if coordinate/vertex code exists. */
+    b.layout.volume_mask = 1;
+    assert(sg_build_native(&p, &link, &n) && n.vs.words == 45);
+    assert(!cz__gl_linked_count());
+    b.layout = (mock_layout){.array_mask=1};
+    assert(sg_build_native(&p, &link, &n) && n.vs.words == 46);
+    assert(!cz__gl_linked_count());
     puts("linked cache owner lifetime and eviction passed");
 }

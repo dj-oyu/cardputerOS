@@ -87,9 +87,13 @@ static bool sg_build_native(sg_program *p, sg_binary *b, sl_native_t *n)
     }
     /* Attribute locations are applied by native_stream, not baked into
      * code. The only cross-stage compiler input is the varying mapping. */
-    if (!sl_native_vertex(b->vs.stage->program, &b->vs.stage->layout, n) ||
-        !sl_native_fragment(b->fs.stage->program, &b->fs.stage->layout, b->from, n))
+    if (!sl_native_vertex(b->vs.stage->program, &b->vs.stage->layout, n))
         return false;
+    if (!sl_native_fragment(b->fs.stage->program, &b->fs.stage->layout, b->from, n)) {
+        /* Varying layer coordinates need the complete texture shape at draw
+         * time. Keep only CS/VS until the direct shader has been built. */
+        return n->lod_mask || b->fs.stage->layout.volume_mask || b->fs.stage->layout.array_mask;
+    }
     /* The compiler may have yielded while another context linked the
      * same sources. Recheck before inserting a new copy. */
     if (cache && vs->source_current && fs->source_current &&
