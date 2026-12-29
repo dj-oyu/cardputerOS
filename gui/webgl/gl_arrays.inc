@@ -934,37 +934,52 @@ static __attribute__((noinline)) void elements_general(int mode, int count, int 
 static bool append_projected(cz_gl_ctx_t *c, const u8 *indices);
 #endif
 
+/* Keep first draws, XY quads and the other layout checks out of the
+ * repeated triangle path. Only count and indices vary at this point. */
+static __attribute__((noinline)) void elements_small(cz_gl_ctx_t *c, int count,
+                                                      const void *indices)
+{
+    /* Both small-draw paths use the same checked binding. A failed
+     * append does not block or change context ownership. */
+    if (c && !c->lost) {
+        if (!c->failure &&
+            (c->batch_int_xy || (c->batch_stride == 20 && c->batch_count &&
+             !c->in_begin && !c->draining && c->mode == GL_TRIANGLES &&
+             !c->buffers_only && !c->arrays.vao->element)) &&
+            elf_append_xy(c, indices, count)) return;
+        if (c->batch_stride == 24 && attrib_snapshot(c) && c->mode == GL_TRIANGLES &&
+            !c->buffers_only && !c->arrays.vao->element &&
+            elf_append_xyz(c, indices, count)) return;
+        /* Client-state changes, glBegin and buffers-only transitions
+         * all revoke layer_client before accepting more commands. */
+        if (count == 3 && c->layer_client && c->layer_ready &&
+            c->layer_count < c->layer_capacity)
+            return layer_indexed(c, c->layer_client, indices);
+    }
+    elements_general(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, indices);
+}
+
 void glDrawElements(int mode, int count, int type, const void *indices)
 {
-    if (mode == GL_TRIANGLES && type == GL_UNSIGNED_SHORT && (count == 3 || count == 6) &&
-        indices && (uintptr_t)indices <= (uintptr_t)-1 - (unsigned)count * sizeof(u16)) {
-        cz_gl_ctx_t *c = gl_hot_context();
 #ifndef CZ_USER_LIB
-        /* A checked XYZ draw proved the client layout and absence of an
-         * element buffer. Pointer writes and drains revoke that proof.
-         * The owner and client values still have to be read every time. */
-        if (c && c->batch_xyz && count == 3 && !c->lost && !c->failure && !c->in_begin) {
-            if (!append_projected(c, indices)) elements_general(mode, count, type, indices);
+    /* Test the fixed-size range before looking up the owner. Once the
+     * signature is known, only the index pointer must survive the call.
+     * Pointer changes and drains revoke the XYZ layout proof. */
+    if (layer_triangle(mode, count, type, indices)) {
+        cz_gl_ctx_t *c = gl_hot_context();
+        if (c && c->batch_xyz && !c->lost && !c->failure && !c->in_begin) {
+            if (!append_projected(c, indices))
+                elements_general(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, indices);
             return;
         }
-#endif
-        /* Both small-draw paths use the same checked binding. A failed
-         * append does not block or change context ownership. */
-        if (c && !c->lost) {
-            if (!c->failure &&
-                (c->batch_int_xy || (c->batch_stride == 20 && c->batch_count &&
-                 !c->in_begin && !c->draining && c->mode == GL_TRIANGLES &&
-                 !c->buffers_only && !c->arrays.vao->element)) &&
-                elf_append_xy(c, indices, count)) return;
-            if (c->batch_stride == 24 && attrib_snapshot(c) && c->mode == GL_TRIANGLES &&
-                !c->buffers_only && !c->arrays.vao->element &&
-                elf_append_xyz(c, indices, count)) return;
-            /* Client-state changes, glBegin and buffers-only transitions
-             * all revoke layer_client before accepting more commands. */
-            if (count == 3 && c->layer_client && c->layer_ready &&
-                c->layer_count < c->layer_capacity)
-                return layer_indexed(c, c->layer_client, indices);
-        }
+        return elements_small(c, 3, indices);
     }
+    if (count == 6 &&
+#else
+    if ((count == 3 || count == 6) &&
+#endif
+        mode == GL_TRIANGLES && type == GL_UNSIGNED_SHORT && indices &&
+        (uintptr_t)indices <= (uintptr_t)-1 - (unsigned)count * sizeof(u16))
+        return elements_small(gl_hot_context(), count, indices);
     elements_general(mode, count, type, indices);
 }

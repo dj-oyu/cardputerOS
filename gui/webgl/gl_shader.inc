@@ -1227,6 +1227,23 @@ void glUniformMatrix2fv(int loc, int count, int transpose, const float *value)
 void glUniform3f(int loc, float x, float y, float z) { sg_set(loc, 3, 1, (float[]){x,y,z}); }
 void glUniform4f(int loc, float x, float y, float z, float w)
 {
+#ifndef CZ_USER_LIB
+    /* Projected vertices already captured their uniforms. A vertex-only
+     * vec4 needs no range snapshot or generic conversion in this case. */
+    cz_gl_ctx_t *c = g_ctx;
+    if (c && c->batch_projected && c->batch_count && !gl_inside() && loc >= 0) {
+        sg_binary *b = sg_current();
+        int element;
+        sg_uniform *u = sg_location(b, loc, &element);
+        if (!u) return;
+        if (u->decl->type == 4 && u->offset[0] >= 0 && u->offset[1] < 0) {
+            __builtin_memcpy(b->values[0] + u->offset[0] + 4 * element,
+                             ((float[]){x,y,z,w}), 4 * sizeof(float));
+            c->projection_dirty = true;
+            return;
+        }
+    }
+#endif
     sg_set(loc, 4, 1, (float[]){x,y,z,w});
 }
 void glUniformMatrix3fv(int loc, int count, int transpose, const float *value)

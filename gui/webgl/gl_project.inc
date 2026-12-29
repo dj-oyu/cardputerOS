@@ -53,7 +53,12 @@ static bool layer_projection_match(const cz_gl_ctx_t *c, const sg_binary *b)
 static bool layer_projection_set(layer_projection *p, const sg_binary *b)
 {
     float u[7];
-    memcpy(u, b->values[0], sizeof u);
+    /* A supported zoom is an exact binary32 power of two from 1 to
+     * 1/4096. Reject sign, fraction and out-of-range exponents together. */
+    u32 bits = b->values[0][2];
+    unsigned zoom = 127u - (bits >> 23);
+    if ((bits & 0x7fffffu) || zoom > 12) return false;
+    __builtin_memcpy(u, b->values[0], sizeof u);
     u[0] *= 16384.f;
     u[1] *= 16384.f;
     for (unsigned i = 0; i < 7; ++i) {
@@ -62,9 +67,6 @@ static bool layer_projection_set(layer_projection *p, const sg_binary *b)
     }
     if (fabsf(u[0]) + fabsf(u[1]) > 24576.f) return false;
     if ((!u[0] || !u[1]) && fabsf(u[0] + u[1]) != 16384.f) return false;
-    unsigned zoom = 0;
-    while (u[2] != 1.f && zoom < 12) { u[2] *= 2.f; ++zoom; }
-    if (u[2] != 1.f) return false;
     p->co = (i32)u[0]; p->sn = (i32)u[1];
     p->ox = (i32)u[3]; p->oy = (i32)u[4];
     p->sx = (i32)u[5]; p->sy = (i32)u[6];

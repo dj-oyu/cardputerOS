@@ -548,7 +548,22 @@ static bool elf_append_xy(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
         if (integral) c->batch_int_xy = src;
     }
     const float r = c->arrays.current[1][0], g = c->arrays.current[1][1], b = c->arrays.current[1][2];
-    if (integral && count == 3) {
+    /* The two triangles of a quad often share an edge. Reuse the two
+     * already snapped records within this call, preserving index order.
+     * Indices and client coordinates need not be aligned. */
+    u16 quad[6];
+    if (count == 6 && !integral && c->batch_pixels) __builtin_memcpy(quad, indices, sizeof quad);
+    if (count == 6 && !integral && c->batch_pixels && quad[3] == quad[0] && quad[4] == quad[2]) {
+        for (int i = 0; i < 4; ++i) {
+            unsigned j = i == 3 ? 5 : i;
+            float *v = dst + 5*j;
+            __builtin_memcpy(v, src + quad[j]*8, 8);
+            pixel_snap(v, c);
+            __builtin_memcpy(v+2, c->arrays.current[1], 12);
+        }
+        __builtin_memcpy(dst+15, dst, 20);
+        __builtin_memcpy(dst+20, dst+10, 20);
+    } else if (integral && count == 3) {
         layer_point p = layer_load(src, indices), q = layer_load(src, indices+2);
         layer_point t = layer_load(src, indices+4);
         if (c->batch_pixels && pixel_triangle_reject(c, c->layer_top, p, q, t)) {

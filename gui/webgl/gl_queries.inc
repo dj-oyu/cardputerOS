@@ -255,17 +255,13 @@ void glGetShaderSource(unsigned shader, int size, int *length, char *source)
 
 void glVertexAttrib4Nub(unsigned i, u8 x, u8 y, u8 z, u8 w)
 {
-    cz_gl_ctx_t *c = gl_hot_context();
-    /* Both packed paths snapshot the colour at draw time. A projected
-     * batch is live only after the opening triangle and is revoked
-     * before submission or invalidation. Keep UNORM rounding exact for
-     * later queries and for intervening floating-point setters. */
-    if (c && !c->lost && !c->failure) {
-        bool packed = c->batch_int_xy != NULL;
-#ifndef CZ_USER_LIB
-        packed = c->batch_projected || packed;
-#endif
-        if (packed && i == 1 && w == 255) {
+    /* Specialise the common location and opaque alpha before the owner
+     * lookup. Only RGB needs to survive the call to cz_thread_self.
+     * Keep the table values exact for later queries and float setters. */
+    if (i == 1 && w == 255) {
+        cz_gl_ctx_t *c = gl_hot_context();
+        if (c && !c->lost && !c->failure &&
+            (c->batch_xyz || c->batch_int_xy || attrib_snapshot(c))) {
             float *v = c->arrays.current[1];
             v[0] = color_byte[x];
             v[1] = color_byte[y];
@@ -273,16 +269,9 @@ void glVertexAttrib4Nub(unsigned i, u8 x, u8 y, u8 z, u8 w)
             v[3] = 1.f;
             return;
         }
-        if (i < ARR_ATTRIBUTES && attrib_snapshot(c)) {
-            float *v = c->arrays.current[i];
-            v[0] = color_byte[x];
-            v[1] = color_byte[y];
-            v[2] = color_byte[z];
-            v[3] = color_byte[w];
-            return;
-        }
+        return attrib_general(1, color_byte[x], color_byte[y], color_byte[z], 1.f);
     }
-    attrib_general(i, color_byte[x], color_byte[y], color_byte[z], color_byte[w]);
+    attrib_set(i, color_byte[x], color_byte[y], color_byte[z], color_byte[w]);
 }
 
 void glVertexAttrib1f(unsigned i, float x) { glVertexAttrib4f(i, x, 0, 0, 1); }

@@ -883,6 +883,17 @@ client's indices and coordinates. Pointer changes, switching to
 buffers-only mode, invalidation and stream drains revoke the shortcut.
 No client memory becomes immutable as a result.
 
+For snapped float XY draws using six unsigned-short indices in the order
+A B C A C D, the driver snaps four records and duplicates the two shared
+records in place. It never assumes the quad starts at vertex zero or that
+the caller will keep its coordinates unchanged after the draw.
+
+For a projected batch, glUniform4f can update a vertex-only vec4 in place
+after validating the location, type and stage offsets. This marks the
+projection dirty before the next vertex. The supported binary zoom is
+checked by its exponent and zero fraction, including both endpoints
+from 1/4096 through 1. Other uniform types keep the general setter.
+
 The projected stream handles opaque byte colour writes at location 1
 using the same UNORM table as the general setter. For each referenced index the driver
 reads exactly six bytes, even if the application reused an address.
