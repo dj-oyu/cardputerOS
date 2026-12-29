@@ -94,6 +94,7 @@ static bool layer_submit(cz_gl_ctx_t *c, const float *stream, unsigned count)
     memcpy(b->values[0], scale, sizeof(scale));
     cz_v3d_linked_draw_t d = {
         .program=b->native, .vertices=stream, .vertex_stride=5*sizeof(float), .count=count,
+        .vertex_uniform_count=b->vs.stage->program->uniforms,
         .vertex_uniforms=b->values[0], .fragment_uniforms=b->values[1],
         .width=c->w, .height=c->h, .out=c->out, .clear=c->background,
         .faces=3, .retain=!c->solid
@@ -101,7 +102,7 @@ static bool layer_submit(cz_gl_ctx_t *c, const float *stream, unsigned count)
     if (c->scissor && !cz_v3d_linked_scissor(&d, c->box)) return true;
     submitting = c;
 #ifdef CZ_USER_LIB
-    int rc = cz__gl_elf_submit(&b->handle, b->linked_sources, &d);
+    int rc = cz__gl_elf_submit(&b->handle, b->linked_sources, &d, false);
 #else
     int rc = cz_v3d_submit_linked(&d);
 #endif

@@ -219,7 +219,8 @@ void         cz_gl_begin_frame(cz_gl_ctx_t *ctx);
 int          cz_gl_end_frame(cz_gl_ctx_t *ctx, u16 *dst_rgb565);   /* NULL = ctx target */
 
 /* Limits on dynamic payload bytes and live named objects, including shaders.
- * Dynamic payloads default to and are capped at 8 MiB.
+ * Dynamic payloads default to 8 MiB (hard cap for ELF). Kernel callers
+ * may request up to 64 MiB, sharing 56 MiB of extra capacity.
  * Lowering a limit preserves existing objects. Zero permits no new resources. */
 void cz_gl_set_limits(cz_gl_ctx_t *ctx, size_t bytes, u32 objects);
 /* Cooperative frame acquisition. Zero is a try, -1 waits indefinitely.
@@ -372,6 +373,7 @@ void cz_gl_bind(cz_gl_ctx_t *ctx);
 #include <cz/gl_shader.h>
 #include <cz/gl_queries.h>
 #include <cz/gl_coverage.h>
+#include <cz/gl_es.h>
 
 /* ---- queries, geometry and pipeline state -------------------------------- */
 int glGetError(void);

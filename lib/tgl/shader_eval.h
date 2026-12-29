@@ -4,9 +4,11 @@
 #pragma once
 #include "shader_stage.h"
 
-typedef struct {
+typedef struct sl_eval {
+    const struct sl_eval *neighbors; /* x and y helper fragments with private scratch */
+    float step_x, step_y;
     u32 *scratch;             /* p->nv words, contents need not be initialized */
-    const u32 *uniforms;      /* packed scalar values, up to SL_MAX_UNIFORMS */
+    const u32 *uniforms;      /* p->uniforms packed scalar values, up to 512 VS / 64 FS */
     const float *input;       /* attributes or interpolated varying scalars */
     float x, y, z, w;         /* gl_FragCoord, w is interpolated reciprocal w */
     float *point_size;        /* optional vertex result */
@@ -15,6 +17,8 @@ typedef struct {
     u32 size[SL_STAGE_UNITS][2];    /* sampler dimensions, default 1 x 1 */
     void (*sample)(void *ctx, unsigned sampler, float s, float t, float rgba[4]);
     void (*cube)(void *ctx, unsigned sampler, float x, float y, float z, float rgba[4]);
+    u32 depth[SL_STAGE_UNITS];
+    void (*sample_lod)(void *ctx, unsigned sampler, float x, float y, float z, float lod, float rgba[4]);
     void *ctx;
 } sl_eval_t;
 

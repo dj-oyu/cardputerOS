@@ -16,7 +16,7 @@ static const float *native_stream(cz_gl_ctx_t *c, sg_binary *b, unsigned first, 
     for (int i = 0; i < b->vs.symbols_n; i++) {
         sg_symbol *s = &b->vs.symbols[i];
         if (s->kind != SG_ATTR) continue;
-        if ((unsigned)s->location >= ARR_ATTRIBUTES || !s->result) return NULL;
+        if (s->type > 4 || (unsigned)s->location >= ARR_ATTRIBUTES || !s->result) return NULL;
         gl_array_source_t *a = &c->arrays.attrib[s->location];
         unsigned off = (s->result - 1) * sizeof(float);
         if (off > bytes || s->type * sizeof(float) > bytes - off ||

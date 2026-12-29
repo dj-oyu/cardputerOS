@@ -78,10 +78,13 @@ void glGetFramebufferAttachmentParameteriv(int target, int attachment, int pname
     unsigned name;
     bool texture = false;
     switch (attachment) {
-    case GL_COLOR_ATTACHMENT0:
-        texture = fb->tex != 0;
-        name = texture ? fb->tex : fb->color;
+    case GL_COLOR_ATTACHMENT0: case GL_COLOR_ATTACHMENT1:
+    case GL_COLOR_ATTACHMENT2: case GL_COLOR_ATTACHMENT3: {
+        const gl_attachment_t *slot = &fb->slot[attachment - GL_COLOR_ATTACHMENT0];
+        texture = slot->tex != 0;
+        name = texture ? slot->tex : slot->color;
         break;
+    }
     case GL_DEPTH_ATTACHMENT: name = fb->depth; break;
     case GL_STENCIL_ATTACHMENT: name = fb->stencil; break;
     case GL_DEPTH_STENCIL_ATTACHMENT:
@@ -101,7 +104,8 @@ void glGetFramebufferAttachmentParameteriv(int target, int attachment, int pname
     case GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL:
     case GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE:
         if (!texture) return gl_error(GL_INVALID_ENUM);
-        *out = pname == GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL ? fb->level : fb->face;
+        const gl_attachment_t *slot = &fb->slot[attachment - GL_COLOR_ATTACHMENT0];
+        *out = pname == GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL ? slot->level : slot->face;
         break;
     default: gl_error(GL_INVALID_ENUM);
     }
@@ -137,16 +141,31 @@ static void tex_parameter_query(int target, int pname, int *iv, float *fv)
 {
     if (!outside()) return;
     if (!iv && !fv) return gl_error(GL_INVALID_VALUE);
-    if (target != GL_TEXTURE_2D && target != GL_TEXTURE_CUBE_MAP) return gl_error(GL_INVALID_ENUM);
     gl_texture_t *t = &g_ctx->texture;
-    unsigned name = target == GL_TEXTURE_2D ? t->bound[t->active] : t->cube_bound[t->active];
-    if (target == GL_TEXTURE_CUBE_MAP && !name) return gl_error(GL_INVALID_OPERATION);
+    unsigned *bound = tex_binding(t, target);
+    if (!bound) return gl_error(GL_INVALID_ENUM);
+    unsigned name = bound[t->active];
+    if (target != GL_TEXTURE_2D && !name) return gl_error(GL_INVALID_OPERATION);
     const gl_texobj_t *obj = &t->obj[name];
     int value;
     switch (pname) {
+    case GL_TEXTURE_MIN_LOD:
+    case GL_TEXTURE_MAX_LOD: {
+        float lod = pname == GL_TEXTURE_MIN_LOD ? obj->sampler.min_lod : obj->sampler.max_lod;
+        if (iv) *iv = tex_round_lod(lod);
+        else *fv = lod;
+        return;
+    }
+    case GL_TEXTURE_COMPARE_MODE: value = obj->sampler.compare_mode; break;
+    case GL_TEXTURE_COMPARE_FUNC: value = obj->sampler.compare_func; break;
+    case GL_TEXTURE_BASE_LEVEL: value = obj->base_level; break;
+    case GL_TEXTURE_MAX_LEVEL: value = obj->max_level; break;
     case GL_TEXTURE_MIN_FILTER: value = obj->min; break;
     case GL_TEXTURE_MAG_FILTER: value = obj->mag; break;
     case GL_TEXTURE_WRAP_S: value = obj->wrap_s; break;
+    case GL_TEXTURE_IMMUTABLE_FORMAT: value = obj->immutable != 0; break;
+    case GL_TEXTURE_IMMUTABLE_LEVELS: value = obj->immutable; break;
+    case GL_TEXTURE_WRAP_R: value = obj->wrap_r; break;
     case GL_TEXTURE_WRAP_T: value = obj->wrap_t; break;
     default: return gl_error(GL_INVALID_ENUM);
     }
@@ -234,9 +253,36 @@ void glGetShaderSource(unsigned shader, int size, int *length, char *source)
     if (s) sg_log(s->source, size, length, source);
 }
 
+void glVertexAttrib4Nub(unsigned i, u8 x, u8 y, u8 z, u8 w)
+{
+    cz_gl_ctx_t *c = gl_hot_context();
+    /* The checked XY stream uses a constant RGB at location 1. Keep
+     * the opaque write at a fixed offset and preserve the exact UNORM
+     * rounding of color_byte, including for a later attribute query. */
+    if (c && !c->lost && !c->failure) {
+        if (c->batch_int_xy && i == 1 && w == 255) {
+            float *v = c->arrays.current[1];
+            v[0] = color_byte[x];
+            v[1] = color_byte[y];
+            v[2] = color_byte[z];
+            v[3] = 1.f;
+            return;
+        }
+        if (i < ARR_ATTRIBUTES && attrib_snapshot(c)) {
+            float *v = c->arrays.current[i];
+            v[0] = color_byte[x];
+            v[1] = color_byte[y];
+            v[2] = color_byte[z];
+            v[3] = color_byte[w];
+            return;
+        }
+    }
+    attrib_general(i, color_byte[x], color_byte[y], color_byte[z], color_byte[w]);
+}
+
 void glVertexAttrib1f(unsigned i, float x) { glVertexAttrib4f(i, x, 0, 0, 1); }
 void glVertexAttrib2f(unsigned i, float x, float y) { glVertexAttrib4f(i, x, y, 0, 1); }
-void glVertexAttrib3f(unsigned i, float x, float y, float z) { glVertexAttrib4f(i, x, y, z, 1); }
+void glVertexAttrib3f(unsigned i, float x, float y, float z) { attrib_set(i, x, y, z, 1); }
 
 static void attrib_vector(unsigned index, const float *v, int n)
 {
@@ -253,10 +299,32 @@ void glVertexAttrib4fv(unsigned i, const float *v) { attrib_vector(i, v, 4); }
 void glTexParameterf(int target, int pname, float value)
 {
     if (!outside()) return;
-    /* Only enumerated wrap and filter parameters are supported. */
+    if (tex_lod_parameter(pname)) {
+        gl_texture_t *t = &g_ctx->texture;
+        unsigned *bound = tex_binding(t, target);
+        if (!bound) return gl_error(GL_INVALID_ENUM);
+        if (target != GL_TEXTURE_2D && !bound[t->active]) return gl_error(GL_INVALID_OPERATION);
+        return tex_set_lod(&t->obj[bound[t->active]].sampler, pname, value);
+    }
+    if (pname == GL_TEXTURE_BASE_LEVEL || pname == GL_TEXTURE_MAX_LEVEL) {
+        if (!isfinite(value) || value < 0) return gl_error(GL_INVALID_VALUE);
+        return glTexParameteri(target, pname, tex_round_lod(value));
+    }
     if (!(value >= 0 && value <= 65535) || (float)(int)value != value)
         return gl_error(GL_INVALID_ENUM);
     glTexParameteri(target, pname, (int)value);
+}
+
+void glTexParameteriv(int target, int pname, const int *values)
+{
+    if (!values) return gl_error(GL_INVALID_VALUE);
+    glTexParameteri(target, pname, *values);
+}
+
+void glTexParameterfv(int target, int pname, const float *values)
+{
+    if (!values) return gl_error(GL_INVALID_VALUE);
+    glTexParameterf(target, pname, *values);
 }
 
 void glHint(int target, int mode)

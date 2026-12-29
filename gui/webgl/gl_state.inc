@@ -22,6 +22,7 @@ static bool *cap_ptr(int cap)
         return &c->fog;
     case GL_SCISSOR_TEST:
         return &c->scissor;
+    case GL_RASTERIZER_DISCARD: return &c->arrays.discard;
     case GL_BLEND:
         return &c->blend;
     case GL_POLYGON_OFFSET_FILL:
@@ -84,7 +85,9 @@ const u8 *glGetString(int name)
     case GL_VERSION:
         return (const u8 *)"TinyGL (partial desktop and ES profiles)";
     case GL_EXTENSIONS:
-        return (const u8 *)"";
+        return (const u8 *)"GL_OES_standard_derivatives GL_OES_texture_float "
+                           "GL_OES_texture_half_float GL_OES_texture_float_linear "
+                           "GL_OES_texture_half_float_linear";
     default:
         gl_error(GL_INVALID_ENUM);
         return NULL;

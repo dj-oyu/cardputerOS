@@ -117,8 +117,9 @@ void cz_display_wait_idle(void) { waited++; }
 
 static int linked_submits, linked_error;
 static const void *expected_vbo, *expected_image;
-int cz_webgl_elf_link(const char *vs, const char *fs, sl_native_t *n)
+int cz_webgl_elf_link(const char *vs, const char *fs, sl_native_t *n, bool grid)
 {
+    (void)grid;
     if (strcmp(vs, "vertex") || strcmp(fs, "fragment")) return -CZ_ENOSYS;
     n->attribute_words = 5;
     n->vs.count = n->fs.count = 1;
@@ -195,7 +196,7 @@ static void test_linked(void)
     static uproc_t other;
     u64 req[] = {VA(4080)};
     CHECK(sys_gpu(&other, USYS_gpu_linked, req) < 0);
-    u64 sources[] = {VA(8190), VA(8300)};
+    u64 sources[6] = {VA(8190), VA(8300)};
     CHECK(sys_gpu(&other, USYS_gpu_link, sources) == id);
     CHECK(other.gpu.linked && other.gpu.linked != P.gpu.linked);
     CHECK(sys_gpu(&other, USYS_gpu_linked, req) < 0);

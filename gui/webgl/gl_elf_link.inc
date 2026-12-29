@@ -6,6 +6,7 @@ typedef struct {
     const char *vs, *fs;
     sl_native_t *out;
     int result;
+    bool grid;
 } elf_link_job_t;
 
 static bool elf_fields_match(const sl_field_t *a, const sl_field_t *b)
@@ -49,7 +50,7 @@ static bool elf_link_fields(const sl_stage_t *vs, const sl_stage_t *fs, u8 from[
 static bool elf_stage_ok(const sl_prog_t *p, const sl_stage_t *s)
 {
     if (!p || s->nsampler || s->cube_mask || p->uniforms > SL_MAX_UNIFORMS ||
-        p->nraw > SL_NATIVE_WORDS + 16) return false;
+        p->nraw > SL_ELF_STAGE_WORDS + 16) return false;
     for (unsigned i = 0; i < p->nraw; ++i) {
         const sl_ins_t *op = &p->raw[i];
         if (op->op == SL_TEX || op->op == SL_CUBE || op->op == SL_BYTE ||
@@ -67,24 +68,28 @@ static void elf_compile_pair(void *arg)
     u8 from[8] = {0};
     sl_prog_t *v = sl_compile_private_stage(job->vs, strlen(job->vs), &err, &vs);
     sl_prog_t *f = NULL;
+    vs.pixel_grid = job->grid;
     if (elf_stage_ok(v, &vs)) {
         f = sl_compile_private_stage(job->fs, strlen(job->fs), &err, &fs);
         if (elf_stage_ok(f, &fs) && elf_link_fields(&vs, &fs, from) &&
             sl_native_vertex(v, &vs, job->out) &&
-            sl_native_fragment(f, &fs, from, job->out)) job->result = 0;
+            sl_native_fragment(f, &fs, from, job->out) &&
+            job->out->cs.words <= SL_ELF_STAGE_WORDS &&
+            job->out->vs.words <= SL_ELF_STAGE_WORDS &&
+            job->out->fs.words <= SL_ELF_STAGE_WORDS) job->result = 0;
     }
     sl_free(f);
     sl_free(v);
 }
 
-int cz_webgl_elf_link(const char *vs, const char *fs, sl_native_t *out)
+int cz_webgl_elf_link(const char *vs, const char *fs, sl_native_t *out, bool grid)
 {
     /* Limit parser work before starting the compiler thread. No macros
      * or conditional preprocessing in this profile. */
     if (!out || !vs || !fs || strnlen(vs, 4096) == 4096 || strnlen(fs, 4096) == 4096 ||
         strchr(vs, '#') || strchr(fs, '#')) return -CZ_EINVAL;
     memset(out, 0, sizeof(*out));
-    elf_link_job_t job = {vs, fs, out, -CZ_EINVAL};
+    elf_link_job_t job = {vs, fs, out, -CZ_EINVAL, grid};
     cz_thread_t *worker = cz_thread_create("elf.gl.link", elf_compile_pair, &job, SL_STACK, CZ_PRIO_NORMAL);
     if (!worker) return -CZ_ENOMEM;
     cz_thread_join(worker);

@@ -173,17 +173,22 @@ The import check only selects a frontend. A regular context and every GPU
 system call require the GPU grant. QEMU uses CPU coverage. On hardware the
 frontend tries a linked V3D draw before using the private CPU evaluator.
 
-* Fast path: triangle lists from a single interleaved float VBO in declaration
-  order, an aligned RGB565 default target up to panel size, full viewport and
-  colour writes, no textures, MSAA, depth, blending, stencil or
-  polygon offset. Indices, unsupported layouts and shader features, and
-  unavailable shared storage keep the software path. Both paths account
+* Hardware triangle lists require an aligned RGB565 default target up to
+  panel size, full viewport and colour writes, and no textures, MSAA, depth,
+  blending, stencil or polygon offset. A compatible shared interleaved
+  float VBO in declaration order goes straight to the GPU. For indexed
+  draws and other layouts, libcz reads the validated elements into a
+  process-owned stream of at most eight floats per vertex. The kernel
+  never receives client index pointers. Unsupported shader features
+  and unavailable shared storage retain the software path. Both paths account
   for earlier draws to the same target. glGetError alone no longer implies
   that a later eligible programmable draw will use software.
 * libcz snapshots linked GLSL while the attached source still matches its
   compiled stage. On first eligible draw gpu_link copies two bounded strings
   (4095 bytes each plus terminators). The kernel compiles its own straight-line
   graphics stages on a separate stack without the shared stage cache.
+  The optional third gpu_link argument selects nearest 12.4 rounding
+  for pixel layers when equal to one. It cannot select arbitrary code.
   No app-generated instructions, sampler configuration or bus addresses
   are accepted. A successful replacement invalidates the previous
   process-local handle. libcz retries a stale link once.

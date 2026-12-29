@@ -93,6 +93,35 @@ static void material_sample(void *ctx, const float s[16], const float t[16],
     }
 }
 
+static void cube_sample(void *ctx, const float s[16], const float t[16], const float r[16],
+                        const uint32_t params[3], uint32_t out[16])
+{
+    assert(params[0] == 8 && params[1] == 9 && params[2] == 10);
+    for (int i = 0; i < 16; ++i) {
+        assert(s[i] == i / 16.f && t[i] == -.5f && r[i] == 1.f);
+        out[i] = 0xff123456;
+    }
+    ++*(int *)ctx;
+}
+
+static void cube_lookup(void)
+{
+    sl_native_t n = {.vary=1};
+    sl_stage_t stage = {0};
+    sl_prog_t *p = compile("uniform samplerCube sky; varying float u;"
+        "void main(){gl_FragColor=textureCube(sky, vec3(u,-2.,4.));}", &stage);
+    assert(sl_native_fragment(p, &stage, (u8[]){0}, &n));
+    assert(n.fs.count == 3 && n.fs.input[0] == SL_NATIVE_TEX0 &&
+           n.fs.input[1] == SL_NATIVE_TEX1 && n.fs.input[2] == SL_NATIVE_CUBE_STRIDE);
+    int calls = 0;
+    qsim_t q = {.cube=cube_sample, .tmu_ctx=&calls, .unif=(u32[]){8,9,10}};
+    for (int i = 0; i < 16; ++i) q.vary[0][i] = i / 4.f;
+    run(&q, &n);
+    assert(calls == 1 && q.color_mask == 0xffff);
+    for (int i = 0; i < 16; ++i) assert(q.color[i] == 0xff123456);
+    sl_free(p);
+}
+
 static void materials(void)
 {
     sl_stage_t s = {0};
@@ -160,11 +189,219 @@ static void arithmetic(void)
     }
 }
 
+static void derivatives(void)
+{
+    sl_stage_t s = {0};
+    sl_native_t n = {.vary = 1};
+    sl_prog_t *p = compile(
+        "#extension GL_OES_standard_derivatives : enable\n"
+        "precision mediump float; varying float v; void main() {"
+        "float live=v*0.5; gl_FragColor=vec4(dFdx(v),dFdy(v),fwidth(v),live);}", &s);
+    assert(sl_native_fragment(p, &s, (u8[]){0}, &n));
+    qsim_t q = {0};
+    for (int i = 0; i < 16; ++i)
+        q.vary[0][i] = (i / 4 + 2 + (i & 1) * 2 - ((i & 2) >> 1)) / 8.f;
+    run(&q, &n);
+    for (int i = 0; i < 16; ++i) {
+        assert((q.color[i] & 0xffffff) == 0x602040);
+        assert((q.color[i] >> 24) == (u32)(q.vary[0][i] * 128.f + .5f));
+    }
+    sl_free(p);
+}
+
+static void unsigned_words(void)
+{
+    sl_stage_t s = {0};
+    sl_native_t n = {0};
+    sl_prog_t *p = compile(
+        "#version 300 es\nprecision highp float;precision highp int;uniform uint seed;out vec4 color;"
+        "void main(){uint k=((seed>>31u)<<23u);"
+        "color=vec4(uintBitsToFloat(0x3f000000u|k),uintBitsToFloat((seed+1u)^0x3f800000u),"
+        "uintBitsToFloat((seed-0xc07fffffu)&0x7fffffffu),1.);}", &s);
+    assert(sl_native_fragment(p, &s, NULL, &n) && n.fs.count == 1);
+    const u32 seed = 0xffffffffu;
+    qsim_t q = {.unif = &seed};
+    run(&q, &n);
+    for (int i = 0; i < 16; ++i) assert(q.color[i] == 0xffffffffu);
+    sl_free(p);
+
+    s = (sl_stage_t){0};
+    p = compile("#version 300 es\nprecision highp float;uniform uint x,y;out vec4 color;"
+                "void main(){color=vec4(uintBitsToFloat(x/y));}", &s);
+    assert(sl_native_fragment(p, &s, NULL, &n));
+    sl_free(p);
+}
+
+static void variable_division(void)
+{
+    sl_stage_t s = {0};
+    sl_native_t n = {0};
+    sl_prog_t *p = compile("#version 300 es\nprecision highp float;precision highp int;"
+        "uniform uint x,y,quotient,rest;out vec4 color;"
+        "void main(){uint q=x/y;uint r=x%y;"
+        "color=vec4(float(q==quotient),float(r==rest),1.,1.);}", &s);
+    assert(sl_native_fragment(p, &s, NULL, &n) && n.fs.count == 4);
+    printf("uint variable divisor: %u words\n", n.fs.words);
+    static const u32 edge[] = {0,1,2,3,7,65535,0x7fffffff,0x80000000u,0x80000001u,0xffffffffu};
+    u32 seed = 0;
+    for (int i=0; i<612; ++i) {
+        u32 x = i < 100 ? edge[i/10] : (seed = seed*1664525u + 1013904223u);
+        u32 y = i < 100 ? edge[i%10] : (seed = seed*1664525u + 1013904223u) >> (i%32);
+        u32 values[] = {x,y,y ? x/y : 0,y ? x%y : 0}, words[4];
+        for (int k=0; k<4; ++k) words[k] = values[n.fs.input[k]];
+        qsim_t q = {.unif=words};
+        run(&q, &n);
+        for (int l=0; l<16; ++l) assert(q.color[l] == 0xffffffffu);
+    }
+    sl_free(p);
+}
+
+static void unsigned_loop(void)
+{
+    sl_stage_t s = {0};
+    sl_native_t n = {0};
+    sl_prog_t *p = compile("#version 300 es\nprecision highp float;precision highp int;"
+        "uniform uint x,y,expected;out vec4 color;"
+        "void main(){uint a=x;for(int i=0;i<97;++i){a=(a*17u+31u)/y;}"
+        "color=vec4(float(a==expected));}", &s);
+    bool loop = false;
+    for (u32 j=0; j<p->nraw; ++j) if (p->raw[j].op == SL_LOOP) loop = true;
+    assert(loop && sl_native_fragment(p,&s,NULL,&n) && n.fs.count == 3);
+    for (u32 divisor=1; divisor<=5; ++divisor) {
+        u32 a = 0x80001234u;
+        for (int i=0; i<97; ++i) a=(a*17u+31u)/divisor;
+        u32 values[] = {0x80001234u, divisor, a}, words[3];
+        for (int k=0; k<3; ++k) words[k] = values[n.fs.input[k]];
+        qsim_t sim = {.unif=words};
+        run(&sim, &n);
+        for (int l=0; l<16; ++l) assert(sim.color[l] == 0xffffffffu);
+    }
+    sl_free(p);
+    s = (sl_stage_t){0};
+    p = compile("#version 300 es\nprecision highp float;precision highp int;"
+        "uniform uint x,y;out vec4 color;"
+        "void main(){uint a=x;for(int i=0;i<600;++i){a=(a*17u+31u)/y;}"
+        "color=vec4(float(a));}", &s);
+    assert(!sl_native_fragment(p,&s,NULL,&n) && !n.fs.words);
+    sl_free(p);
+}
+
+static void long_program(void)
+{
+    sl_stage_t s = {0};
+    sl_native_t n = {0};
+    sl_prog_t *p = compile("#version 300 es\nprecision highp float;precision highp int;"
+        "uniform uint seed;uniform uint divisor;out vec4 color;"
+        "void main(){uint q=seed/divisor;uint r=(seed-1u)/divisor;"
+        "color=vec4(float(q==0x55555555u),float(r==0x55555554u),"
+        "float(seed)*0.00000000023283064365386962890625,1.);}", &s);
+    assert(sl_native_fragment(p,&s,NULL,&n));
+    assert(n.fs.words > 512 && n.fs.count == 2);
+    printf("Long fragment: %u words\n", n.fs.words);
+    for (int i=0; i<2; ++i) {
+        const u32 values[] = {0xffffffffu, i ? 2 : 3};
+        u32 words[2] = {values[n.fs.input[0]], values[n.fs.input[1]]};
+        qsim_t sim = {.unif=words};
+        run(&sim, &n);
+        for (int l=0; l<16; ++l) assert(sim.color[l] == (i ? 0xffff0000u : 0xffffffffu));
+    }
+    sl_free(p);
+
+    char huge[1024] = "#version 300 es\nprecision highp float;precision highp int;"
+        "uniform uint seed,divisor;out vec4 color;void main(){uint a=seed;";
+    for (int k=0; k<20; ++k) strcat(huge,"a=a/divisor;");
+    strcat(huge,"color=vec4(float(a));}");
+    s = (sl_stage_t){0};
+    p = compile(huge, &s);
+    assert(!sl_native_fragment(p,&s,NULL,&n) && !n.fs.words);
+    sl_free(p);
+}
+
+static void unsigned_float(void)
+{
+    sl_stage_t s = {0};
+    sl_native_t n = {0};
+    sl_prog_t *p = compile("#version 300 es\nprecision highp float;precision highp int;"
+        "uniform uint x,expected;out vec4 color;"
+        "void main(){color=vec4(float(floatBitsToUint(float(x))==expected));}", &s);
+    assert(sl_native_fragment(p,&s,NULL,&n) && n.fs.count == 2);
+    static const u32 edges[] = {0, 1, 2, 3, 0xffffff, 0x1000000, 0x1000001, 0x1000002,
+        0x1000003, 0x7fffffff, 0x80000000, 0x8000007f, 0x80000080, 0x80000081, 0xffffffff};
+    u32 seed = 7;
+    for (unsigned i=0; i<2048; ++i) {
+        u32 x = i < sizeof(edges)/sizeof(*edges) ? edges[i] : (seed=seed*1664525u+1013904223u) >> (i%11);
+        float f = (float)x;
+        u32 values[2] = {x,0};
+        memcpy(values+1,&f,sizeof(f));
+        u32 words[2] = {values[n.fs.input[0]], values[n.fs.input[1]]};
+        qsim_t sim = {.unif=words};
+        run(&sim, &n);
+        for (int l=0; l<16; ++l) assert(sim.color[l] == 0xffffffffu);
+    }
+    sl_free(p);
+}
+
+static void unsigned_math(void)
+{
+    sl_stage_t stage = {0};
+    sl_native_t native = {0};
+    sl_prog_t *probe = compile(
+        "#version 300 es\nprecision highp float;precision highp int;uniform uint seed;out vec4 color;"
+        "void main(){uint q=seed/3u;uint r=seed%7u;uint p=seed*seed;"
+        "color=vec4(float(q==0x55555555u),float(r==3u),float(p==1u && q<seed),1.);}", &stage);
+    assert(sl_native_fragment(probe, &stage, NULL, &native) && native.fs.count == 1);
+    const u32 seed = 0xffffffffu;
+    qsim_t sim = {.unif=&seed};
+    run(&sim, &native);
+    for (int i=0; i<16; ++i) assert(sim.color[i] == 0xffffffffu);
+    printf("uint arithmetic: %u words\n", native.fs.words);
+    sl_free(probe);
+
+    static const u32 divisors[] = {1, 2, 3, 7, 13, 65535, 65536, 0x80000001u, 0xffffffffu};
+    u32 x = 0xffffffffu;
+    for (u32 i = 0; i < sizeof(divisors)/sizeof(*divisors); ++i) {
+        u32 d = divisors[i];
+        char src[512];
+        snprintf(src, sizeof(src),
+            "#version 300 es\nprecision highp float;precision highp int;"
+            "uniform uint x,y,product,quotient,rest;out vec4 color;"
+            "void main(){color=vec4(float(x*y==product),float(x/%uu==quotient),"
+            "float(x%%%uu==rest),float(x<y));}", d, d);
+        sl_stage_t s = {0};
+        sl_native_t n = {0};
+        sl_prog_t *p = compile(src, &s);
+        assert(sl_native_fragment(p,&s,NULL,&n) && n.fs.count == 5);
+        for (int j=0; j<128; ++j) {
+            u32 y = x * 1664525u + 1013904223u;
+            u32 v[] = {x,y,x*y,x/d,x%d}, words[5];
+            for (int k=0; k<5; ++k) words[k] = v[n.fs.input[k]];
+            qsim_t q = {.unif=words};
+            run(&q, &n);
+            for (int l=0; l<16; ++l) assert(q.color[l] == (x<y ? 0xffffffffu : 0xffffffu));
+            x = y;
+        }
+        sl_free(p);
+    }
+}
+
+#include "volume.inc"
+#include "hdr.inc"
+
 int main(void)
 {
+    volume();
+    hdr_sample();
     arithmetic();
+    cube_lookup();
     materials();
     bench_cases();
+    derivatives();
+    unsigned_words();
+    unsigned_math();
+    unsigned_float();
+    long_program();
+    unsigned_loop();
+    variable_division();
     sl_native_t n = {.vary = 4};
     sl_stage_t s = {0};
     sl_prog_t *p = compile(

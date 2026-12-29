@@ -2,6 +2,12 @@
 static int stage_type(u32 type)
 {
     switch (type) {
+    case GL_UNSIGNED_INT: return SG_UINT;
+    case GL_UNSIGNED_INT_VEC2: return SG_UVEC2;
+    case GL_UNSIGNED_INT_VEC3: return SG_UVEC3;
+    case GL_UNSIGNED_INT_VEC4: return SG_UVEC4;
+    case GL_SAMPLER_3D: return SG_VOLUME;
+    case GL_SAMPLER_2D_ARRAY: return SG_ARRAY;
     case GL_FLOAT: return 1;
     case GL_FLOAT_VEC2: return 2;
     case GL_FLOAT_VEC3: return 3;
@@ -69,14 +75,25 @@ static const char *stage_finish(sg_shader *s, sl_prog_t *p)
             sl_field_t *f = &fields[i];
             int kind = group == 0 ? SG_ATTR : group == 1 ? SG_VARY : SG_UNIFORM;
             int type = stage_type(f->type);
-            if (!type || !f->count || (group < 2 && type > 4) ||
-                ((kind == SG_ATTR || sg_sampler(type)) && f->is_array))
+            if (!type || !f->count || (group < 2 && type > 4 && (group || sg_columns(type) == 1)) ||
+                (kind == SG_ATTR && f->is_array))
                 return "unsupported WebGL interface type";
             if (ir->symbols_n >= SG_SYMBOLS) return "too many stage inputs";
             sg_symbol *sym = &ir->symbols[ir->symbols_n++];
-            *sym = (sg_symbol){.kind=kind, .type=type, .used=true, .result=(int)f->offset+1,
+            *sym = (sg_symbol){.kind=kind, .type=type, .location=(int)f->location_plus_one-1, .used=true, .result=(int)f->offset+1,
                                .count=(int)f->count, .is_array=f->is_array};
             strlcpy(sym->name, f->name, sizeof(sym->name));
+            if (kind == SG_UNIFORM) for (unsigned j = 0; j < m->nblock; ++j) {
+                const sl_block_t *block = &m->block[j];
+                if (i < block->first || i >= block->first + block->count) continue;
+                sym->block = (int)j + 1;
+                if (strlen(block->name) + strlen(f->name) + 2 > sizeof(sym->name))
+                    return "qualified uniform name too long";
+                strcpy(sym->name, block->name);
+                strcat(sym->name, ".");
+                strcat(sym->name, f->name);
+                break;
+            }
         }
     }
     return NULL;

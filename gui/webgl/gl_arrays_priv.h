@@ -39,7 +39,34 @@ typedef struct {
     unsigned program, stride, bytes;
 } gl_stream_layout_t;
 
+enum { TF_OUTPUTS = 8 };
 typedef struct {
+    gl_buffer_t *buffer;
+    size_t offset, size;
+} gl_range_t;
+typedef struct {
+    bool live, bound, active, paused;
+    unsigned program;
+    int mode;
+    size_t written[TF_OUTPUTS];
+    gl_range_t dest[TF_OUTPUTS];
+} gl_feedback_t;
+typedef struct {
+    char name[TF_OUTPUTS][64];
+    int count, mode;
+} gl_tf_request_t;
+typedef struct {
+    int count, mode;
+    int offset[TF_OUTPUTS], width[TF_OUTPUTS], elements[TF_OUTPUTS];
+    char name[TF_OUTPUTS][64];
+} gl_tf_layout_t;
+
+typedef struct {
+    gl_buffer_t *uniform, *tf_buffer;
+    gl_range_t ubo[ARR_SSBO];
+    gl_feedback_t feedback[ARR_VAOS+1];
+    unsigned tf_name;
+    bool discard;
     gl_stream_layout_t stream;
     float current[ARR_ATTRIBUTES][4];
     gl_buffer_t pool[ARR_BUFFERS];

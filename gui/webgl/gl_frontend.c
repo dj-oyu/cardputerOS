@@ -35,8 +35,8 @@ cz_gl_ctx_t *cz__gl_bound(void)
     }
     return NULL;
 }
-/* Most draws use the head of the live list. Never cache a context across
- * destruction, thread switches or asynchronous ownership changes. */
+/* Bind promotes the chosen live context. Recheck ownership on every call
+ * since a thread switch or worker submission need not change the list. */
 static inline cz_gl_ctx_t *gl_hot_context(void)
 {
     cz_gl_ctx_t *c = contexts;
@@ -49,7 +49,10 @@ static inline cz_gl_ctx_t *gl_hot_context(void)
 #endif
     /* A miss must tail-call the general entry point. Keeping the wait
      * path out of line avoids saving arguments on every vertex. */
-    return c && c->binding == self && !c->worker ? c : NULL;
+    if (!c) return NULL;
+    /* Read both adjacent pointers before branching on either. */
+    cz_thread_t *owner = c->binding, *worker = c->worker;
+    return owner == self && !worker ? c : NULL;
 }
 
 static cz_gl_ctx_t *gl_current(void)
@@ -86,6 +89,15 @@ static bool outside_arrays(void)
     if (c->batch_count) flush_stream(c);
     return !c->lost;
 }
+/* Gathered records already contain the current attributes and client
+ * arrays. Changing these cannot affect pending vertices. */
+static bool outside_attributes(void)
+{
+    cz_gl_ctx_t *c = gl_hot_context();
+    if (c && c->batch_stride && c->batch_count && !c->in_begin && !c->lost &&
+        !c->failure && !c->draining) return true;
+    return outside_arrays();
+}
 static bool outside(void)
 {
     if (!outside_arrays()) return false;
@@ -112,6 +124,7 @@ static void gl_drop_slot(cz_gl_ctx_t *c, int slot)
     if (c->st[slot])
         cz_free(c->st[slot]);
     c->z[slot] = NULL;
+    c->packed_z[slot] = false;
     c->st[slot] = NULL;
 }
 /* ---- 4x4 maths (column-major like GL) ----------------------------------- */
@@ -348,7 +361,7 @@ static float *layer_map(cz_gl_ctx_t *c);
 static void layer_make_room(cz_gl_ctx_t *c);
 static bool layer_submit(cz_gl_ctx_t *c, const float *stream, unsigned count);
 #include "gl_state.inc"
-static bool shader_fragment(cz_gl_ctx_t *, unsigned, float [3], float, int, int, float, int, int, float [4]);
+static bool shader_fragment(cz_gl_ctx_t *, unsigned, float [3], float, int, int, float, int, int, float [4], const float *, const float *);
 #include "gl_damage.inc"
 #include "gl_surface.inc"
 #include "gl_geometry.inc"
@@ -356,23 +369,27 @@ static bool shader_fragment(cz_gl_ctx_t *, unsigned, float [3], float, int, int,
 #include "gl_blit.inc"
 static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_t width);
 #ifndef CZ_USER_LIB
+static bool native_feedback(unsigned first, unsigned count, bool raster);
 static bool extend_stream(cz_gl_ctx_t *, unsigned, unsigned);
 #endif
 #if (defined(CZ_FOX_BENCH) || defined(CZ_FOX_GL)) && !defined(CZ_USER_LIB)
 static bool fullscreen_draw(unsigned first, unsigned count);
 #endif
+static bool elf_append_xy(cz_gl_ctx_t *, const u8 *, unsigned);
+static bool layer_gather(cz_gl_ctx_t *, unsigned, unsigned, const u8 *, size_t);
 #include "gl_arrays.inc"
 #include "gl_shader.inc"
+#include "gl_blocks.inc"
 #include "gl_stream_layout.inc"
 #include "gl_envelope.inc"
+#include "gl_elf_draw.inc"
 #ifndef CZ_USER_LIB
 #include "gl_elf_link.inc"
 #include "gl_native.inc"
+#include "gl_native_feedback.inc"
 #if defined(CZ_FOX_BENCH) || defined(CZ_FOX_GL)
 #include "gl_fullscreen.inc"
 #endif
-#else
-#include "gl_elf_draw.inc"
 #endif
 /* Only validated direct triangle VBOs reach this queue. State mutations
  * drain it first. Recheck the actual VBO span in native_draw but avoid
@@ -381,8 +398,14 @@ static void flush_stream(cz_gl_ctx_t *c)
 {
     if (!c->batch_count) return;
     unsigned count = c->batch_count;
+    c->batch_int_xy = NULL;
     c->batch_count = 0;
     c->draining = true;
+    if (c->batch_stride) {
+        elf_flush_gather(c, count);
+        c->draining = false;
+        return;
+    }
     if (c->mode != GL_TRIANGLES || c->lost || c->in_begin ||
         !native_draw(c->batch_first, count, NULL, 0))
         arrays_draw(GL_TRIANGLES, c->batch_first, count, NULL, 0, 1);
@@ -500,8 +523,8 @@ static cz_gl_ctx_t *create_surface(int w, int h, bool rgba, bool cached)
     c->w = w;
     c->h = h;
 
-    /* Hardware stores whole 16-byte spans. A non-aligned canvas uses the
-     * CPU rasterizer. Size the queue for a later resize to an aligned width. */
+    /* Keep legacy coverage off unaligned surfaces. Linked shaders use
+     * their own aligned working planes in submit_pitched. */
     c->emulated = emulated || (w & 7);
     c->vert_max = 3072;
     if (!emulated) {
@@ -618,8 +641,20 @@ void cz_gl_bind(cz_gl_ctx_t *ctx)
     if ((ctx->binding && ctx->binding != self) ||
         (ctx->worker && render_owner != self)) return;
     if (ctx->worker) cz_wait_event(&frame_events, !ctx->worker, -1);
-    for (cz_gl_ctx_t *c = contexts; c; c = c->next)
-        if (c->binding == self) c->binding = NULL;
+    if (contexts == ctx && ctx->binding == self) return;
+    cz_gl_ctx_t **bound = NULL;
+    for (cz_gl_ctx_t **link = &contexts; *link; link = &(*link)->next) {
+        if ((*link)->binding == self) (*link)->binding = NULL;
+        if (*link == ctx) bound = link;
+    }
+    /* No blocking calls from the scan to the splice. Only promote a
+     * registered context, keeping destruction and fallback lookup on
+     * the same authoritative list. */
+    if (bound && bound != &contexts) {
+        *bound = ctx->next;
+        ctx->next = contexts;
+        contexts = ctx;
+    }
     ctx->binding = self;
 }
 

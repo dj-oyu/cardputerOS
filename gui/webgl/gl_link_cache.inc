@@ -7,6 +7,7 @@ enum { LINK_SLOTS = 16, LINK_LIMIT = 512 * 1024 };
 typedef struct {
     u32 vs_len, fs_len;
     u8 from[32];
+    u32 pixel_grid;
 } sg_link_key;
 typedef struct {
     sl_native_t program;
@@ -72,7 +73,7 @@ static bool sg_build_native(sg_program *p, sg_binary *b, sl_native_t *n)
     /* glShaderSource can replace the text without recompiling. The old
      * compiled stage remains usable but must not populate a new key. */
     bool cache = vs->source_current && fs->source_current && vs->source && fs->source;
-    sg_link_key key = {0};
+    sg_link_key key = {.pixel_grid = g_ctx->layer};
     if (cache) {
         key.vs_len = strlen(vs->source);
         key.fs_len = strlen(fs->source);
@@ -85,11 +86,22 @@ static bool sg_build_native(sg_program *p, sg_binary *b, sl_native_t *n)
         }
         ++sg_link_misses;
     }
-    /* Attribute locations are applied by native_stream, not baked into
-     * code. The only cross-stage compiler input is the varying mapping. */
-    if (!sl_native_vertex(b->vs.stage->program, &b->vs.stage->layout, n) ||
-        !sl_native_fragment(b->fs.stage->program, &b->fs.stage->layout, b->from, n))
-        return false;
+    /* Stage cache entries can be shared with non-layer contexts. */
+    sl_stage_t *layout = &b->vs.stage->layout;
+    if (key.pixel_grid) {
+        layout = cz_malloc(sizeof(*layout));
+        if (!layout) return false;
+        *layout = b->vs.stage->layout;
+        layout->pixel_grid = true;
+    }
+    bool ok = sl_native_vertex(b->vs.stage->program, layout, n);
+    if (key.pixel_grid) cz_free(layout);
+    if (!ok) return false;
+    if (!sl_native_fragment(b->fs.stage->program, &b->fs.stage->layout, b->from, n)) {
+        /* Varying layer coordinates need the complete texture shape at draw
+         * time. Keep only CS/VS until the direct shader has been built. */
+        return n->lod_mask || b->fs.stage->layout.volume_mask || b->fs.stage->layout.array_mask;
+    }
     /* The compiler may have yielded while another context linked the
      * same sources. Recheck before inserting a new copy. */
     if (cache && vs->source_current && fs->source_current &&

@@ -47,10 +47,15 @@ typedef struct {
     float           vary_c[8][16];  /* its C, in r5 from the next instruction on  */
     int             payload;        /* 0: W = 1, Z = 0.5                          */
     float           w[16], z[16];
+    uint32_t        x_pixel[16], y_pixel[16]; /* top-down, before center offset */
     uint32_t        dst[16];        /* the tile buffer's colours (TLB colour load) */
     /* one TMU lookup of 16 lanes with the two configuration words */
     void          (*tmu)(void *ctx, const float s[16], const float t[16], const uint32_t p[2], uint32_t out[16]);
+    void          (*cube)(void *ctx, const float s[16], const float t[16], const float r[16],
+                          const uint32_t p[3], uint32_t out[16]);
     void           *tmu_ctx;
+    const uint32_t *gather;
+    uint32_t gather_bus, gather_words;
     /* outputs */
     uint32_t        vpm[64][16];    /* VPM rows: the inputs, then what was written */
     int             vpm_writes;
@@ -112,8 +117,8 @@ static inline int qsim_run_perf(qsim_t *s, uint64_t max_instructions, qperf_t *p
     s->color_writes = s->depth_writes = s->vpm_early = 0;
     s->color_mask = s->depth_mask = 0;
     int have_sb = 0, tmu_t = 0, tmu_due = 0, tmu_head = 0;
-    float tmu_tv[16] = {0};
-    uint32_t tmu_p[2] = {0}, tmu_out[2][16];
+    float tmu_tv[16] = {0}, tmu_rv[16] = {0};
+    uint32_t tmu_p[3] = {0}, tmu_out[2][16];
     uint64_t vr_ready = 0;
     int vary_at = -1;
     s->instructions = 0;
@@ -243,6 +248,8 @@ static inline int qsim_run_perf(qsim_t *s, uint64_t max_instructions, qperf_t *p
                                   s->unif_words);
                     for (int l = 0; l < 16; l++) va[l].u = s->unif[unif_pos];
                     unif_pos++;
+                } else if (raddr_a == 38u) {
+                    for (int l = 0; l < 16; l++) va[l].u = l;
                 } else if (raddr_a == 48u) {
                     if (vr_left <= 0)
                         QSIM_FAIL("pc %u: VPM read without a read setup (or past it)", pc);
@@ -252,6 +259,8 @@ static inline int qsim_run_perf(qsim_t *s, uint64_t max_instructions, qperf_t *p
                     for (int l = 0; l < 16; l++) va[l].u = s->vpm[vr_addr][l];
                     vr_addr++;
                     vr_left--;
+                } else if (raddr_a == 41u) {
+                    for (int l = 0; l < 16; l++) va[l].u = s->x_pixel[l];
                 } else if (raddr_a == 35u) {
                     if (vary_pos >= 8u)
                         QSIM_FAIL("pc %u: more than 8 varyings", pc);
@@ -276,6 +285,8 @@ static inline int qsim_run_perf(qsim_t *s, uint64_t max_instructions, qperf_t *p
                         QSIM_FAIL("pc %u: uniform %u too soon or past the stream", pc, unif_pos);
                     for (int l = 0; l < 16; l++) vb[l].u = s->unif[unif_pos];
                     unif_pos++;
+                } else if (raddr_b == 41u) {
+                    for (int l = 0; l < 16; l++) vb[l].u = s->y_pixel[l];
                 } else if (raddr_b == 35u) {
                     if (vary_pos >= 8u)
                         QSIM_FAIL("pc %u: more than 8 varyings", pc);
@@ -289,11 +300,15 @@ static inline int qsim_run_perf(qsim_t *s, uint64_t max_instructions, qperf_t *p
                 QSIM_FAIL("pc %u: r4 read before the SFU result is there", pc);
             (void)b_float;
 
+            const int rotate = sig == 13u && raddr_b >= 48u && mul_used;
+            if (rotate && (raddr_b == 48u || mux[2] > 3u || mux[3] > 3u))
+                QSIM_FAIL("pc %u: only immediate full vector rotation modelled", pc);
             qsim_w_t in[4][16];
             for (int k = 0; k < 4; k++) {
                 for (int l = 0; l < 16; l++) {
                     const uint32_t m = mux[k];
-                    in[k][l] = m < 6u ? acc[m][l] : (m == 6u ? va[l] : vb[l]);
+                    const int lane = k >= 2 && rotate ? (l + 64 - raddr_b) & 15 : l;
+                    in[k][l] = m < 6u ? acc[m][lane] : (m == 6u ? va[l] : vb[l]);
                     if (unpack && m == 4u) {        /* a byte of r4 as 0..1 */
                         if (k < 2 ? op_add < 1u || op_add > 7u : op_mul != 1u)
                             QSIM_FAIL("pc %u: unpack into an integer operation", pc);
@@ -394,17 +409,33 @@ static inline int qsim_run_perf(qsim_t *s, uint64_t max_instructions, qperf_t *p
             if (qsim_cond(cond, 0, 0) < 0)
                 QSIM_FAIL("pc %u: condition %u not modelled", pc, cond);
             const int to_a = pipe == 0 ? !ws : ws;
-            if (waddr == 56u || waddr == 57u) {             /* TMU0 S, T: each takes a uniform */
-                if (cond != 1u || now < unif_ready || unif_pos >= s->unif_words || !s->tmu)
+            if (waddr == 56u && !tmu_t && s->gather) {
+                if (cond != 1u || tmu_due >= 2 || pipe)
+                    QSIM_FAIL("pc %u: invalid direct TMU read", pc);
+                uint32_t *result = tmu_out[(tmu_head + tmu_due++) & 1];
+                for (int l = 0; l < 16; ++l) {
+                    uint32_t off = res[l].u - s->gather_bus;
+                    if ((off & 3u) || off / 4u >= s->gather_words)
+                        QSIM_FAIL("pc %u: direct TMU read outside uniform storage", pc);
+                    result[l] = s->gather[off / 4u];
+                }
+                continue;
+            }
+            if (waddr >= 56u && waddr <= 58u) { /* TMU0 (R), T, S */
+                if (cond != 1u || now < unif_ready || unif_pos >= s->unif_words ||
+                    ((waddr == 58u || tmu_t >= 2) ? !s->cube : !s->tmu))
                     QSIM_FAIL("pc %u: TMU write under a condition, past the uniforms, or no texture", pc);
-                if ((waddr == 57u) == (tmu_t != 0) || tmu_due >= 2)
+                if ((waddr == 58u && tmu_t) || ((waddr == 56u) != !!(tmu_t & 1)) || tmu_due >= 2)
                     QSIM_FAIL("pc %u: TMU coordinates out of order", pc);
-                tmu_p[tmu_t] = s->unif[unif_pos++];
+                tmu_p[tmu_t / 2 + (tmu_t & 1)] = s->unif[unif_pos++];
                 float c[16];
                 for (int l = 0; l < 16; l++) c[l] = res[l].f;
-                if (waddr == 57u) { memcpy(tmu_tv, c, sizeof(c)); tmu_t = 1; }
+                if (waddr == 58u) { memcpy(tmu_rv, c, sizeof(c)); tmu_t = 2; }
+                else if (waddr == 57u) { memcpy(tmu_tv, c, sizeof(c)); tmu_t++; }
                 else {
-                    s->tmu(s->tmu_ctx, c, tmu_tv, tmu_p, tmu_out[(tmu_head + tmu_due) & 1]);
+                    uint32_t *result = tmu_out[(tmu_head + tmu_due) & 1];
+                    if (tmu_t == 3) s->cube(s->tmu_ctx, c, tmu_tv, tmu_rv, tmu_p, result);
+                    else s->tmu(s->tmu_ctx, c, tmu_tv, tmu_p, result);
                     tmu_t = 0;
                     tmu_due++;
                 }
