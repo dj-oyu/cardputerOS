@@ -5,14 +5,20 @@
 
 enum { SG_NAME = 64, SG_SYMBOLS = 56, SG_SOURCE = 64 * 1024, SG_PARTS = 4096, SG_ATTRS = 8 };
 enum { SG_ATTR = 1, SG_VARY, SG_UNIFORM, SG_LOCAL };
-enum { SG_INT = 5, SG_IVEC2, SG_IVEC3, SG_IVEC4, SG_MAT3, SG_SAMPLER, SG_CUBE, SG_MAT2, SG_BOOL, SG_MATRIX = 16 };
-enum { SG_LOCATIONS = 2 * (SL_MAX_UNIFORMS + SL_STAGE_UNITS) };
+enum { SG_INT = 5, SG_IVEC2, SG_IVEC3, SG_IVEC4, SG_MAT3, SG_SAMPLER, SG_CUBE, SG_MAT2, SG_BOOL, SG_MATRIX = 16, SG_VOLUME, SG_ARRAY, SG_UINT, SG_UVEC2, SG_UVEC3, SG_UVEC4 };
+enum { SG_LOCATIONS = SL_VERTEX_UNIFORMS + SL_MAX_UNIFORMS + SL_STAGE_UNITS };
 
-static bool sg_sampler(int type) { return type == SG_SAMPLER || type == SG_CUBE; }
-static bool sg_integer(int type) { return type >= SG_INT && type <= SG_IVEC4; }
+static bool sg_sampler(int type) { return type == SG_SAMPLER || type == SG_CUBE || type == SG_VOLUME || type == SG_ARRAY; }
+static bool sg_unsigned(int type) { return type >= SG_UINT && type <= SG_UVEC4; }
+static bool sg_integer(int type) { return (type >= SG_INT && type <= SG_IVEC4) || sg_unsigned(type); }
+static int sg_columns(int type)
+{
+    return type == SG_MAT2 ? 2 : type == SG_MAT3 ? 3 : type == SG_MATRIX ? 4 : 1;
+}
 
 static int sg_width(int type)
 {
+    if (sg_unsigned(type)) return type - SG_UINT + 1;
     if (sg_integer(type)) return type - SG_INT + 1;
     if (sg_sampler(type) || type == SG_BOOL) return 1;
     return type == SG_MAT2 ? 4 : type;
@@ -29,7 +35,7 @@ typedef struct {
 } sg_stage;
 typedef struct {
     char name[SG_NAME];
-    int kind, type, location, result;
+    int kind, type, location, result, block;
     bool used, is_array;
     int count;
 } sg_symbol;
@@ -57,11 +63,15 @@ typedef struct {
 } sg_uniform;
 typedef struct {
     sg_ir vs, fs;
+    gl_tf_layout_t tf;
+    unsigned nblock;
+    struct { const sl_block_t *decl; unsigned binding; } block[8];
+    u8 block_map[2][8];
     sg_uniform uniforms[2 * SG_SYMBOLS];
     int base, count, locations, attrs;
     u32 *scratch;
-    u32 values[2][SL_MAX_UNIFORMS];
-    int integers[2][SL_MAX_UNIFORMS]; /* exact glGetUniformiv, including values beyond FP32 */
+    u32 *values[2];
+    int *integers[2]; /* exact glGetUniformiv, including values beyond FP32 */
     unsigned units[SL_STAGE_UNITS];
     u8 from[32];
     sl_native_t *native, *sprite;
@@ -73,6 +83,7 @@ typedef struct {
 #endif
 } sg_binary;
 typedef struct sg_program {
+    gl_tf_request_t tf;
     sg_shader *attached[3];
     bool deleted, linked, validated;
     const char *log;
@@ -557,12 +568,15 @@ static bool sg_samplers_valid(const sg_binary *b)
 {
     if (!b->fs.stage) return true;
     const sl_stage_t *s = &b->fs.stage->layout;
-    unsigned flat = 0, cube = 0;
+    unsigned units[TEX_UNITS] = {0};
     for (unsigned i = 0; i < s->nsampler; ++i) {
-        if (s->cube_mask & (1u << i)) cube |= 1u << b->units[i];
-        else flat |= 1u << b->units[i];
+        unsigned bit = 1u << i;
+        unsigned kind = s->cube_mask & bit ? 2 : s->volume_mask & bit ? 3 : s->array_mask & bit ? 4 : 1;
+        unsigned *used = &units[b->units[i]];
+        if (*used && *used != kind) return false;
+        *used = kind;
     }
-    return !(flat & cube);
+    return true;
 }
 
 void glValidateProgram(unsigned id)
@@ -588,6 +602,59 @@ void glBindAttribLocation(unsigned id, unsigned index, const char *name)
     p->bindings[i].location = index;
 }
 
+/* The same named block in both stages must describe exactly the same
+ * bytes even if their instance names and packed evaluator slots differ. */
+static bool sg_link_blocks(sg_binary *b, int k, const sl_stage_t *s)
+{
+    for (unsigned i = 0; i < s->nblock; ++i) {
+        const sl_block_t *d = &s->block[i];
+        unsigned j = 0;
+        while (j < b->nblock && strcmp(b->block[j].decl->name, d->name)) ++j;
+        if (j == b->nblock) {
+            if (j == CZ_ARRAY_SIZE(b->block)) return false;
+            b->block[b->nblock++].decl = d;
+        } else {
+            const sl_block_t *v = b->block[j].decl;
+            if (v->count != d->count || v->words != d->words) return false;
+            for (unsigned m = 0; m < d->count; ++m) {
+                const sl_field_t *a = &b->vs.stage->layout.uniform[v->first + m];
+                const sl_field_t *f = &s->uniform[d->first + m];
+                if (strcmp(a->name, f->name) || a->type != f->type || a->count != f->count ||
+                    a->is_array != f->is_array || a->block_word != f->block_word) return false;
+            }
+        }
+        b->block_map[k][i] = (u8)j;
+    }
+    return true;
+}
+
+/* Place the widest attribute first. Only matrices need backtracking:
+ * assigning a single slot can never fragment a later matrix allocation.
+ * Recursion depth is bounded by the eight available attribute locations. */
+static bool sg_place_attributes(sg_ir *ir, unsigned used)
+{
+    sg_symbol *next = NULL;
+    int width = 0;
+    for (int i = 0; i < ir->symbols_n; ++i) {
+        sg_symbol *s = &ir->symbols[i];
+        if (s->kind != SG_ATTR || !s->used || s->location >= 0) continue;
+        int cols = sg_columns(s->type);
+        if (cols > width) { next = s; width = cols; }
+    }
+    if (!next) return true;
+    for (int j = 0; j + width <= SG_ATTRS; ++j) {
+        unsigned mask = ((1u << width) - 1) << j;
+        if (used & mask) continue;
+        next->location = j;
+        if (sg_place_attributes(ir, used | mask)) return true;
+        next->location = -1;
+        if (width == 1) return false;
+    }
+    return false;
+}
+
+#include "gl_es_feedback.inc"
+
 static const char *sg_link(sg_program *p, sg_binary *b)
 {
     for (int k = 0; k < 3; ++k)
@@ -602,12 +669,21 @@ static const char *sg_link(sg_program *p, sg_binary *b)
     b->fs = p->attached[1]->ir;
     b->vs.stage->refs++;
     b->fs.stage->refs++;
-    u32 words = CZ_MAX(b->vs.stage->program->nv, b->fs.stage->program->nv);
-    b->scratch = cz_calloc(words ? words : 1, sizeof(u32));
+    u32 words = CZ_MAX(b->vs.stage->program->nv, b->fs.stage->program->nv * (b->fs.stage->layout.derivatives ? 3u : 1u));
+    /* Keep both native 64-word windows intact. Only wide vertex programs
+     * need extra storage. The evaluator clears just the scratch prefix. */
+    u32 vs_words = CZ_MAX((u32)SL_MAX_UNIFORMS, b->vs.stage->program->uniforms);
+    u32 total = vs_words + SL_MAX_UNIFORMS;
+    b->scratch = cz_calloc(words + 2*total, sizeof(u32));
     if (!b->scratch) return "no stage scratch";
+    b->values[0] = b->scratch + words;
+    b->values[1] = b->values[0] + vs_words;
+    b->integers[0] = (int *)(b->values[0] + total);
+    b->integers[1] = b->integers[0] + vs_words;
     unsigned used = 0;
     for (int k = 0; k < 2; ++k) {
         sg_ir *ir = k ? &b->fs : &b->vs;
+        if (!sg_link_blocks(b, k, &ir->stage->layout)) return "uniform block mismatch or limit";
         for (int i = 0; i < ir->symbols_n; ++i) {
             sg_symbol *s = &ir->symbols[i];
             if (s->kind == SG_LOCAL) continue;
@@ -627,10 +703,13 @@ static const char *sg_link(sg_program *p, sg_binary *b)
             if (!s->used) continue;
             if (s->kind == SG_ATTR) {
                 int j = sg_find(p->bindings, p->bindings_n, s->name);
-                s->location = j < 0 ? -1 : p->bindings[j].location;
-                if (j >= 0) {
-                    if (used & (1u << s->location)) return "attribute binding conflict";
-                    used |= 1u << s->location;
+                if (s->location < 0 && j >= 0) s->location = p->bindings[j].location;
+                if (s->location >= 0) {
+                    int cols = sg_columns(s->type);
+                    if (s->location + cols > SG_ATTRS) return "attribute out of range";
+                    unsigned mask = ((1u << cols) - 1) << s->location;
+                    if (used & mask) return "attribute binding conflict";
+                    used |= mask;
                 }
                 ++b->attrs;
             } else if (s->kind == SG_UNIFORM) {
@@ -644,22 +723,15 @@ static const char *sg_link(sg_program *p, sg_binary *b)
                     strcpy(u->active, s->name);
                     if (s->is_array) strcat(u->active, "[0]");
                     u->offset[0] = u->offset[1] = -1;
-                    u->first = b->locations;
-                    b->locations += s->count;
+                    u->first = s->block ? -1 : b->locations;
+                    if (!s->block) b->locations += s->count;
                 }
                 u->offset[k] = s->result - 1;
             }
         }
     }
-    for (int i = 0; i < b->vs.symbols_n; ++i) {
-        sg_symbol *s = &b->vs.symbols[i];
-        if (s->kind != SG_ATTR || !s->used || s->location >= 0) continue;
-        int j = 0;
-        while (j < SG_ATTRS && (used & (1u << j))) ++j;
-        if (j == SG_ATTRS) return "more than eight active attributes";
-        s->location = j;
-        used |= 1u << j;
-    }
+    if (!sg_place_attributes(&b->vs, used)) return "no contiguous attribute locations";
+    if (!tf_link(p, b)) return "bad transform feedback varying";
     return NULL;
 }
 
@@ -681,14 +753,16 @@ void glLinkProgram(unsigned id)
     if (!p->linked) { sg_free_binary(b); return; }
 #ifndef CZ_USER_LIB
     /* A missed optimization must leave a valid CPU executable. */
-    if (b->fs.stage && !cz_is_emulated() && b->vs.stage->layout.attr_slots <= 8 &&
+    if (b->fs.stage && b->vs.stage->program->uniforms <= SL_MAX_UNIFORMS &&
+        !cz_is_emulated() && b->vs.stage->layout.attr_slots <= 8 &&
         b->vs.stage->layout.vary_slots <= 8 && !b->fs.stage->layout.point_coord) {
         sl_native_t *n = cz_calloc(1, sizeof(*n));
         if (n && sg_build_native(p, b, n)) b->native = n;
         else cz_free(n);
     }
 #else
-    if (b->fs.stage && !cz_is_emulated() && b->vs.stage->layout.attr_slots <= 8 &&
+    if (b->fs.stage && b->vs.stage->program->uniforms <= SL_MAX_UNIFORMS &&
+        !cz_is_emulated() && b->vs.stage->layout.attr_slots <= 8 &&
         b->vs.stage->layout.vary_slots <= 8 && !b->fs.stage->layout.nsampler &&
         !b->fs.stage->layout.point_coord) {
         sg_shader *vs = p->attached[0], *fs = p->attached[1];
@@ -702,7 +776,7 @@ void glLinkProgram(unsigned id)
     }
 #endif
     g_ctx->arrays.stream.buffer = NULL;
-    b->base = (++g_ctx->shader.serial & 0x7fffffu) * SG_LOCATIONS;
+    b->base = (++g_ctx->shader.serial & 0x1fffffu) * SG_LOCATIONS;
     sg_free_binary(p->exe);
     p->exe = b;
 }
@@ -810,6 +884,9 @@ void glGetProgramiv(unsigned id, int pname, int *out)
     case GL_INFO_LOG_LENGTH: *out = sg_length(p->log); break;
     case GL_ATTACHED_SHADERS: *out = !!p->attached[0] + !!p->attached[1] + !!p->attached[2]; break;
     case GL_ACTIVE_ATTRIBUTES: *out = p->linked ? p->exe->attrs : 0; break;
+    case GL_TRANSFORM_FEEDBACK_VARYINGS: *out = p->linked ? p->exe->tf.count : 0; break;
+    case GL_TRANSFORM_FEEDBACK_BUFFER_MODE: *out = p->linked ? p->exe->tf.mode : 0; break;
+    case GL_ACTIVE_UNIFORM_BLOCKS: *out = p->linked ? (int)p->exe->nblock : 0; break;
     case GL_ACTIVE_UNIFORMS: *out = p->linked ? p->exe->count : 0; break;
     case GL_COMPUTE_WORK_GROUP_SIZE:
         if (!p->linked || !p->exe->vs.group) { gl_error(GL_INVALID_OPERATION); return; }
@@ -838,6 +915,9 @@ static void sg_get_active(unsigned id, bool uniform, unsigned index, int size, i
         [SG_INT] = GL_INT, [SG_IVEC2] = GL_INT_VEC2, [SG_IVEC3] = GL_INT_VEC3,
         [SG_IVEC4] = GL_INT_VEC4, [SG_MAT2] = GL_FLOAT_MAT2,
         [SG_SAMPLER] = GL_SAMPLER_2D, [SG_CUBE] = GL_SAMPLER_CUBE, [SG_MAT3] = GL_FLOAT_MAT3,
+        [SG_VOLUME] = GL_SAMPLER_3D, [SG_ARRAY] = GL_SAMPLER_2D_ARRAY,
+        [SG_UINT] = GL_UNSIGNED_INT, [SG_UVEC2] = GL_UNSIGNED_INT_VEC2,
+        [SG_UVEC3] = GL_UNSIGNED_INT_VEC3, [SG_UVEC4] = GL_UNSIGNED_INT_VEC4,
         [SG_BOOL] = GL_BOOL, [SG_MATRIX] = GL_FLOAT_MAT4
     };
     sg_program *p = sg_prog(id);
@@ -899,6 +979,23 @@ int glGetAttribLocation(unsigned id, const char *name)
     return s->kind == SG_ATTR && s->used ? s->location : -1;
 }
 
+unsigned glGetUniformBlockIndex(unsigned id, const char *name)
+{
+    sg_binary *b = sg_query(id, name);
+    if (b) for (unsigned i = 0; i < b->nblock; ++i)
+        if (!strcmp(name, b->block[i].decl->name)) return i;
+    return GL_INVALID_INDEX;
+}
+
+void glUniformBlockBinding(unsigned id, unsigned block, unsigned binding)
+{
+    sg_program *p = sg_prog(id);
+    if (!p) return;
+    if (!p->linked || block >= p->exe->nblock || binding >= ARR_SSBO)
+        return gl_error(GL_INVALID_VALUE);
+    if (gl_sync()) p->exe->block[block].binding = binding;
+}
+
 int glGetUniformLocation(unsigned id, const char *name)
 {
     sg_binary *b = sg_query(id, name);
@@ -906,6 +1003,7 @@ int glGetUniformLocation(unsigned id, const char *name)
     for (int i = 0; i < b->count; ++i) {
         const sg_uniform *u = &b->uniforms[i];
         const sg_symbol *s = u->decl;
+        if (s->block) continue;
         size_t n = strlen(s->name);
         if (strncmp(name, s->name, n)) continue;
         const char *at = name + n;
@@ -931,6 +1029,8 @@ static sg_binary *sg_current(void)
 
 static bool shader_get(int pname, int *out)
 {
+    if (pname == GL_MAX_VERTEX_UNIFORM_VECTORS) { *out = SL_VERTEX_UNIFORMS / 4; return true; }
+    if (pname == GL_MAX_FRAGMENT_UNIFORM_VECTORS) { *out = SL_MAX_UNIFORMS / 4; return true; }
     if (pname == GL_MAX_SHADER_COMPILER_THREADS_KHR) {
         *out = g_ctx->shader.async_compile;
         return true;
@@ -945,7 +1045,7 @@ static sg_uniform *sg_location(sg_binary *b, int loc, int *element)
     if (b && loc >= b->base && loc - b->base < b->locations) {
         for (int i = b->count - 1; i >= 0; --i) {
             sg_uniform *u = &b->uniforms[i];
-            if (loc - b->base < u->first) continue;
+            if (u->first < 0 || loc - b->base < u->first) continue;
             *element = loc - b->base - u->first;
             return u;
         }
@@ -972,13 +1072,17 @@ static void sg_set(int loc, int type, int count, const void *value)
         return;
     }
     if (!count) return;
-    if (sampler && (unsigned)*(const int *)value >= TEX_UNITS) { gl_error(GL_INVALID_VALUE); return; }
-    if (!gl_sync()) return;
+    count = CZ_MIN(count, s->count - element);
     if (sampler) {
-        b->units[u->offset[1]] = *(const int *)value;
+        const int *units = value;
+        for (int i = 0; i < count; ++i)
+            if ((unsigned)units[i] >= TEX_UNITS) return gl_error(GL_INVALID_VALUE);
+        if (!gl_sync()) return;
+        for (int i = 0; i < count; ++i)
+            b->units[u->offset[1] + element + i] = (unsigned)units[i];
         return;
     }
-    count = CZ_MIN(count, s->count - element);
+    if (!gl_sync()) return;
     int width = sg_width(type);
     for (int k = 0; k < 2; ++k) {
         if (u->offset[k] < 0) continue;
@@ -1002,7 +1106,7 @@ static void sg_set(int loc, int type, int count, const void *value)
         int *raw = b->integers[k] + start;
         memcpy(raw, value, sizeof(int) * width * count);
         for (int i = 0; i < width * count; ++i) {
-            float x = (float)raw[i];
+            float x = sg_unsigned(type) ? (float)(u32)raw[i] : (float)raw[i];
             memcpy(dst + i, &x, sizeof x);
         }
     }
@@ -1020,7 +1124,7 @@ static void sg_read(unsigned id, int loc, float *fv, int *iv)
     int type = u->decl->type;
     int width = sg_width(type);
     int k = u->offset[0] < 0;
-    const u32 *src = sg_sampler(type) ? &b->units[u->offset[1]]
+    const u32 *src = sg_sampler(type) ? &b->units[u->offset[1] + element]
                                        : b->values[k] + u->offset[k] + width * element;
     for (int i = 0; i < width; ++i) {
         if (type == SG_BOOL) {
@@ -1029,7 +1133,7 @@ static void sg_read(unsigned id, int loc, float *fv, int *iv)
         } else if (sg_integer(type) || sg_sampler(type)) {
             int x = sg_sampler(type) ? (int)*src : b->integers[k][u->offset[k] + width * element + i];
             if (iv) iv[i] = x;
-            else fv[i] = (float)x;
+            else fv[i] = sg_unsigned(type) ? (float)(u32)x : (float)x;
         } else {
             float x;
             memcpy(&x, src + i, sizeof x);
@@ -1041,6 +1145,15 @@ static void sg_read(unsigned id, int loc, float *fv, int *iv)
 }
 
 void glGetUniformfv(unsigned id, int loc, float *value) { sg_read(id, loc, value, NULL); }
+void glGetUniformuiv(unsigned id, int loc, unsigned *value) { sg_read(id, loc, NULL, (int *)value); }
+void glUniform1ui(int loc, unsigned x) { sg_set(loc, SG_UINT, 1, &x); }
+void glUniform2ui(int loc, unsigned x, unsigned y) { sg_set(loc, SG_UVEC2, 1, (unsigned[]){x,y}); }
+void glUniform3ui(int loc, unsigned x, unsigned y, unsigned z) { sg_set(loc, SG_UVEC3, 1, (unsigned[]){x,y,z}); }
+void glUniform4ui(int loc, unsigned x, unsigned y, unsigned z, unsigned w) { sg_set(loc, SG_UVEC4, 1, (unsigned[]){x,y,z,w}); }
+void glUniform1uiv(int loc, int count, const unsigned *value) { sg_set(loc, SG_UINT, count, value); }
+void glUniform2uiv(int loc, int count, const unsigned *value) { sg_set(loc, SG_UVEC2, count, value); }
+void glUniform3uiv(int loc, int count, const unsigned *value) { sg_set(loc, SG_UVEC3, count, value); }
+void glUniform4uiv(int loc, int count, const unsigned *value) { sg_set(loc, SG_UVEC4, count, value); }
 void glGetUniformiv(unsigned id, int loc, int *value) { sg_read(id, loc, NULL, value); }
 void glUniform1f(int loc, float x) { sg_set(loc, 1, 1, &x); }
 void glUniform1i(int loc, int x) { sg_set(loc, SG_INT, 1, &x); }
@@ -1077,16 +1190,62 @@ void glUniformMatrix4fv(int loc, int count, int transpose, const float *value)
     sg_set(loc, SG_MATRIX, count, value);
 }
 
+/* Resolve the current indexed ranges before queuing a draw. No pointer
+ * into a mutable buffer survives a draw or is retained by a shader. */
+static bool sg_upload_blocks(sg_binary *b)
+{
+    if (!gl_sync()) return false;
+    for (int k = 0; k < 2; ++k) {
+        const sl_stage_t *stage = &(k ? b->fs.stage : b->vs.stage)->layout;
+        for (unsigned i = 0; i < stage->nblock; ++i) {
+            const sl_block_t *block = &stage->block[i];
+            unsigned binding = b->block[b->block_map[k][i]].binding;
+            void *data;
+            size_t size;
+            if (!arrays_ubo(binding, &data, &size) || size < block->words * sizeof(u32)) return false;
+            for (unsigned j = block->first; j < block->first + block->count; ++j) {
+                const sl_field_t *f = &stage->uniform[j];
+                int type = stage_type(f->type);
+                int cols = sg_columns(type), rows = sg_width(type) / cols;
+                u32 *dst = b->values[k] + f->offset;
+                for (unsigned col = 0; col < cols * f->count; ++col) {
+                    const u8 *src = (const u8 *)data + (f->block_word + 4*col) * sizeof(u32);
+                    for (int r = 0; r < rows; ++r) {
+                        u32 x;
+                        memcpy(&x, src + r*sizeof(u32), sizeof x);
+                        if (type == SG_BOOL) x = x ? ~0u : 0;
+                        else if (sg_integer(type)) {
+                            float v = sg_unsigned(type) ? (float)x : (float)(i32)x;
+                            memcpy(&x, &v, sizeof x);
+                        }
+                        *dst++ = x;
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
 static bool shader_graphics(void)
 {
     sg_binary *b = sg_current();
-    return b && b->vs.stage && b->fs.stage && sg_samplers_valid(b);
+    return b && b->vs.stage && b->fs.stage && sg_samplers_valid(b) && (!b->nblock || sg_upload_blocks(b));
 }
 
 static bool shader_cube(unsigned index)
 {
     sg_binary *b = sg_current();
     return b && b->fs.stage && (b->fs.stage->layout.cube_mask & (1u << index));
+}
+
+static int shader_volume(unsigned index)
+{
+    sg_binary *b = sg_current();
+    if (!b || !b->fs.stage) return 0;
+    const sl_stage_t *s = &b->fs.stage->layout;
+    return s->volume_mask & (1u << index) ? GL_TEXTURE_3D :
+           s->array_mask & (1u << index) ? GL_TEXTURE_2D_ARRAY : 0;
 }
 
 static int shader_sampler(unsigned index)
@@ -1103,7 +1262,7 @@ static unsigned shader_attrib_mask(void)
     if (b) for (int i = 0; i < b->vs.symbols_n; ++i) {
         sg_symbol *s = &b->vs.symbols[i];
         if (s->kind == SG_ATTR && s->used && (unsigned)s->location < ARR_ATTRIBUTES)
-            mask |= 1u << s->location;
+            mask |= ((1u << sg_columns(s->type)) - 1) << s->location;
     }
     return mask;
 }

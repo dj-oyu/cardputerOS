@@ -23,7 +23,7 @@ int sl_reads(const sl_ins_t *s, i32 r[3])
     r[0] = s->a; r[1] = s->b; r[2] = s->c;
     switch (s->op) {
     case SL_NOP: case SL_UNIF: case SL_VARY: case SL_LOOP: case SL_ENDSKIP: return 0;
-    case SL_MOV: case SL_FTOI: case SL_ITOF: case SL_RCP: case SL_RSQ: case SL_EXP2: case SL_LOG2: case SL_BYTE: case SL_ALPHA: case SL_ENDLOOP: case SL_SKIP: return 1;
+    case SL_DERIV: case SL_MOV: case SL_FTOI: case SL_ITOF: case SL_RCP: case SL_RSQ: case SL_EXP2: case SL_LOG2: case SL_BYTE: case SL_ALPHA: case SL_ENDLOOP: case SL_SKIP: return 1;
     case SL_CUBE: case SL_SEL: case SL_COLOR: return 3;
     default: return 2;
     }

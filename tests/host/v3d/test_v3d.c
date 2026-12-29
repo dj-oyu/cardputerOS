@@ -1185,6 +1185,15 @@ static void test_atlas_patch(cz_v3d_linked_draw_t d, unsigned count)
     CHECK(!memcmp(saved, shim_atlas, total), "patched atlas matches fresh repack");
 }
 
+static const u8 *test_cube_face(void *object, unsigned face, unsigned level, u64 *serial)
+{
+    unsigned *reads = object;
+    static const u8 pixels[4] = {255, 0, 255, 0};
+    ++*reads;
+    *serial = 1000 + 2 * face + level;
+    return pixels;
+}
+
 static void test_linked_draw(void)
 {
     extern int shim_mock_hw;
@@ -1295,8 +1304,26 @@ static void test_linked_draw(void)
     CHECK(!cz_v3d_submit_linked(&d) && fifo[15] == fifo[1], "duplicate image shares atlas page");
     d.texture_count = 7;
     CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "missing last texture");
-    maps[0].width = maps[0].height = 512;
-    CHECK(cz_v3d_submit_linked(&d) == -CZ_ENOSYS, "oversize atlas falls back before tiling");
+    static u8 large[320 * 240 * 4];
+    maps[0] = (cz_v3d_batch_t){.width=320, .height=240, .pixels=large, .bytes=4, .mode=0x10};
+    d.texture_count = 8;
+    CHECK(!cz_v3d_submit_linked(&d) && fifo[3] == fifo[1] + 320 * 256 * 4,
+          "300 KiB image and adjacent textures");
+    d.texture_count = 1;
+    unsigned reads = 0;
+    maps[0] = t;
+    maps[0].cube = true;
+    maps[0].image = test_cube_face;
+    maps[0].object = &reads;
+    maps[0].last_level = 1;
+    maps[0].mode = 5 << 4;
+    p.fs.count = 4;
+    p.fs.input[3] = SL_NATIVE_CUBE_STRIDE;
+    CHECK(!cz_v3d_submit_linked(&d) && reads == 11 && (fifo[1] & 4095) == 0x201 &&
+          fifo[2] == 0x200250 && fifo[3] == 0x40002000, "six faces with reverse mip and stride");
+    maps[0].width = maps[0].height = 1024;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_ENOSYS && reads == 11,
+          "oversize cube falls back before tiling");
     d.texture = &t;
     d.texture_count = 0;
     p.fs.count = 2;
@@ -1391,7 +1418,19 @@ static void test_linked_draw(void)
     d.faces = 0;
     d.depth = true;
     d.depth_out = z;
-    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "cannot reload depth");
+    d.reload_depth = true;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "reject unpacked reload");
+    d.packed_depth = true;
+    CHECK(!cz_v3d_submit_linked(&d), "reload colour and Z/S together");
+    cl = cz_v3d_rcl_bytes(&n);
+    count = parse_cl(cl, n, pk);
+    at = find_pkt(pk, count, 29, 0);
+    CHECK(at >= 0 && at + 4 < count && pk[at+1].code == 115 &&
+          pk[at+2].code == 28 && cl[pk[at+2].off+1] == 0 &&
+          cl[pk[at+2].off+2] == 0xe0 && pk[at+3].code == 29 &&
+          cl[pk[at+3].off+1] == 2 && pk[at+4].code == 115,
+          "retain colour between general loads before Z/S");
+    d.reload_depth = d.packed_depth = false;
     d.depth = d.retain = false;
     d.depth_out = NULL;
     p.cs.words = SL_NATIVE_WORDS + 1;

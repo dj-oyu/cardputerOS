@@ -83,7 +83,9 @@ static inline u32 lookup(int tex, u32 w, u32 h, bool linear, float s, float t)
 }
 #endif
 
+#ifndef CZ_USER_LIB
 static u32 to_byte(float f) { return (u32)((f > 0 ? f < 1 ? f : 1.f : 0) * 255.f + .5f); }
+#endif
 
 static inline tgl_cell_t stage_value(const sl_prog_t *p, const u32 *v, i32 id)
 {
@@ -99,37 +101,27 @@ bool sl_eval_stage(const sl_prog_t *p, const sl_stage_t *stage, const sl_eval_t 
     if (!p || !stage || !args || !result || (p->nv && !args->scratch) ||
         p->cost > SL_MAX_COST) return false;
     u32 *v = args->scratch;
-    if (p->nv) memset(v, 0, p->nv * sizeof(*v));
-    const float coord[4] = { args->x, args->y, args->z, args->w };
+    const unsigned lanes = stage->derivatives ? 3 : 1;
+    if (lanes > 1 && !args->neighbors) return false;
+    float coords[3][4], samples[3][4] = {{0}};
+    for (unsigned j = 0; j < lanes; ++j) {
+        const sl_eval_t *lane = j ? args->neighbors + j-1 : args;
+        if (!lane->scratch && p->nv) return false;
+        if (p->nv) memset(lane->scratch, 0, p->nv * sizeof(*v));
+        coords[j][0] = lane->x;
+        coords[j][1] = lane->y;
+        coords[j][2] = lane->z;
+        coords[j][3] = lane->w;
+    }
     const u32 slots = stage->vertex ? stage->attr_slots : stage->vary_slots;
-    /* Zero-cost region markers can add one step per branch or loop. */
+    i32 sampled = -1;
     u32 fuel = 2 * SL_MAX_COST;
     for (u32 pc = 0; pc < p->nraw; pc++) {
         if (!fuel--) return false;
         const sl_ins_t *s = &p->raw[pc];
-        tgl_cell_t r;
+        /* Helpers follow the covered lane through loops and branches.
+         * Derivatives in non-uniform control flow are undefined in GLSL. */
         switch (s->op) {
-        case SL_UNIF: {
-            u32 id = (u32)s->a;
-            if (id < SL_MAX_UNIFORMS) {
-                r.u = args->uniforms ? args->uniforms[id] : 0;
-            } else if (id >= SL_U_TEX && id < SL_U_TEX + 2 * SL_STAGE_UNITS) {
-                u32 size = args->size[(id - SL_U_TEX) / 2][id & 1];
-                r.f = (float)(size ? size : 1);
-            } else {
-                r.u = sl_input(id, NULL, 0, 0, NULL, args->width, args->height);
-            }
-            break;
-        }
-        case SL_VARY:
-            if ((u32)s->a < 4) r.f = coord[s->a];
-            else if (s->a == SL_POINT_COORD || s->a == SL_POINT_COORD + 1)
-                r.f = args->point_coord[s->a - SL_POINT_COORD];
-            else {
-                if (!args->input || (u32)s->a - 4 >= slots) return false;
-                r.f = args->input[s->a - 4];
-            }
-            break;
         case SL_LOOP: case SL_ENDSKIP: case SL_NOP:
         case SL_ALPHA: case SL_COLOR:
             continue;
@@ -139,35 +131,74 @@ bool sl_eval_stage(const sl_prog_t *p, const sl_stage_t *stage, const sl_eval_t 
         case SL_SKIP:
             if (!sl_cond(s->cc, stage_value(p, v, s->a).u)) pc = (u32)s->b;
             continue;
-        case SL_SEL:
-            r = stage_value(p, v, sl_cond(s->cc, stage_value(p, v, s->a).u) ? s->b : s->c);
-            break;
-        case SL_CUBE: case SL_TEX: {
-            if (s->cc >= stage->nsampler) return false;
-            float rgba[4] = {0};
-            float x = stage_value(p, v, s->a).f, y = stage_value(p, v, s->b).f;
-            if (s->op == SL_CUBE) {
-                if (!args->cube) return false;
-                args->cube(args->ctx, s->cc, x, y, stage_value(p, v, s->c).f, rgba);
-            } else {
-                if (!args->sample) return false;
-                args->sample(args->ctx, s->cc, x, y, rgba);
+        default: break;
+        }
+        for (unsigned j = 0; j < lanes; ++j) {
+            const sl_eval_t *lane = j ? args->neighbors + j-1 : args;
+            u32 *v = lane->scratch;
+            float *rgba = samples[j];
+            tgl_cell_t r;
+            switch (s->op) {
+            case SL_UNIF: {
+                u32 id = (u32)s->a;
+                if (stage->vertex && id >= p->uniforms) return false;
+                if (stage->vertex || id < SL_MAX_UNIFORMS) {
+                    r.u = lane->uniforms ? lane->uniforms[id] : 0;
+                } else if (id >= SL_U_TEX && id < SL_U_TEX + 2 * SL_STAGE_UNITS) {
+                    u32 size = lane->size[(id - SL_U_TEX) / 2][id & 1];
+                    r.f = (float)(size ? size : 1);
+                } else {
+                    r.u = sl_input(id, NULL, 0, 0, NULL, lane->width, lane->height);
+                }
+                break;
             }
-            r.u = to_byte(rgba[0]) | to_byte(rgba[1]) << 8 |
-                  to_byte(rgba[2]) << 16 | to_byte(rgba[3]) << 24;
-            break;
+            case SL_VARY:
+                if ((u32)s->a < 4) r.f = coords[j][s->a];
+                else if (s->a == SL_POINT_COORD || s->a == SL_POINT_COORD + 1)
+                    r.f = lane->point_coord[s->a - SL_POINT_COORD];
+                else {
+                    if (!lane->input || (u32)s->a - 4 >= slots) return false;
+                    r.f = lane->input[s->a - 4];
+                }
+                break;
+            case SL_DERIV: {
+                if (lanes != 3) return false;
+                float center = stage_value(p, args->scratch, s->a).f;
+                float dx = (stage_value(p, args->neighbors[0].scratch, s->a).f - center) * args->step_x;
+                float dy = (stage_value(p, args->neighbors[1].scratch, s->a).f - center) * args->step_y;
+                r.f = s->cc == 0 ? dx : s->cc == 1 ? dy : (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+                break;
+            }
+            case SL_SEL:
+                r = stage_value(p, v, sl_cond(s->cc, stage_value(p, v, s->a).u) ? s->b : s->c);
+                break;
+            case SL_CUBE: case SL_TEX: {
+                if (s->cc >= stage->nsampler) return false;
+                sampled = s->d;
+                float x = stage_value(p, v, s->a).f, y = stage_value(p, v, s->b).f;
+                if (s->op == SL_CUBE) {
+                    if (!lane->cube) return false;
+                    lane->cube(lane->ctx, s->cc, x, y, stage_value(p, v, s->c).f, rgba);
+                } else {
+                    if (!lane->sample) return false;
+                    lane->sample(lane->ctx, s->cc, x, y, rgba);
+                }
+                r.u = 0;
+                break;
+            }
+            case SL_BYTE:
+                if (s->a != sampled || s->cc >= 4) return false;
+                r.f = rgba[s->cc];
+                break;
+            default: {
+                const bool one = s->op == SL_MOV || s->op == SL_FTOI || s->op == SL_ITOF ||
+                                 (s->op >= SL_RCP && s->op <= SL_LOG2);
+                r.u = sl_alu(s->op, stage_value(p, v, s->a).u, one ? 0 : stage_value(p, v, s->b).u);
+                break;
+            }
+            }
+            v[s->d] = r.u;
         }
-        case SL_BYTE:
-            r.f = (float)(stage_value(p, v, s->a).u >> (8 * s->cc) & 255) / 255.f;
-            break;
-        default: {
-            const bool one = s->op == SL_MOV || s->op == SL_FTOI || s->op == SL_ITOF ||
-                             (s->op >= SL_RCP && s->op <= SL_LOG2);
-            r.u = sl_alu(s->op, stage_value(p, v, s->a).u, one ? 0 : stage_value(p, v, s->b).u);
-            break;
-        }
-        }
-        v[s->d] = r.u;
     }
     for (u32 i = 0; i < 4; i++) result[i] = stage_value(p, v, stage->position[i]).f;
     if (stage->vertex && vary_out)

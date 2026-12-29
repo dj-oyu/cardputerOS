@@ -185,7 +185,7 @@ static void partners(qc_t *q)
             v->sfu_free = special >= v->to;
         }
         if (edge(s)) boundary = i;
-        if (sfu(s) || s->op == SL_TEX) special = i;
+        if (sfu(s) || (s->op == SL_TEX || s->op == SL_CUBE)) special = i;
         i32 r[3];
         if (operands(s, r) != 2 || s->a == s->b) continue;
         i32 a = s->a, b = s->b;
@@ -228,8 +228,8 @@ static bool allocate(qc_t *q, i32 *peak, unsigned bank_mask)
             }
             i32 reg = NO_REG;
             for (int r = 0; r < 67; r++) if (held[r] >= 0 && q->v[held[r]].to <= i) { held[r] = -1; now--; }
-            if (s->op == SL_TEX && !(straight && sfu_free)) return false;       /* SL_BYTE reads r4: it never happens */
-            if ((sfu(s) || s->op == SL_TEX) && straight && sfu_free) reg = QR_R4;
+            if ((s->op == SL_TEX || s->op == SL_CUBE) && !(straight && sfu_free)) return false;       /* SL_BYTE reads r4: it never happens */
+            if ((sfu(s) || (s->op == SL_TEX || s->op == SL_CUBE)) && straight && sfu_free) reg = QR_R4;
             /* a copy of a value that ends here: the same register */
             if (reg < 0 && s->op == SL_MOV && s->a >= 0 && q->v[s->a].to == i) {
                 const i32 o = q->v[s->a].reg;
@@ -344,6 +344,9 @@ static void emit(qc_t *q, qpu_asm_t *a, bool conditional)
             qx_mov(a, QPU_COND_ALWAYS, sfu_of[s->op - SL_RCP], source(q, a, s->a));
             if (to != QR_R4 && to != QR_NOP) qx_mov(a, QPU_COND_ALWAYS, to, QR_R4);
             break;
+        case SL_CUBE:
+            coordinate(q, a, 58 /* TMU0_R */, s->c);
+            /* fall through */
         case SL_TEX:                        /* one at a time: the result is in r4 */
             coordinate(q, a, QPU_W_TMU0_T, s->b);
             coordinate(q, a, QPU_W_TMU0_S, s->a);
@@ -415,7 +418,7 @@ static u32 pack_arithmetic(const sl_ins_t *ins, u32 n, u64 *code, u32 words)
 {
     bool mul = false;
     for (u32 i = 0; i < n; ++i) {
-        if (edge(&ins[i]) || ins[i].op == SL_TEX) return words;
+        if (edge(&ins[i]) || ins[i].op == SL_TEX || ins[i].op == SL_CUBE) return words;
         if (ins[i].op == SL_FMUL) mul = true;
     }
     if (!mul || words > V3D_QS_MAX_WORDS) return words;

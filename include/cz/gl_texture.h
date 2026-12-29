@@ -18,6 +18,14 @@
 #define GL_ALPHA_BITS                            0x0D55
 #define GL_ALPHA                                 0x1906
 #define GL_RGBA8                                 0x8058
+#define GL_LUMINANCE                             0x1909
+#define GL_LUMINANCE_ALPHA                       0x190A
+#define GL_HALF_FLOAT_OES                        0x8D61
+#define GL_HALF_FLOAT                            0x140B
+#define GL_RGB16F                                0x881B
+#define GL_RGBA16F                               0x881A
+#define GL_RGB32F                                0x8815
+#define GL_RGBA32F                               0x8814
 #define GL_RGB                                   0x1907
 #define GL_RGBA                                  0x1908
 #define GL_UNSIGNED_SHORT_5_6_5                  0x8363

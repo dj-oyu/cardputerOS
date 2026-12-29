@@ -32,7 +32,8 @@ static void tex_reset(gl_texobj_t *obj)
     }
     obj->min = GL_NEAREST_MIPMAP_LINEAR;
     obj->mag = GL_LINEAR;
-    obj->wrap_s = obj->wrap_t = GL_REPEAT;
+    obj->wrap_s = obj->wrap_t = obj->wrap_r = GL_REPEAT;
+    obj->target = obj->immutable = 0;
 }
 
 static void texture_init(cz_gl_ctx_t *c)
@@ -41,6 +42,8 @@ static void texture_init(cz_gl_ctx_t *c)
     t->uv[3] = 1.0f;
     t->pack = t->unpack = 4;
     t->env = GL_MODULATE;
+    for (int i = 1; i <= TEX_COUNT; ++i)
+        t->sampler[i] = (gl_sampler_t){GL_NEAREST_MIPMAP_LINEAR,GL_LINEAR,GL_REPEAT,GL_REPEAT,GL_REPEAT};
     for (int i = 0; i <= TEX_COUNT; i++) tex_reset(&t->obj[i]);
 }
 
@@ -54,6 +57,14 @@ static bool texture_get(int pname, int *out)
 {
     gl_texture_t *t = &g_ctx->texture;
     switch (pname) {
+    case GL_TEXTURE_BINDING_3D: *out = t->volume_bound[t->active]; break;
+    case GL_TEXTURE_BINDING_2D_ARRAY: *out = t->array_bound[t->active]; break;
+    case GL_MAX_3D_TEXTURE_SIZE: *out = 256; break;
+    case GL_MAX_ARRAY_TEXTURE_LAYERS: *out = 256; break;
+    case GL_SAMPLER_BINDING: *out = t->sampler_bound[t->active]; break;
+    case GL_MAX_COLOR_ATTACHMENTS:
+    case GL_MAX_DRAW_BUFFERS: *out = 1; break;
+    case GL_DRAW_BUFFER0: *out = es_draw_none(g_ctx) ? GL_NONE : t->framebuffer ? GL_COLOR_ATTACHMENT0 : GL_BACK; break;
     case GL_ALPHA_BITS: {
         int format = t->framebuffer ? tex_attachment(t)->format : g_ctx->rgba_default ? GL_RGBA8 : GL_RGB565;
         *out = format == GL_RGBA || format == GL_RGBA8 ? 8 : 0;
@@ -150,15 +161,26 @@ void glActiveTexture(int unit)
     else if (t->active != unit - GL_TEXTURE0 && gl_sync()) t->active = unit - GL_TEXTURE0;
 }
 
+static unsigned *tex_binding(gl_texture_t *t, int target)
+{
+    switch (target) {
+    case GL_TEXTURE_2D: return t->bound;
+    case GL_TEXTURE_CUBE_MAP: return t->cube_bound;
+    case GL_TEXTURE_3D: return t->volume_bound;
+    case GL_TEXTURE_2D_ARRAY: return t->array_bound;
+    default: return NULL;
+    }
+}
+
 void glBindTexture(int target, unsigned name)
 {
     gl_texture_t *t = tex_state();
     if (!t) return;
     bool cube = target == GL_TEXTURE_CUBE_MAP;
-    unsigned *bound = cube ? t->cube_bound : t->bound;
-    if (target != GL_TEXTURE_2D && !cube) gl_error(GL_INVALID_ENUM);
+    unsigned *bound = tex_binding(t, target);
+    if (!bound) gl_error(GL_INVALID_ENUM);
     else if (name > TEX_COUNT) gl_error(GL_INVALID_VALUE);
-    else if (name && t->texture_live[name] && t->cube[name] != cube) gl_error(GL_INVALID_OPERATION);
+    else if (name && t->texture_live[name] && t->obj[name].target != target) gl_error(GL_INVALID_OPERATION);
     else if (name && !t->textures[name] && !gl_objects_available(1)) gl_error(GL_OUT_OF_MEMORY);
     else if (name != bound[t->active] && gl_sync()) {
         if (name) {
@@ -167,6 +189,7 @@ void glBindTexture(int target, unsigned name)
                 obj->extra = cz_calloc(5, sizeof(*obj->extra));
                 if (!obj->extra) return gl_error(GL_OUT_OF_MEMORY);
             }
+            obj->target = target;
             t->cube[name] = cube;
             t->texture_live[name] = t->textures[name] = true;
         }
@@ -183,6 +206,8 @@ void glDeleteTextures(int n, const unsigned *names)
         if (!id || id > TEX_COUNT || !t->textures[id]) continue;
         for (int j = 0; j < TEX_UNITS; j++) {
             if (t->bound[j] == id) t->bound[j] = 0;
+            if (t->volume_bound[j] == id) t->volume_bound[j] = 0;
+            if (t->array_bound[j] == id) t->array_bound[j] = 0;
             if (t->cube_bound[j] == id) t->cube_bound[j] = 0;
         }
         t->cube[id] = false;
@@ -222,21 +247,16 @@ void glTexEnvi(int target, int pname, int value)
     else if (t->env != value && gl_sync()) t->env = value;
 }
 
-void glTexParameteri(int target, int pname, int value)
+static void tex_parameter(gl_sampler_t *obj, int pname, int value)
 {
-    gl_texture_t *t = tex_state();
-    if (!t) return;
-    bool cube = target == GL_TEXTURE_CUBE_MAP;
-    if (!cube && target != GL_TEXTURE_2D) return gl_error(GL_INVALID_ENUM);
-    if (cube && !t->cube_bound[t->active]) return gl_error(GL_INVALID_OPERATION);
-    gl_texobj_t *obj = &t->obj[cube ? t->cube_bound[t->active] : t->bound[t->active]];
     int *param = NULL;
     switch (pname) {
     case GL_TEXTURE_WRAP_S:
+    case GL_TEXTURE_WRAP_R:
     case GL_TEXTURE_WRAP_T:
         if (value != GL_REPEAT && value != GL_MIRRORED_REPEAT && value != GL_CLAMP_TO_EDGE)
             gl_error(GL_INVALID_ENUM);
-        else param = pname == GL_TEXTURE_WRAP_S ? &obj->wrap_s : &obj->wrap_t;
+        else param = pname == GL_TEXTURE_WRAP_S ? &obj->wrap_s : pname == GL_TEXTURE_WRAP_R ? &obj->wrap_r : &obj->wrap_t;
         break;
     case GL_TEXTURE_MIN_FILTER:
         if (value != GL_NEAREST && value != GL_LINEAR &&
@@ -251,6 +271,16 @@ void glTexParameteri(int target, int pname, int value)
     default: gl_error(GL_INVALID_ENUM); break;
     }
     if (param && *param != value && gl_sync()) *param = value;
+}
+
+void glTexParameteri(int target, int pname, int value)
+{
+    gl_texture_t *t = tex_state();
+    if (!t) return;
+    unsigned *bound = tex_binding(t, target);
+    if (!bound) return gl_error(GL_INVALID_ENUM);
+    if (target != GL_TEXTURE_2D && !bound[t->active]) return gl_error(GL_INVALID_OPERATION);
+    tex_parameter(&t->obj[bound[t->active]].sampler, pname, value);
 }
 
 static int tex_bpp(int format, int type)
@@ -386,8 +416,18 @@ static bool tex_upload(gl_texture_t *t, gl_image_t *im, int x, int y, int w, int
     return true;
 }
 
+#include "gl_float.inc"
+
 static int tex_input_bpp(int storage, int format, int type)
 {
+    int fp = tex_float_width(type);
+    if (fp) {
+        if (storage != format || !tex_float_channels(format)) {
+            gl_error(GL_INVALID_OPERATION);
+            return 0;
+        }
+        return fp * tex_float_channels(format);
+    }
     if (storage == GL_ALPHA || format == GL_ALPHA) {
         if (storage == format && type == GL_UNSIGNED_BYTE) return 1;
         gl_error(GL_INVALID_OPERATION);
@@ -434,17 +474,26 @@ void glTexImage2D(int target, int level, int internalformat, int w, int h,
 {
     gl_texture_t *t = tex_state();
     if (!t || !tex_dimensions(t, target, level, w, h)) return;
+    if (t->obj[(tex_cube_face(target) ? t->cube_bound : t->bound)[t->active]].immutable)
+        return gl_error(GL_INVALID_OPERATION);
     if (internalformat == 3) internalformat = GL_RGB;
     if (internalformat == 4) internalformat = GL_RGBA;
+    int fp = tex_float_width(type), sized;
+    internalformat = tex_float_format(internalformat, &sized);
+    if ((sized && sized != fp) || (fp && (internalformat == GL_RGB8 || internalformat == GL_RGBA8)))
+        return gl_error(GL_INVALID_OPERATION);
     if (internalformat == GL_RGBA8) internalformat = GL_RGBA;
-    if (border || (tex_cube_face(target) && w != h) || (internalformat != GL_RGB && internalformat != GL_RGBA && internalformat != GL_ALPHA)) {
+    if (internalformat == GL_RGB8) internalformat = GL_RGB;
+    if (border || (tex_cube_face(target) && w != h) ||
+        (internalformat != GL_RGB && internalformat != GL_RGBA && internalformat != GL_ALPHA &&
+         !(fp && (internalformat == GL_LUMINANCE || internalformat == GL_LUMINANCE_ALPHA)))) {
         gl_error(GL_INVALID_VALUE);
         return;
     }
     int bpp = tex_input_bpp(internalformat, format, type);
     if (!bpp || !gl_sync()) return;
     gl_image_t next = { .w = w, .h = h, .format = internalformat,
-                        .bytes = internalformat == GL_ALPHA ? 1 :
+                        .fp = fp, .bytes = fp ? bpp : internalformat == GL_ALPHA ? 1 :
                                  internalformat == GL_RGB && bpp == 2 ? 2 : 4 };
     if (w && h) {
         next.rgba = cz_calloc((size_t)w * h, next.bytes);
@@ -467,6 +516,7 @@ void glTexSubImage2D(int target, int level, int x, int y, int w, int h,
     gl_texture_t *t = tex_state();
     if (!t || !tex_dimensions(t, target, level, w, h)) return;
     gl_image_t *im = tex_image_target(t, target, level);
+    if (im->fp != tex_float_width(type)) return gl_error(GL_INVALID_OPERATION);
     int bpp = tex_input_bpp(im->format, format, type);
     if (!bpp) return;
     if (!im->format) gl_error(GL_INVALID_OPERATION);
@@ -487,41 +537,65 @@ static bool tex_cube_complete(gl_texobj_t *obj, bool mipmaps)
     for (int i = 0; i < TEX_LEVELS; ++i) {
         for (int f = 0; f < 6; ++f) {
             gl_image_t *im = &tex_face_chain(obj, f)[i];
-            if (!im->rgba || im->w != size || im->h != size || im->format != format) return false;
+            if (!im->rgba || im->w != size || im->h != size || im->format != format ||
+                im->fp != obj->image[0].fp) return false;
         }
-        if (!mipmaps || size == 1) return true;
+        if (!mipmaps || size == 1 || obj->immutable == i + 1) return true;
         size = tex_half(size);
     }
     return false;
 }
 
-static bool tex_build_levels(gl_image_t *prev, gl_image_t *chain)
+static bool tex_build_levels(gl_image_t *prev, gl_image_t *chain, int target, int limit)
 {
-    for (int i = 1; prev->w > 1 || prev->h > 1; i++) {
+    bool volume = target == GL_TEXTURE_3D;
+    for (int i = 1; i < limit && (prev->w > 1 || prev->h > 1 || (volume && prev->depth > 1)); i++) {
         gl_image_t *im = &chain[i];
         im->format = prev->format;
         im->w = tex_half(prev->w);
         im->h = tex_half(prev->h);
         im->bytes = prev->bytes;
+        im->fp = prev->fp;
         im->serial = ++image_serial;
-        im->rgba = cz_malloc((size_t)im->bytes * im->w * im->h);
+        int slices = CZ_MAX(prev->depth, 1);
+        im->depth = volume ? tex_half(slices) : slices;
+        im->rgba = cz_malloc((size_t)im->bytes * im->w * im->h * im->depth);
         if (!im->rgba) return false;
-        /* Partition the full previous level, including odd trailing texels. */
-        for (int y = 0; y < im->h; y++) {
-            if (y && y % 16 == 0 && im->w >= 64) cz_yield();
-            int y0 = y * prev->h / im->h, y1 = (y + 1) * prev->h / im->h;
-            for (int x = 0; x < im->w; x++) {
-                int x0 = x * prev->w / im->w, x1 = (x + 1) * prev->w / im->w;
-                int sum[4] = {0}, n = (x1 - x0) * (y1 - y0);
-                for (int v = y0; v < y1; v++)
-                    for (int u = x0; u < x1; u++) {
-                        u8 src[4];
-                        tex_load(prev, v * prev->w + u, src);
-                        for (int k = 0; k < 4; k++) sum[k] += src[k];
+        /* Partition the full previous level, including odd trailing texels.
+         * Array layers never mix, while a volume halves in all three axes. */
+        for (int z = 0; z < im->depth; z++) {
+            int z0 = z * slices / im->depth, z1 = (z + 1) * slices / im->depth;
+            if (z && !(z % 8)) cz_yield();
+            for (int y = 0; y < im->h; y++) {
+                if (y && y % 16 == 0 && im->w >= 64) cz_yield();
+                int y0 = y * prev->h / im->h, y1 = (y + 1) * prev->h / im->h;
+                for (int x = 0; x < im->w; x++) {
+                    int x0 = x * prev->w / im->w, x1 = (x + 1) * prev->w / im->w;
+                    int sum[4] = {0}, n = (x1 - x0) * (y1 - y0) * (z1 - z0);
+                    if (im->fp) {
+                        float avg[4] = {0};
+                        for (int layer = z0; layer < z1; ++layer)
+                            for (int v = y0; v < y1; ++v)
+                                for (int u = x0; u < x1; ++u) {
+                                    float sample[4];
+                                    tex_float_load(prev, (layer * prev->h + v) * prev->w + u, sample);
+                                    for (int k = 0; k < 4; ++k) avg[k] += sample[k] / n;
+                                }
+                        tex_float_store(im, (z * im->h + y) * im->w + x, avg);
+                        continue;
                     }
-                u8 dst[4];
-                for (int k = 0; k < 4; k++) dst[k] = (u8)((sum[k] + n / 2) / n);
-                tex_store(im, y * im->w + x, dst);
+                    for (int layer = z0; layer < z1; ++layer) {
+                        for (int v = y0; v < y1; v++)
+                            for (int u = x0; u < x1; u++) {
+                                u8 src[4];
+                                tex_load(prev, (layer * prev->h + v) * prev->w + u, src);
+                                for (int k = 0; k < 4; k++) sum[k] += src[k];
+                            }
+                    }
+                    u8 dst[4];
+                    for (int k = 0; k < 4; k++) dst[k] = (u8)((sum[k] + n / 2) / n);
+                    tex_store(im, (z * im->h + y) * im->w + x, dst);
+                }
             }
         }
         prev = im;
@@ -534,8 +608,10 @@ void glGenerateMipmap(int target)
     gl_texture_t *t = tex_state();
     if (!t) return;
     bool cube = target == GL_TEXTURE_CUBE_MAP;
-    if (!cube && target != GL_TEXTURE_2D) return gl_error(GL_INVALID_ENUM);
-    unsigned id = cube ? t->cube_bound[t->active] : t->bound[t->active];
+    unsigned *bound = tex_binding(t, target);
+    if (!bound) return gl_error(GL_INVALID_ENUM);
+    unsigned id = bound[t->active];
+    if (!id && target != GL_TEXTURE_2D) return gl_error(GL_INVALID_OPERATION);
     gl_texobj_t *obj = &t->obj[id];
     if (cube ? !tex_cube_complete(obj, false) : !obj->image[0].rgba)
         return gl_error(GL_INVALID_OPERATION);
@@ -546,7 +622,8 @@ void glGenerateMipmap(int target)
     gl_image_t *chain = cube ? cz_calloc(6 * TEX_LEVELS, sizeof(*chain)) : local;
     if (!chain) return gl_error(GL_OUT_OF_MEMORY);
     for (int f = 0; f < faces; ++f) {
-        if (!tex_build_levels(tex_face_chain(obj, f), chain + f*TEX_LEVELS)) {
+        if (!tex_build_levels(tex_face_chain(obj, f), chain + f*TEX_LEVELS, target,
+                              obj->immutable ? obj->immutable : TEX_LEVELS)) {
             for (int j = 0; j < faces*TEX_LEVELS; ++j) tex_free_image(&chain[j]);
             if (cube) cz_free(chain);
             return gl_error(GL_OUT_OF_MEMORY);
@@ -578,13 +655,14 @@ static void texture_lod(cz_gl_ctx_t *c, unsigned unit, float dudx, float dvdx, f
     /* Completeness is constant for the whole batch. Check it before
      * resolve starts instead of walking all levels per covered pixel. */
     int last = 0;
-    if (obj->min >= GL_NEAREST_MIPMAP_NEAREST) {
+    if (tex_sampler(t, unit, obj)->min >= GL_NEAREST_MIPMAP_NEAREST) {
         int w = im->w, h = im->h;
-        while (w > 1 || h > 1) {
+        while ((w > 1 || h > 1) && (!obj->immutable || last + 1 < obj->immutable)) {
             w = tex_half(w);
             h = tex_half(h);
             gl_image_t *level = &obj->image[++last];
-            if (!level->rgba || level->w != w || level->h != h || level->format != im->format)
+            if (!level->rgba || level->w != w || level->h != h ||
+                level->fp != im->fp || level->format != im->format)
                 return;
         }
     }
@@ -614,13 +692,28 @@ static int tex_index(int x, int n, int mode)
     return x;
 }
 
-static void tex_filter(const gl_texobj_t *obj, const gl_image_t *im, float s, float t,
+static void tex_filter(const gl_sampler_t *obj, const gl_image_t *im, float s, float t,
                        bool linear, float *rgba)
 {
     float x = tex_wrap(s, obj->wrap_s) * im->w - (linear ? 0.5f : 0);
     float y = tex_wrap(t, obj->wrap_t) * im->h - (linear ? 0.5f : 0);
     int i = (int)floorf(x), j = (int)floorf(y);
     int x0 = tex_index(i, im->w, obj->wrap_s), y0 = tex_index(j, im->h, obj->wrap_t);
+    if (im->fp) {
+        tex_float_load(im, im->w * y0 + x0, rgba);
+        if (!linear) return;
+        int x1 = tex_index(i+1, im->w, obj->wrap_s), y1 = tex_index(j+1, im->h, obj->wrap_t);
+        float b[4], c[4], d[4], fx = x-i, fy = y-j;
+        tex_float_load(im, im->w * y0 + x1, b);
+        tex_float_load(im, im->w * y1 + x0, c);
+        tex_float_load(im, im->w * y1 + x1, d);
+        for (int k = 0; k < 4; ++k) {
+            float lo = (1-fx)*rgba[k] + fx*b[k];
+            float hi = (1-fx)*c[k] + fx*d[k];
+            rgba[k] = (1-fy)*lo + fy*hi;
+        }
+        return;
+    }
     u8 a[4], b[4], c[4], d[4];
     tex_load(im, im->w * y0 + x0, a);
     if (!linear) {
@@ -648,14 +741,15 @@ static void texture_sample_unit(cz_gl_ctx_t *c, unsigned unit, float s, float t,
     gl_texobj_t *obj = &state->obj[state->bound[unit]];
     int last = state->last_level;
     float lod = state->lod > last ? (float)last : state->lod;
-    int mode = state->lod > 0 ? obj->min : obj->mag;
+    const gl_sampler_t *sampler = tex_sampler(state, unit, obj);
+    int mode = state->lod > 0 ? sampler->min : sampler->mag;
     bool blend = mode == GL_LINEAR_MIPMAP_LINEAR || mode == GL_NEAREST_MIPMAP_LINEAR;
     bool linear = mode == GL_LINEAR || mode == GL_LINEAR_MIPMAP_NEAREST || mode == GL_LINEAR_MIPMAP_LINEAR;
     int level = blend ? (int)lod : (int)(lod + 0.5f);
-    tex_filter(obj, &obj->image[level], s, t, linear, rgba);
+    tex_filter(sampler, &obj->image[level], s, t, linear, rgba);
     if (blend && level < last) {
         float next[4];
-        tex_filter(obj, &obj->image[level + 1], s, t, linear, next);
+        tex_filter(sampler, &obj->image[level + 1], s, t, linear, next);
         for (int k = 0; k < 4; k++) rgba[k] += (lod - level) * (next[k] - rgba[k]);
     }
 }
@@ -690,8 +784,16 @@ static void texture_sample_cube(cz_gl_ctx_t *c, unsigned unit, float x, float y,
         major = az;
     }
     if (!major) return;
-    tex_filter(obj, tex_face_chain(obj, face), .5f*(1+s/major), .5f*(1+v/major),
-               obj->mag == GL_LINEAR, rgba);
+    const gl_sampler_t *sampler = tex_sampler(t, unit, obj);
+    tex_filter(sampler, tex_face_chain(obj, face), .5f*(1+s/major), .5f*(1+v/major),
+               sampler->mag == GL_LINEAR, rgba);
+}
+
+#include "gl_es_texture.inc"
+
+static bool es_draw_none(cz_gl_ctx_t *c)
+{
+    return c->texture.fb[c->texture.framebuffer].draw_none;
 }
 
 static void texture_sample(cz_gl_ctx_t *c, float s, float t, float rgba[4])
@@ -852,7 +954,7 @@ void glFramebufferTexture2D(int target, int attachment, int textarget, unsigned 
         attachment != GL_COLOR_ATTACHMENT0)
         gl_error(GL_INVALID_ENUM);
     else if (!id || name > TEX_COUNT ||
-             (name && (!t->texture_live[name] || t->cube[name] != tex_cube_face(textarget))))
+             (name && (!t->texture_live[name] || t->obj[name].target != (tex_cube_face(textarget) ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D))))
         gl_error(GL_INVALID_OPERATION);
     else if (level < 0 || level >= TEX_LEVELS) gl_error(GL_INVALID_VALUE);
     else if (gl_sync()) {
@@ -934,22 +1036,46 @@ static bool texture_feedback(cz_gl_ctx_t *c)
     const gl_fbo_t *fb = &t->fb[t->framebuffer];
     bool shader = shader_bound();
     bool feedback = fb->tex && !shader && t->enabled && t->bound[t->active] == fb->tex;
+    bool mipmaps = feedback && tex_sampler(t, t->active, &t->obj[fb->tex])->min >= GL_NEAREST_MIPMAP_NEAREST;
     for (unsigned i = 0; shader && i < TEX_UNITS; ++i) {
         int unit = shader_sampler(i);
         if (unit < 0) break;
+        int volume = shader_volume(i);
+        if (volume) {
+            unsigned id = tex_binding(t, volume)[unit];
+            gl_texobj_t *obj = &t->obj[id];
+            gl_image_t *im = &obj->image[0];
+            bool ready = id && im->rgba;
+            if (ready && !obj->immutable && tex_sampler(t, unit, obj)->min >= GL_NEAREST_MIPMAP_NEAREST) {
+                int w = im->w, h = im->h, d = im->depth;
+                for (int l = 1; w > 1 || h > 1 || (volume == GL_TEXTURE_3D && d > 1); ++l) {
+                    w = tex_half(w);
+                    h = tex_half(h);
+                    if (volume == GL_TEXTURE_3D) d = tex_half(d);
+                    gl_image_t *level = &obj->image[l];
+                    if (!level->rgba || level->fp != im->fp || level->w != w || level->h != h || level->depth != d ||
+                        level->format != im->format) { ready = false; break; }
+                }
+            }
+            t->volume_ready[unit] = ready;
+            continue;
+        }
         bool cube = shader_cube(i);
         unsigned id = cube ? t->cube_bound[unit] : t->bound[unit];
         if (cube) {
             /* Check up to six full mip chains once per draw, not per fragment. */
             gl_texobj_t *tex = &t->obj[id];
-            t->cube_ready[unit] = id && tex_cube_complete(tex, tex->min >= GL_NEAREST_MIPMAP_NEAREST);
+            t->cube_ready[unit] = id && tex_cube_complete(tex, tex_sampler(t, unit, tex)->min >= GL_NEAREST_MIPMAP_NEAREST);
         }
-        if (id && id == fb->tex) feedback = true;
+        if (id && id == fb->tex) {
+            feedback = true;
+            mipmaps |= tex_sampler(t, unit, &t->obj[id])->min >= GL_NEAREST_MIPMAP_NEAREST;
+        }
     }
     if (!feedback) return false;
     gl_texobj_t *obj = &t->obj[fb->tex];
     if (fb->level == 0) return true;
-    return obj->min >= GL_NEAREST_MIPMAP_NEAREST &&
+    return mipmaps &&
            (obj->image[0].w >= (1 << fb->level) || obj->image[0].h >= (1 << fb->level));
 }
 
@@ -961,7 +1087,7 @@ static int tex_status(gl_texture_t *t, unsigned binding)
         return fb->depth || fb->stencil ? GL_FRAMEBUFFER_UNSUPPORTED :
                                           GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT;
     gl_image_t *im = tex_attachment_at(t, binding);
-    if (!im->w || !im->h || im->format == GL_ALPHA ||
+    if (!im->w || !im->h || im->fp || im->format == GL_ALPHA ||
         (fb->color && im->format != GL_RGB565 && im->format != GL_RGBA8))
         return GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
     if (im->w > GL_TARGET_SIZE || im->h > GL_TARGET_SIZE) return GL_FRAMEBUFFER_UNSUPPORTED;
@@ -1038,12 +1164,12 @@ static u16 *texture_target(cz_gl_ctx_t *c, int *w, int *h)
 /* Same top-down indexing as texture_target(), including renderbuffers. */
 static u8 *texture_alpha(cz_gl_ctx_t *c)
 {
-    return c->texture.framebuffer ? tex_attachment(&c->texture)->alpha : NULL;
+    return c->texture.framebuffer && !es_draw_none(c) ? tex_attachment(&c->texture)->alpha : NULL;
 }
 
 static u8 *texture_low(cz_gl_ctx_t *c)
 {
-    return c->texture.framebuffer ? tex_attachment(&c->texture)->low : NULL;
+    return c->texture.framebuffer && !es_draw_none(c) ? tex_attachment(&c->texture)->low : NULL;
 }
 
 static void texture_commit(cz_gl_ctx_t *c)
@@ -1086,6 +1212,7 @@ static void tex_read_color(const u16 *src, const u8 *alpha, const u8 *low, int i
 static void tex_copy(gl_texture_t *t, gl_image_t *im, int dx, int dy,
                      int x, int y, int w, int h, int internalformat)
 {
+    if (!internalformat && im->fp) return gl_error(GL_INVALID_OPERATION);
     if (t->read_framebuffer && im == tex_attachment_at(t, t->read_framebuffer))
         return gl_error(GL_INVALID_OPERATION);
     if (!gl_sync()) return;
@@ -1126,6 +1253,8 @@ void glCopyTexImage2D(int target, int level, int internalformat, int x, int y,
 {
     gl_texture_t *t = tex_state();
     if (!t || !tex_dimensions(t, target, level, w, h)) return;
+    if (t->obj[(tex_cube_face(target) ? t->cube_bound : t->bound)[t->active]].immutable)
+        return gl_error(GL_INVALID_OPERATION);
     if (border || (tex_cube_face(target) && w != h)) return gl_error(GL_INVALID_VALUE);
     if (internalformat == GL_RGBA8) internalformat = GL_RGBA;
     if (internalformat != GL_RGBA && internalformat != GL_RGB && internalformat != GL_ALPHA)

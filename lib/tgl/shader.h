@@ -29,6 +29,7 @@ enum {
     SL_SKIP, SL_ENDSKIP,    /* past the end when cc(a) is true in no lane     */
     SL_ALPHA,               /* a: the pixel's alpha, when it is not 1; right before SL_COLOR */
     SL_COLOR,               /* a b c: the pixel, last                         */
+    SL_DERIV,               /* stage-only unary screen derivative, cc = x/y/width */
 };
 /* What SL_SEL and SL_SKIP ask of the 32 bits of `a` (the QPU's own numbers). */
 enum { SL_ZS = 2, SL_ZC = 3, SL_NS = 4, SL_NC = 5 };

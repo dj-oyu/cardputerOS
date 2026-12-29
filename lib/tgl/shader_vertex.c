@@ -227,7 +227,7 @@ static void pack_vertex(sl_native_code_t *out, u64 *scratch)
 
 static bool vertex(const sl_prog_t *p, const sl_stage_t *s, sl_native_t *out, bool sprites)
 {
-    if (!p || !s || !out || !s->vertex || s->attr_slots > ATTRS ||
+    if (!p || !s || !out || !s->vertex || p->uniforms > SL_MAX_UNIFORMS || s->attr_slots > ATTRS ||
         s->vary_slots > VARYINGS || p->nv > MAX_VALUES || p->nraw > MAX_VALUES) return false;
     if (sprites && (s->attr_slots > ATTRS-2 || s->vary_slots > VARYINGS-2)) return false;
     value_t *v = cz_malloc(CZ_MAX(1u, p->nv) * sizeof(*v));

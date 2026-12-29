@@ -3473,3 +3473,23 @@ Maps a545498、V3D設定250 MHz、LCD 62.5 MHz。満杯のストリームを送�
   内訳は不明。GL APIの評価範囲外のため、追加調査は行わず観測結果のみ記録。
   初回を除外せず当初3走行を集計。動的クロックに戻し、一時ELFとデータ36件を削除。
   ホームと起動確定状態を確認。
+
+### 2026-12-29 ブラウザ向け GL C18–C29 の実機確認
+
+- ZClaw 有効、固定依存のオフラインビルド。更新前は 78c9a6264f5f5b18。
+  1357e175cfe493c2 で深度・合成・テクスチャ経路、b14667a8cba600c6 で
+  容量制限と GL_NONE、580d0b618c283440 で追加注文を含めて確認。
+  最後はスロット A の committed を確認。
+- 最終版の webgltest passes では部分ビューポートで手前の赤の後に奥の緑を描き、
+  どちらの読み戻しも赤 (255,0,0,255)。青の半透明合成後は (132,0,132,255)、
+  RGBA テクスチャ FBO は (0,255,0,128)。native は 1,2,3,4 と増え全て rc=0。
+  GL_NONE でクリア・描画しても FBO の値を保持。
+- texnative は 320×240 RGBA とキューブ 6 面、縮小フィルタ 6 種を組み合わせ、
+  全 6 回が V3D。budget は 512 角 6 面と 4 KiB の VBO を保持し、
+  ミップ生成が既定 8 MiB で失敗、64 MiB 要求後に成功。
+- es、storage、uniforms、samplers、derivatives、float の各試験に合格。
+  大きな頂点 uniform、浮動小数点テクスチャ、微分は CPU 経路。
+  rgba、attachments、instances、cube_map も合格。native の flat、gradient、
+  texture、discard は各 10 回とも direct、全て bad=0、zbad=0。
+  gradient には許容範囲内の差がある。ブラウザページの再計測や
+  WebGL 2 適合性試験は含まない。

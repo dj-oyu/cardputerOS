@@ -112,6 +112,7 @@ static void gl_drop_slot(cz_gl_ctx_t *c, int slot)
     if (c->st[slot])
         cz_free(c->st[slot]);
     c->z[slot] = NULL;
+    c->packed_z[slot] = false;
     c->st[slot] = NULL;
 }
 /* ---- 4x4 maths (column-major like GL) ----------------------------------- */
@@ -348,7 +349,7 @@ static float *layer_map(cz_gl_ctx_t *c);
 static void layer_make_room(cz_gl_ctx_t *c);
 static bool layer_submit(cz_gl_ctx_t *c, const float *stream, unsigned count);
 #include "gl_state.inc"
-static bool shader_fragment(cz_gl_ctx_t *, unsigned, float [3], float, int, int, float, int, int, float [4]);
+static bool shader_fragment(cz_gl_ctx_t *, unsigned, float [3], float, int, int, float, int, int, float [4], const float *, const float *);
 #include "gl_damage.inc"
 #include "gl_surface.inc"
 #include "gl_geometry.inc"

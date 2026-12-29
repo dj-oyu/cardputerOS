@@ -126,6 +126,14 @@ static int check_program(cz_tty_t *tty, cz_gl_ctx_t *ctx)
 #include "resize_probe.inc"
 #include "rgba_probe.inc"
 #include "sweep.inc"
+#include "probe_texnative.inc"
+#include "probe_es.inc"
+#include "probe_storage.inc"
+#include "probe_derivatives.inc"
+#include "probe_samplers.inc"
+#include "probe_uniforms.inc"
+#include "probe_float.inc"
+#include "probe_passes.inc"
 
 static int webgl_test(cz_tty_t *tty, int argc, char **argv)
 {
@@ -136,25 +144,38 @@ static int webgl_test(cz_tty_t *tty, int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1],"cube")) return cube_test(tty);
     if (argc == 2 && !strcmp(argv[1],"resize")) return resize_test(tty);
     if (argc == 2 && !strcmp(argv[1],"rgba")) return rgba_test(tty);
+    if (argc == 2 && !strcmp(argv[1],"texnative")) {
+        int stage = probe_texnative();
+        cz_tty_printf(tty, "webgltest texnative %s stage=%d\n", stage ? "FAIL" : "PASS", stage);
+        return !!stage;
+    }
+    bool es = argc == 2 && !strcmp(argv[1],"es");
+    bool budget = argc == 2 && !strcmp(argv[1],"budget");
+    bool passes = argc == 2 && !strcmp(argv[1],"passes");
     bool materials = argc == 2 && !strcmp(argv[1], "materials");
     int (*probe)(cz_tty_t *) = NULL;
-    if (argc == 2 && !materials) {
+    if (argc == 2 && !materials && !passes && !es && !budget) {
         if (!strcmp(argv[1], "arrays")) probe = check_arrays;
         else if (!strcmp(argv[1], "attachments")) probe = check_attachments;
         else if (!strcmp(argv[1], "cube_map")) probe = check_cube_map;
         else if (!strcmp(argv[1], "instances")) probe = check_instances;
         else if (!strcmp(argv[1], "coverage")) probe = check_coverage;
         else if (!strcmp(argv[1], "queries")) probe = check_queries;
+        else if (!strcmp(argv[1], "derivatives")) probe = probe_derivatives;
+        else if (!strcmp(argv[1], "samplers")) probe = probe_samplers;
+        else if (!strcmp(argv[1], "uniforms")) probe = probe_uniforms;
+        else if (!strcmp(argv[1], "float")) probe = probe_float;
+        else if (!strcmp(argv[1], "storage")) probe = probe_storage;
         else return 2;
-    } else if (argc != 1 && !materials) return 2;
+    } else if (argc != 1 && !materials && !passes && !es && !budget) return 2;
     cz_gl_ctx_t *c = cz_gl_create(64,64);
     if (!c) return 1;
     cz_gl_begin_frame(c);
-    int stage = materials ? check_materials(tty, c) : probe ? probe(tty) : check_program(tty,c);
+    int stage = budget ? probe_budget(c) : es ? probe_es() : passes ? probe_passes(tty,c) : materials ? check_materials(tty, c) : probe ? probe(tty) : check_program(tty,c);
     int error = glGetError();
     cz_gl_destroy(c);
     cz_tty_printf(tty,"webgltest%s%s %s stage=%d error=%d\n", argc == 2 ? " " : "", argc == 2 ? argv[1] : "",
                   stage || error ? "FAIL" : "PASS",stage,error);
     return !!(stage || error);
 }
-CZ_SHELL_CMD(webgltest, "webgltest [arrays|materials|attachments|cube_map|instances|coverage|queries|resize|rgba|stride|cube|native|sweep|fast] - linked GLSL stages, texture, interpolation and discard", webgl_test);
+CZ_SHELL_CMD(webgltest, "webgltest [es|storage|float|uniforms|samplers|derivatives|budget|passes|texnative|arrays|materials|attachments|cube_map|instances|coverage|queries|resize|rgba|stride|cube|native|sweep|fast] - linked GLSL stages, texture, interpolation and discard", webgl_test);

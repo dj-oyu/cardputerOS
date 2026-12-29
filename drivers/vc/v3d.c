@@ -586,7 +586,10 @@ static u64 *batch_code;
 static u32 *batch_atlas;
 static u64 batch_serial;
 static unsigned linked_offset[SL_NATIVE_TEXTURES];
-static u64 linked_serial[SL_NATIVE_TEXTURES];
+enum { LINKED_LEVELS = 11, LINKED_LIMIT = 12u * 1024 * 1024 };
+static unsigned batch_capacity;
+static unsigned linked_stride[SL_NATIVE_TEXTURES], linked_shape[SL_NATIVE_TEXTURES];
+static u64 linked_serial[SL_NATIVE_TEXTURES][6 * LINKED_LEVELS];
 static unsigned linked_size[SL_NATIVE_TEXTURES];
 
 static void v3d_fill_shader_record(const cz_v3d_frame_t *f, const cz_v3d_batch_t *batch)
@@ -800,10 +803,51 @@ static unsigned linked_bytes(const sl_native_t *p)
     return p->attribute_words ? 4u * p->attribute_words : 32u;
 }
 
+/* Serialized by the V3D lock. Derive the blend epilogue without touching
+ * cached shader binaries. Only replace a known unconditional colour tail.
+ * r2 holds packed RGBA. rb15 still holds Z. */
+static u64 over_code[SL_NATIVE_WORDS + 16] __attribute__((aligned(64)));
+static unsigned linked_over(const u64 *code, unsigned n, unsigned mode)
+{
+    if (n < 6 || mode > 3 || code[n-1] != v3d_qpu_sb_unlock() ||
+        code[n-2] != v3d_qpu_nop(QPU_SIG_NONE)) return 0;
+    unsigned k;
+    if (code[n-3] == v3d_qpu_write_tlb_color(QPU_SIG_PROG_END) &&
+        code[n-4] == v3d_qpu_write_tlb_z(QPU_SIG_SB_WAIT)) k = n-4;
+    else if (code[n-3] == v3d_qpu_nop(QPU_SIG_PROG_END) &&
+             code[n-4] == v3d_qpu_write_tlb_color(QPU_SIG_NONE) &&
+             code[n-5] == v3d_qpu_write_tlb_z(QPU_SIG_NONE) &&
+             code[n-6] == v3d_qpu_nop(QPU_SIG_SB_WAIT)) k = n-6;
+    else return 0;
+    memcpy(over_code, code, k * sizeof(u64));
+    enum { N = QPU_R_NOP, MUL8 = 3, ADD8 = 6, NOT32 = 23 };
+    over_code[k++] = v3d_qpu_nop(QPU_SIG_SB_WAIT);
+    over_code[k++] = v3d_qpu_op1(false, QPU_OP_ADD_OR, 0, false, 2, 2, N, N, false, 0);
+    over_code[k++] = v3d_qpu_nop(8); /* tile colour to r4, also separates ra0 read */
+    over_code[k++] = v3d_qpu_op1(false, QPU_OP_ADD_OR, QPU_W_ACC0, false,
+        QPU_MUX_A, QPU_MUX_A, 0, N, false, 0) | ((u64)3 << V3D_QPU_UNPACK_SHIFT);
+    over_code[k++] = v3d_qpu_op1(false, NOT32, QPU_W_ACC1, false, 0, 0, N, N, false, 0);
+    over_code[k++] = v3d_qpu_op1(true, MUL8, QPU_W_ACC1, false, 4, 1, N, N, false, 0);
+    if (mode == 3) {
+        over_code[k++] = v3d_qpu_ldi(QPU_W_ACC3, false, QPU_COND_ALWAYS, 0xff000000u);
+        over_code[k++] = v3d_qpu_op1(false, QPU_OP_ADD_OR, QPU_W_ACC0, false, 0, 3, N, N, false, 0);
+    }
+    if (mode != 1)
+        over_code[k++] = v3d_qpu_op1(true, MUL8, QPU_W_ACC2, false, 2, 0, N, N, false, 0);
+    over_code[k++] = v3d_qpu_op1(true, ADD8, QPU_W_ACC2, false, 2, 1, N, N, false, 0);
+    over_code[k++] = v3d_qpu_write_tlb_z(QPU_SIG_NONE);
+    over_code[k++] = v3d_qpu_write_tlb_color(QPU_SIG_PROG_END);
+    over_code[k++] = v3d_qpu_nop(QPU_SIG_NONE);
+    over_code[k++] = v3d_qpu_sb_unlock();
+    return k;
+}
+
 static int linked_stage(const cz_v3d_linked_draw_t *d, const sl_native_code_t *s,
                         unsigned slot, unsigned offset)
 {
     const bool fragment = slot == 2;
+    unsigned vw = d->vp_w ? d->vp_w : d->width;
+    unsigned vh = d->vp_h ? d->vp_h : d->height;
     const u32 *values = fragment ? d->fragment_uniforms : d->vertex_uniforms;
     u32 *fifo = g_gl_unif + slot * SL_NATIVE_INPUTS;
     if (!s->words || s->words > SL_NATIVE_WORDS || s->count > SL_NATIVE_INPUTS)
@@ -813,32 +857,45 @@ static int linked_stage(const cz_v3d_linked_draw_t *d, const sl_native_code_t *s
         if (src < 64 && values)
             fifo[i] = values[src];
         else if (src == SL_NATIVE_WIDTH)
-            fifo[i] = v3d_f32_bits((float)d->width);
+            fifo[i] = v3d_f32_bits((float)vw);
         else if (src == SL_NATIVE_HEIGHT)
-            fifo[i] = v3d_f32_bits((float)d->height);
+            fifo[i] = v3d_f32_bits((float)vh);
         else if (!fragment && (src == SL_NATIVE_INV_W || src == SL_NATIVE_INV_H))
-            fifo[i] = v3d_f32_bits(1.f / (src == SL_NATIVE_INV_W ? d->width : d->height));
+            fifo[i] = v3d_f32_bits(1.f / (src == SL_NATIVE_INV_W ? vw : vh));
         else if (fragment && src >= SL_NATIVE_TEX0 && src < SL_NATIVE_INV_W &&
                  !((src - SL_NATIVE_TEX0) & 1u) && d->texture &&
                  i + 1 < s->count && s->input[i + 1] == src + 1) {
             unsigned index = (src - SL_NATIVE_TEX0) / 2;
             if (index >= (d->texture_count ? d->texture_count : 1)) return -CZ_EINVAL;
             const cz_v3d_batch_t *t = d->texture + index;
-            fifo[i] = V3D_BUS(batch_atlas + linked_offset[index] / sizeof(u32));
+            fifo[i] = V3D_BUS(batch_atlas + linked_offset[index] / sizeof(u32)) |
+                      ((u32)t->cube << 9) | t->last_level;
             fifo[++i] = (t->height << 20) | (t->width << 8) | t->mode;
+            if (t->cube) {
+                if (i + 1 >= s->count || s->input[i + 1] != SL_NATIVE_CUBE_STRIDE)
+                    return -CZ_EINVAL;
+                fifo[++i] = (1u << 30) | linked_stride[index];
+            }
         } else {
             return -CZ_EINVAL;
         }
     }
-    if (v3d_cached(s->code))
-        cz_dcache_clean(s->code, s->words * sizeof(*s->code));
+    const u64 *code = s->code;
+    unsigned words = s->words;
+    if (fragment && d->source_over) {
+        words = linked_over(code, words, d->source_over);
+        if (!words) return -CZ_ENOSYS;
+        code = over_code;
+    }
+    if (v3d_cached(code))
+        cz_dcache_clean(code, words * sizeof(*code));
     u8 *r = g_gl_recs + offset;
     if (!fragment) {
         r[0] = (u8)s->count;
         r[2] = 1;                      /* select the sole attribute */
         r[3] = (u8)linked_bytes(d->program);
     }
-    cl_p32(r, 4, V3D_BUS(s->code));
+    cl_p32(r, 4, V3D_BUS(code));
     cl_p32(r, 8, V3D_BUS(fifo));
     return 0;
 }
@@ -1364,7 +1421,7 @@ static u32 v3d_build_rcl(v3d_cl_t *cl, const cz_v3d_frame_t *f,
      * the branch offset below must retain its original row pitch. A clear
      * draw must store even untouched tiles to publish the background. */
     u32 x0 = 0, y0 = 0, x1 = tiles_x, y1 = tiles_y;
-    if (retain && (batch || linked->clip_w)) {
+    if (retain && (batch || (linked->clip_w && (!depth_out || linked->reload_depth)))) {
         u32 x = batch ? batch->x : linked->clip_x;
         u32 y = batch ? batch->y : linked->clip_y;
         u32 w = batch ? batch->w : linked->clip_w;
@@ -1388,6 +1445,20 @@ static u32 v3d_build_rcl(v3d_cl_t *cl, const cz_v3d_frame_t *f,
                  * but 1 in the tile rendering mode configuration. */
                 cl_pbits(load, 8, 2, rgba ? 0u : 2u);
                 cl_p32(load, 2, V3D_BUS(f->out_rgb565));
+            }
+            if (linked && linked->reload_depth) {
+                if (retain) {
+                    /* A second general load needs a tile boundary. Store
+                     * NONE with all clears inhibited to preserve colour. */
+                    u8 *xy = cl_pkt(cl, PK_TILE_COORDS, 2);
+                    cl_p8(xy, 0, (u8)tx);
+                    cl_p8(xy, 1, (u8)ty);
+                    u8 *keep = cl_pkt(cl, PK_STORE_GENERAL, 6);
+                    cl_pbits(keep, 13, 3, 7u);
+                }
+                u8 *load = cl_pkt(cl, PK_LOAD_GENERAL, 6);
+                cl_pbits(load, 0, 3, 2u);
+                cl_p32(load, 2, V3D_BUS(depth_out));
             }
             u8 *tc = cl_pkt(cl, PK_TILE_COORDS, 2);
             cl_p8(tc, 0, (u8)tx);              /* column in bits 0..7        */
@@ -2531,13 +2602,42 @@ static bool patch_image(const cz_v3d_batch_t *b, u64 cached, u32 *dst, unsigned 
     return true;
 }
 
-static int prepare_image(const cz_v3d_batch_t *b, unsigned offset, bool multi, u64 cached)
+/* The V3D mutex serializes this single tiled copy across contexts. Grow
+ * on demand, with an independent ceiling for POT and face padding. */
+static int reserve_atlas(unsigned bytes)
 {
-    const bool lt = b->width <= 16 || b->height <= 16;
-    const unsigned align = lt ? 4 : 32;
-    unsigned pitch = roundup(b->width, align);
-    unsigned size = pitch * roundup(b->height, align) * sizeof(u32);
-    if (offset > BATCH_BYTES || size > BATCH_BYTES - offset || g_rec_variant != SHADER_REC_NV ||
+    if (bytes > LINKED_LIMIT) return -CZ_ENOSYS;
+    bytes = CZ_MAX(bytes, (unsigned)BATCH_BYTES);
+    if (batch_capacity >= bytes) return 0;
+    cz_free(batch_atlas);
+    batch_capacity = 0;
+    batch_serial = 0;
+    memset(linked_serial, 0, sizeof(linked_serial));
+    batch_atlas = cz_memalign(4096, bytes);
+    if (!batch_atlas) return -CZ_ENOMEM;
+    batch_capacity = bytes;
+    return 0;
+}
+
+typedef struct {
+    unsigned pitch, bytes;
+    bool lt;
+} linked_tile_t;
+
+static linked_tile_t linked_tile(unsigned w, unsigned h)
+{
+    bool lt = w <= 16 || h <= 16;
+    unsigned align = lt ? 4 : 32;
+    unsigned pitch = roundup(w, align);
+    return (linked_tile_t){pitch, pitch * roundup(h, align) * sizeof(u32), lt};
+}
+
+static int prepare_image(const cz_v3d_batch_t *b, unsigned offset, bool multi, u64 cached,
+                         linked_tile_t tile)
+{
+    const bool lt = tile.lt;
+    unsigned pitch = tile.pitch, size = tile.bytes;
+    if (offset > batch_capacity || size > batch_capacity - offset || g_rec_variant != SHADER_REC_NV ||
         g_shader_flags_override != 0xffffffffu)
         return -CZ_ENOSYS;
     if (!batch_code) {
@@ -2546,10 +2646,6 @@ static int prepare_image(const cz_v3d_batch_t *b, unsigned offset, bool multi, u
         for (unsigned i = 0; i < 3; i++)
             batch_shader(batch_code + i * BATCH_WORDS, i);
         batch_stencil_shader(batch_code + 3 * BATCH_WORDS);
-    }
-    if (!batch_atlas) {
-        batch_atlas = cz_memalign(4096, BATCH_BYTES);
-        if (!batch_atlas) return -CZ_ENOMEM;
     }
     if (!multi) memset(linked_serial, 0, sizeof(linked_serial));
     if (b->stencil) {
@@ -2568,7 +2664,13 @@ static int prepare_image(const cz_v3d_batch_t *b, unsigned offset, bool multi, u
     }
     memset(dst, 0, size);
     const u8 *src = b->pixels;
+    unsigned work = 0;
     for (unsigned y = 0; y < b->height; y++) {
+        if (work >= 65536u) {
+            cz_yield();
+            work = 0;
+        }
+        work += b->width;
         for (unsigned x = 0; x < b->width; x++, src += b->bytes) {
             u32 colour;
             if (b->bytes == 1)
@@ -2585,42 +2687,93 @@ static int prepare_image(const cz_v3d_batch_t *b, unsigned offset, bool multi, u
 
 static int prepare_batch(const cz_v3d_batch_t *b)
 {
-    return prepare_image(b, 0, false, batch_serial);
+    linked_tile_t tile = linked_tile(b->width, b->height);
+    int rc = reserve_atlas(tile.bytes);
+    return rc ? rc : prepare_image(b, 0, false, batch_serial, tile);
 }
 
-/* TMU addresses reserve their low twelve bits. Keep the existing atlas
- * budget and reuse tiled data while each slot keeps its image revision. */
+/* AG100-R pp40-42. Level zero starts on a page boundary. Smaller
+ * levels precede it in reverse order and use a power-of-two container.
+ * Each face repeats this layout at a page-aligned stride. */
+static unsigned linked_pot(unsigned n)
+{
+    unsigned p = 1;
+    while (p < n) p *= 2;
+    return p;
+}
+
+static linked_tile_t linked_level(const cz_v3d_batch_t *b, unsigned l)
+{
+    if (!l) return linked_tile(b->width, b->height);
+    return linked_tile(CZ_MAX(1u, linked_pot(b->width) >> l),
+                       CZ_MAX(1u, linked_pot(b->height) >> l));
+}
+
 static int prepare_linked(const cz_v3d_batch_t *t, unsigned count)
 {
-    if (count <= 1) {
+    if (count == 1 && !t->cube && !t->last_level) {
         linked_offset[0] = 0;
         return prepare_batch(t);
     }
     unsigned next = 0;
+    unsigned duplicate[SL_NATIVE_TEXTURES];
     for (unsigned i = 0; i < count; ++i) {
+        const cz_v3d_batch_t *b = t + i;
         unsigned j = 0;
-        while (j < i && t[j].pixels != t[i].pixels) ++j;
-        if (j < i && t[j].width == t[i].width && t[j].height == t[i].height &&
-            t[j].bytes == t[i].bytes) {
-            linked_offset[i] = linked_offset[j];
-            linked_serial[i] = 0;
-            continue;
+        while (j < i && (t[j].pixels != b->pixels || t[j].width != b->width ||
+               t[j].height != b->height || t[j].bytes != b->bytes || t[j].cube != b->cube ||
+               t[j].object != b->object || t[j].last_level != b->last_level)) ++j;
+        duplicate[i] = j;
+        unsigned base, stride, bytes;
+        if (j < i) {
+            base = linked_offset[j];
+            stride = linked_stride[j];
+            bytes = 0;
+        } else {
+            unsigned prefix = 0;
+            for (unsigned l = 1; l <= b->last_level; ++l) prefix += linked_level(b, l).bytes;
+            prefix = roundup(prefix, 4096);
+            base = next + prefix;
+            stride = prefix + roundup(linked_level(b, 0).bytes, 4096);
+            bytes = stride * (b->cube ? 6 : 1);
+            if (bytes > LINKED_LIMIT - next) return -CZ_ENOSYS;
+            next += bytes;
         }
-        unsigned a = t[i].width <= 16 || t[i].height <= 16 ? 4 : 32;
-        unsigned size = roundup(roundup(t[i].width, a) * roundup(t[i].height, a) * 4, 4096);
-        if (size > BATCH_BYTES - next) return -CZ_ENOSYS;
-        if (linked_offset[i] != next || linked_size[i] != size || !t[i].serial ||
-            linked_serial[i] != t[i].serial) {
-            /* A changed layout can overwrite every subsequent cache slot. */
-            if (linked_offset[i] != next || linked_size[i] != size)
-                memset(linked_serial + i, 0, (SL_NATIVE_TEXTURES - i) * sizeof(u64));
-            int rc = prepare_image(t + i, next, true, linked_serial[i]);
-            if (rc) return rc;
-            linked_offset[i] = next;
-            linked_size[i] = size;
-            linked_serial[i] = t[i].serial;
+        unsigned shape = (b->width << 16) | (b->height << 4) | b->last_level;
+        if (linked_offset[i] != base || linked_size[i] != bytes || linked_stride[i] != stride ||
+            linked_shape[i] != shape)
+            memset(linked_serial + i, 0, (SL_NATIVE_TEXTURES - i) * sizeof(linked_serial[0]));
+        linked_shape[i] = shape;
+        linked_offset[i] = base;
+        linked_stride[i] = stride;
+        linked_size[i] = bytes;
+    }
+    int rc = reserve_atlas(next);
+    if (rc) return rc;
+    for (unsigned i = 0; i < count; ++i) {
+        if (duplicate[i] != i) continue;
+        for (unsigned f = 0; f < (t[i].cube ? 6u : 1u); ++f) {
+            unsigned pos = linked_offset[i] + f * linked_stride[i];
+            cz_v3d_batch_t image = t[i];
+            for (unsigned l = 0; l <= image.last_level; ++l) {
+                linked_tile_t tile = linked_level(t + i, l);
+                if (l) {
+                    pos -= tile.bytes;
+                    image.width = CZ_MAX(1u, t[i].width >> l);
+                    image.height = CZ_MAX(1u, t[i].height >> l);
+                }
+                if (f || l) {
+                    image.dirty.base = 0;
+                    image.pixels = image.image(image.object, f, l, &image.serial);
+                    if (!image.pixels) return -CZ_EINVAL;
+                }
+                u64 *serial = &linked_serial[i][f * LINKED_LEVELS + l];
+                if (image.serial && *serial == image.serial) continue;
+                rc = prepare_image(&image, pos, true, *serial, tile);
+                if (rc) return rc;
+                *serial = image.serial;
+            }
         }
-        next += size;
     }
     return 0;
 }
@@ -2640,14 +2793,20 @@ int cz_v3d_submit_linked(const cz_v3d_linked_draw_t *d)
         (d->vertex_stride && ((d->vertex_stride & 3u) || d->vertex_stride > 255 ||
                               d->vertex_stride < linked_bytes(d->program)))) return -CZ_EINVAL;
     const cz_v3d_batch_t *t = d->texture;
-    if (d->faces > 3 || (d->retain && (d->depth || (d->width & 7u)))) return -CZ_EINVAL;
+    if (d->faces > 3 || (d->reload_depth && (!d->depth || !d->depth_out || !d->packed_depth)))
+        return -CZ_EINVAL;
+    if ((d->vp_x || d->vp_y || d->vp_w || d->vp_h) &&
+        (!d->vp_w || !d->vp_h || d->vp_x + d->vp_w > d->width ||
+         d->vp_y + d->vp_h > d->height)) return -CZ_EINVAL;
     if (d->texture_count > SL_NATIVE_TEXTURES || (!t && d->texture_count)) return -CZ_EINVAL;
     unsigned textures = d->texture_count ? d->texture_count : !!t;
     for (unsigned i = 0; i < textures; ++i) {
         const cz_v3d_batch_t *b = t + i;
         if (!b->pixels || b->stencil || !b->width || !b->height ||
             b->width > 1024 || b->height > 1024 || (b->bytes != 1 && b->bytes != 4) ||
-            (b->mode & 0x60u)) return -CZ_EINVAL;
+            ((b->mode >> 4) & 7u) > 5 || b->last_level >= LINKED_LEVELS ||
+            (b->cube && b->width != b->height) ||
+            ((b->last_level || b->cube) && !b->image)) return -CZ_EINVAL;
     }
     if (cz_platform() != CZ_PLATFORM_HW) return -CZ_ENODEV;
     if (cz_v3d_busy()) return -CZ_EBUSY;
@@ -2656,7 +2815,7 @@ int cz_v3d_submit_linked(const cz_v3d_linked_draw_t *d)
     /* The FX raster state disables early Z, including for discard. */
     cz_v3d_gl_draw_t draw = {
         .mode = CZ_V3D_PRIM_TRIANGLES, .count = d->count, .how = CZ_V3D_HOW_FX,
-        .vp = {0, 0, d->width, d->height},
+        .vp = {d->vp_x, d->vp_y, d->vp_w ? d->vp_w : d->width, d->vp_h ? d->vp_h : d->height},
         .fx = {.faces = d->faces ? d->faces : 3, .zfunc = !d->depth ? 7 : d->lequal ? 3 : 1,
                .zwrite = d->depth,
                .clip = {(i16)d->clip_x, (i16)d->clip_y,
@@ -2681,6 +2840,7 @@ int cz_v3d_submit_linked(const cz_v3d_linked_draw_t *d)
          * allocation and no Z/S traffic through the TMU atlas. */
         if (v3d_cached(d->depth_out))
             cz_dcache_invalidate(d->depth_out, pixels * sizeof(*d->depth_out));
+        if (d->packed_depth) return 0;
         for (unsigned i = 0; i < pixels; i++) {
             u32 zs;
             memcpy(&zs, &d->depth_out[i], sizeof(zs));

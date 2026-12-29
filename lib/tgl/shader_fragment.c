@@ -1,5 +1,5 @@
 /* WebGL fragment stage adapter. The QPU consumes interpolants in vertex
- * output order and consumes the two TMU parameters on writes of T and S. */
+ * output order and writes TMU coordinates in (R), T, S order. */
 #include "shader_native.h"
 #include <cz/mem.h>
 
@@ -31,10 +31,13 @@ static bool fs_inputs(const sl_prog_t *p, const sl_stage_t *s, const u8 *from,
         } else if (op.op == SL_UNIF) {
             if ((u32)op.a >= SL_MAX_UNIFORMS || fs->count >= SL_NATIVE_INPUTS) return false;
             fs->input[fs->count++] = (u16)op.a;
-        } else if (op.op == SL_TEX) {
-            if (op.cc >= s->nsampler || fs->count + 2 > SL_NATIVE_INPUTS) return false;
+        } else if (op.op == SL_TEX || op.op == SL_CUBE) {
+            bool cube = op.op == SL_CUBE;
+            if (op.cc >= s->nsampler || cube != !!(s->cube_mask & (1u << op.cc)) ||
+                fs->count + 2u + cube > SL_NATIVE_INPUTS) return false;
             fs->input[fs->count++] = SL_NATIVE_TEX0 + 2 * op.cc;
             fs->input[fs->count++] = SL_NATIVE_TEX1 + 2 * op.cc;
+            if (cube) fs->input[fs->count++] = SL_NATIVE_CUBE_STRIDE;
         } else if (op.op >= SL_LOOP && op.op <= SL_ENDSKIP) {
             op.b += (i32)vary;
         }
@@ -55,14 +58,46 @@ bool sl_native_fragment(const sl_prog_t *p, const sl_stage_t *s, const u8 *from,
 {
     sl_native_code_t *fs = &out->fs;
     fs->words = fs->count = 0;
-    if (s->vertex || s->cube_mask || out->vary > 8 || s->vary_slots > out->vary || s->nsampler > SL_NATIVE_TEXTURES ||
+    if (s->vertex || s->derivatives || s->volume_mask || s->array_mask || out->vary > 8 || s->vary_slots > out->vary || s->nsampler > SL_NATIVE_TEXTURES ||
         p->nraw < 2 || p->nraw > SL_NATIVE_WORDS + 16 ||
         p->raw[p->nraw - 2].op != SL_ALPHA || p->raw[p->nraw - 1].op != SL_COLOR) return false;
 
     u32 n = out->vary + p->nraw;
-    sl_ins_t *ins = cz_malloc((n + 1) * sizeof(*ins));
+    unsigned cubes = 0;
+    for (u32 i = 0; i < p->nraw; ++i) cubes += p->raw[i].op == SL_CUBE;
+    if (cubes > SL_MAX_LOOKUPS) return false;
+    sl_ins_t *ins = cz_malloc((n + 9 * cubes + 1) * sizeof(*ins));
     if (!ins) return false;
     if (fs_inputs(p, s, from, ins, out)) {
+        u32 nv = p->nv;
+        /* AG100-R p44. Divide by max(abs(direction)), not its length.
+         * Texture reads are outside all control regions, so each branch
+         * and its destination move together. Materialize literals before
+         * MAXABS as only one source can use the scratch accumulator. */
+        u32 extra = 9 * cubes;
+        n += extra;
+        for (u32 i = n - extra; extra && i; ) {
+            sl_ins_t op = ins[--i];
+            if (op.op >= SL_LOOP && op.op <= SL_ENDSKIP) op.b += extra;
+            if (op.op == SL_CUBE) {
+                extra -= 9;
+                sl_ins_t *v = ins + i + extra;
+                i32 r = nv;
+                nv += 9;
+                v[0] = (sl_ins_t){.op=SL_MOV, .d=r, .a=op.a};
+                v[1] = (sl_ins_t){.op=SL_MOV, .d=r+1, .a=op.b};
+                v[2] = (sl_ins_t){.op=SL_MOV, .d=r+2, .a=op.c};
+                v[3] = (sl_ins_t){.op=SL_MAXABS, .d=r+3, .a=r, .b=r+1};
+                v[4] = (sl_ins_t){.op=SL_MAXABS, .d=r+4, .a=r+3, .b=r+2};
+                v[5] = (sl_ins_t){.op=SL_RCP, .d=r+5, .a=r+4};
+                for (int j = 0; j < 3; ++j)
+                    v[6+j] = (sl_ins_t){.op=SL_FMUL, .d=r+6+j, .a=r+j, .b=r+5};
+                op.a = r+6;
+                op.b = r+7;
+                op.c = r+8;
+                v[9] = op;
+            } else ins[i + extra] = op;
+        }
         const bool conditional = s->discard >= 0 || p->k[~s->discard] != 0;
         if (conditional) {
             /* Keep discard live through register allocation. The emitter
@@ -72,7 +107,7 @@ bool sl_native_fragment(const sl_prog_t *p, const sl_stage_t *s, const u8 *from,
             ins[n - 2] = (sl_ins_t){.op = SL_ALPHA, .d = -1, .a = s->discard};
             n++;
         }
-        fs->words = sl_qpu_fragment(ins, n, p->nv, p->k, conditional, fs->code, SL_NATIVE_WORDS);
+        fs->words = sl_qpu_fragment(ins, n, nv, p->k, conditional, fs->code, SL_NATIVE_WORDS);
     }
     cz_free(ins);
     if (!fs->words) fs->count = 0;

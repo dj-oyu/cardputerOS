@@ -4,7 +4,8 @@
 
 enum { SL_NATIVE_WORDS = 512, SL_NATIVE_INPUTS = 128,
        SL_NATIVE_WIDTH = 256, SL_NATIVE_HEIGHT, SL_NATIVE_TEX0, SL_NATIVE_TEX1,
-       SL_NATIVE_TEXTURES = 8, SL_NATIVE_INV_W = SL_NATIVE_TEX0 + 2 * SL_NATIVE_TEXTURES, SL_NATIVE_INV_H };
+       SL_NATIVE_TEXTURES = 8, SL_NATIVE_INV_W = SL_NATIVE_TEX0 + 2 * SL_NATIVE_TEXTURES, SL_NATIVE_INV_H,
+       SL_NATIVE_CUBE_STRIDE };
 typedef struct {
     u64 code[SL_NATIVE_WORDS];
     u32 words, count;
@@ -30,12 +31,15 @@ typedef struct {
     const cz_v3d_batch_t *texture; /* array of texture_count entries */
     unsigned texture_count; /* zero with a non-null texture means one */
     u8 faces; /* enabled raster faces: 1 CCW, 2 CW, 3 both. Zero defaults to both. */
-    bool retain; /* reload the existing colour tiles. No depth reload. */
+    bool retain; /* reload the existing colour tiles. */
     bool rgba; /* out points to 4 bytes/pixel in linear RGBA mode */
     u32 clear_rgba;
     unsigned vertex_stride; /* bytes between vertices, zero defaults to 32 */
     /* Top-left raster coordinates, half-open. All zero means full target. */
     u16 clip_x, clip_y, clip_w, clip_h;
+    u16 vp_x, vp_y, vp_w, vp_h; /* top-left, zero selects full target */
+    u8 source_over; /* 1 premultiplied, 2 straight, 3 straight RGB / premultiplied alpha */
+    bool reload_depth, packed_depth; /* load/store Z24S8 directly */
 } cz_v3d_linked_draw_t;
 
 /* GL scissor is measured from the lower left. Clip before narrowing, even

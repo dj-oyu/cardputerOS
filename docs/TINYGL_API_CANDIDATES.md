@@ -183,6 +183,44 @@ Third orders, found 2026-12-28 while binding `getContext("webgl")` to the C API 
 - [x] C16. Shader sources up to 64 KiB with existing token and IR limits. Intent: three.js writes 10-60 KB of source, mostly unused by the program.
 - [x] C17. Programmable default targets up to 512×512. Intent: `gl_FragCoord` in the pixels of the canvas, and pages scrolled past a large canvas.
 
+Fourth orders, found 2026-12-29 when the browser binding used C1-C17 and opened six samples of webglfundamentals.org on the device (canvases of 320x300,
+one context each). All six pages draw one to six objects a frame with `CULL_FACE` and `DEPTH_TEST`; five run without an error, at 200-700 ms a frame, because
+each leaves the native path. Ordered by how many pages need them.
+
+- [x] C18. Native draws with a texture set above 256 KiB. Intent: one 320x240 RGBA picture is 300 KiB already and sends the whole draw to the CPU (229 ms a frame for 32 triangles).
+- [x] C19. Depth reload on native draws. Intent: the second object of a frame with a depth test falls to one pass per triangle; almost every 3D page has more than one object.
+- [x] C20. Native draws into texture framebuffers. Intent: shadow maps, render to texture (552 ms a frame for two passes of three cubes) and all post-processing.
+- [x] C21. Mipmaps, and unequal minification and magnification filters, on the native path. Intent: `LINEAR_MIPMAP_LINEAR` with `LINEAR` is what three.js sets when a page says nothing.
+- [x] C22. More than 8 MiB of payload, for example up to 64 MiB as `cz_gl_set_limits` allows. Intent: a cube map of six 512x512 faces with `glGenerateMipmap` needs 8 MiB alone;
+  the last level fails with `GL_OUT_OF_MEMORY` and the cube is black. The device has 380 MiB free.
+- [x] C23. `attribute mat2`, `mat3` and `mat4`, which take one location for each column. Intent: `instanceMatrix` of three.js and every sample of instancing; the shader is refused today
+  ("an attribute or varying must be float or vec2..4").
+- [x] C24. Cube maps on the native path. Intent: skyboxes and reflections (195 ms a frame for one cube, 711 ms with a skybox behind it).
+- [x] C25. Native blending and part viewports. Intent: transparent objects, and pages that draw several views on one canvas.
+- [x] C27. Shaders with more than 64 floats of uniforms (`SL_MAX_UNIFORMS`); WebGL 1 promises 128 vectors for a vertex shader and 16 for a fragment shader, 512 and 64 floats.
+  Intent: every lit material of three.js is above it (cubictime.ru, r72: "more than 64 floats of uniforms", nothing is drawn).
+- [x] C28. `uniform sampler2D name[N]`, indexed by constants and loop counters, with `glUniform1iv`. Intent: the sprite batch of Pixi.js 4 and later is such a shader and is
+  compiled first, so no page with Pixi.js starts ("no arrays of samplers", fannymyard-design.com).
+- [x] C29. `OES_standard_derivatives` (`dFdx`, `dFdy`, `fwidth`), then `OES_texture_float` and `OES_texture_half_float`. Intent: three.js asks for all of them at its start;
+  flat shading, normal maps and anti-aliased lines need the first, particle simulations the others.
+- [ ] C26. WebGL 2: GLSL ES 3.00 (`in`, `out`, `layout(location)`, `texture()`, `uint`, uniform blocks), `glTexStorage2D`, `glDrawBuffers`, samplers, 3D textures, transform feedback.
+  Intent: three.js since r163 needs `getContext("webgl2")` and draws nothing without it. A large piece of work: say first whether it is wanted.
+
+GL-side status for the fourth orders (2026-12-29). The timings above
+describe the original browser report. The checks refer to the C API and
+offscreen probes, with the [profile limits](modules/webgl.md) below.
+
+- C18–C25. Run `webgltest texnative`, `passes`, `budget` and `es`.
+  Native source-over supports straight and premultiplied inputs with an
+  unconditional fragment output. Use aligned RGBA texture targets. Explicitly
+  request a larger kernel context budget before loading a 512-pixel cube.
+- C26. Each named API family has a working subset. Run `webgltest es` and
+  `storage`. Full WebGL 2 remains open, including multiple colour outputs,
+  exact unsigned arithmetic, additional formats and browser-side bindings.
+- C27–C29. Run `webgltest uniforms`, `samplers`, `derivatives` and `float`.
+  Large vertex uniform sets, derivatives and float textures use software.
+  Sampler arrays support constant and unrolled-loop indexing.
+
 ### Original requests and acceptance checks
 
 Written 2026-12-28 for `lib/web` (branch `claude/angry-herschel-82c6b7`). Two customers: **A**, the page

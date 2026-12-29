@@ -44,10 +44,12 @@ static u16 encode_color(const float *v, u8 *low, u8 mask)
 }
 static u8 low_mask(cz_gl_ctx_t *c)
 {
+    if (es_draw_none(c)) return 0;
     return (c->mask[0] ? 224 : 0) | (c->mask[1] ? 24 : 0) | (c->mask[2] ? 7 : 0);
 }
 static u16 write_bits(cz_gl_ctx_t *c)
 {
+    if (es_draw_none(c)) return 0;
     return (c->mask[0] ? 0xf800 : 0) | (c->mask[1] ? 0x7e0 : 0) | (c->mask[2] ? 31 : 0);
 }
 static bool visible(cz_gl_ctx_t *c, int x, int y)
@@ -55,8 +57,21 @@ static bool visible(cz_gl_ctx_t *c, int x, int y)
     return !c->scissor || ((unsigned)x - (unsigned)c->box[0] < (unsigned)c->box[2] &&
                            (unsigned)y - (unsigned)c->box[1] < (unsigned)c->box[3]);
 }
+/* Keep Z24S8 in place across GPU submissions. Only a software consumer
+ * needs normalized depth. Stencil lives in its own plane. */
+static void unpack_z(cz_gl_ctx_t *c, int d, int n)
+{
+    if (d < 0 || !c->packed_z[d]) return;
+    for (int i = 0; i < n; ++i) {
+        u32 zs;
+        memcpy(&zs, c->z[d] + i, sizeof zs);
+        c->z[d][i] = (zs >> 8) * (1.f / 16777215.f);
+    }
+    c->packed_z[d] = false;
+}
 static bool storage(cz_gl_ctx_t *c, int d, int s, int n)
 {
+    unpack_z(c, d, n);
     if (d >= 0 && !c->z[d]) {
         c->z[d] = gl_depth_plane(n);
         if (!c->z[d])
@@ -127,6 +142,7 @@ void glClear(u32 bits)
         return;
     if (bits & ~(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT))
         return gl_error(GL_INVALID_VALUE);
+    if (es_draw_none(g_ctx)) bits &= ~GL_COLOR_BUFFER_BIT;
     if (!bits) return;
     cz_gl_ctx_t *c = g_ctx;
     /* A full overwrite can replace a deferred clear without first
@@ -141,6 +157,7 @@ void glClear(u32 bits)
         return gl_error(GL_INVALID_FRAMEBUFFER_OPERATION);
     int d = (bits & GL_DEPTH_BUFFER_BIT) && c->depth_write ? texture_depth_slot(c) : -1;
     int s = (bits & GL_STENCIL_BUFFER_BIT) ? texture_stencil_slot(c) : -1;
+    if (d >= 0 && !c->scissor) c->packed_z[d] = false;
     if (!storage(c, d, s, w * h))
         return;
     if (d == 0) {
@@ -322,7 +339,7 @@ static void composite(cz_gl_ctx_t *c, u16 *p, u8 *alpha, u8 *low, float *rgba)
             }
         }
     }
-    if (alpha && c->mask[3]) *alpha = (u8)(sat(rgba[3]) * 255 + .5f);
+    if (alpha && c->mask[3] && !es_draw_none(c)) *alpha = (u8)(sat(rgba[3]) * 255 + .5f);
     u16 bits = write_bits(c);
     *p = (*p & ~bits) | (encode_color(rgba, low, low_mask(c)) & bits);
 }
@@ -413,7 +430,7 @@ static void resolve(cz_gl_ctx_t *c, const screen_vertex *v, u16 *out, int w, int
             continue;
         }
         float rgba[4] = {0};
-        if (programmable && !shader_fragment(c, (unsigned)(v-c->queue), k, sum, x, y, z, w, h, rgba)) {
+        if (programmable && !shader_fragment(c, (unsigned)(v-c->queue), k, sum, x, y, z, w, h, rgba, g.dx, g.dy)) {
             if (c->failure) return;
             continue;
         }

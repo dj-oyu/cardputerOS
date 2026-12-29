@@ -4,24 +4,31 @@ enum { TEX_UNITS = 8, TEX_LEVELS = 11, TEX_SIZE = 1 << (TEX_LEVELS - 1),
        GL_TARGET_SIZE = 512, TEX_COUNT = 64, FBO_COUNT = 8, RBO_COUNT = 8 };
 
 typedef struct {
-    int w, h, format, bytes;
+    int w, h, format, bytes, depth;
+    int fp; /* 0 for normalized storage, otherwise bytes per floating component */
     u64 serial;     /* Identity of this image revision in the tiled cache. */
-    u8 *rgba;       /* Bottom row first, A8, RGB565 or straight RGBA. */
+    u8 *rgba;       /* Bottom row first, A8, RGB565, RGBA8 or packed float components. */
     u8 *alpha;      /* Top-down alpha followed by low RGB bits in one allocation. */
     u8 *low;        /* Alias to alpha + w*h on RGBA attachments only. */
     u16 *dma;       /* Top row first, allocated for color attachments only. */
 } gl_image_t;
 
+typedef struct { int min, mag, wrap_s, wrap_t, wrap_r; } gl_sampler_t;
 typedef struct {
     gl_image_t image[TEX_LEVELS]; /* 2D or cube positive X */
     gl_image_t (*extra)[TEX_LEVELS]; /* remaining five faces, only for cubes */
-    int min, mag, wrap_s, wrap_t;
-    cz_v3d_dirty_t dirty; /* native samplers use 2D level zero only */
+    union {
+        gl_sampler_t sampler;
+        struct { int min, mag, wrap_s, wrap_t, wrap_r; };
+    };
+    int target, immutable;
+    cz_v3d_dirty_t dirty; /* partial updates for 2D base level */
 } gl_texobj_t;
 
 typedef struct {
     unsigned tex, color, depth, stencil;
     int level, face;
+    bool draw_none;
 } gl_fbo_t;
 
 typedef struct {
@@ -31,8 +38,11 @@ typedef struct {
     int pack, unpack, env, active;
     int row_length, skip_pixels, skip_rows;
     unsigned bound[TEX_UNITS], framebuffer, renderbuffer;
-    unsigned cube_bound[TEX_UNITS];
-    bool cube_ready[TEX_UNITS]; /* completeness snapshot at glBegin */
+    unsigned cube_bound[TEX_UNITS], volume_bound[TEX_UNITS], array_bound[TEX_UNITS];
+    bool samplers[TEX_COUNT + 1];
+    gl_sampler_t sampler[TEX_COUNT + 1];
+    unsigned sampler_bound[TEX_UNITS];
+    bool cube_ready[TEX_UNITS], volume_ready[TEX_UNITS]; /* completeness snapshot at glBegin */
     bool cube[TEX_COUNT + 1];
     bool textures[TEX_COUNT + 1], fbos[FBO_COUNT + 1], rbos[RBO_COUNT + 1];
     bool texture_live[TEX_COUNT + 1], fb_live[FBO_COUNT + 1], rb_live[RBO_COUNT + 1];
@@ -43,6 +53,13 @@ typedef struct {
 } gl_texture_t;
 
 #ifdef CZ_GL_EXTENDED_IMPL
+static inline const gl_sampler_t *tex_sampler(const gl_texture_t *t, unsigned unit, const gl_texobj_t *obj)
+{
+    unsigned name = t->sampler_bound[unit];
+    return name ? &t->sampler[name] : &obj->sampler;
+}
+static int shader_volume(unsigned index);
+static bool es_draw_none(cz_gl_ctx_t *c);
 static void texture_init(cz_gl_ctx_t *c);
 static void texture_destroy(cz_gl_ctx_t *c);
 static bool texture_get(int pname, int *out);

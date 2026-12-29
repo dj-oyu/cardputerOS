@@ -77,6 +77,7 @@ struct cz_gl_ctx {
     int sfunc, sops[3];
     u8 sref, smask, swrite, sclear;
     float *z[RBO_COUNT + 1];
+    bool packed_z[RBO_COUNT + 1];
     u8 *st[RBO_COUNT + 1];
     u16 *coverage, background;
     /* Envelope of pixels that may differ from a known full clear. */

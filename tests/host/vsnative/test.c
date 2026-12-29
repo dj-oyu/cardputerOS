@@ -130,6 +130,14 @@ static void rejected(void)
     assert(p && s.attr_slots == 9 && !sl_native_vertex(p, &s, &native));
     sl_free(p);
 
+    /* Even when only element zero is live, a wide vertex block cannot be
+     * handed to the native ABI that copies just the first 64 words. */
+    src = "uniform vec4 a[128];void main(){gl_Position=a[0];}";
+    p = sl_compile_stage(src, strlen(src), &err, &s);
+    assert(p && p->uniforms == 512 && !sl_native_vertex(p, &s, &native) &&
+           !sl_native_sprite(p, &s, &native));
+    sl_free(p);
+
     /* A straight-line dependency chain whose code would overflow the
      * instruction budget must leave the CPU executable intact. */
     memset(&s, 0, sizeof s);

@@ -138,6 +138,16 @@ static bool arrays_get(int pname, int *out)
     gl_buffer_t *b;
     switch (pname) {
     case GL_VERTEX_ARRAY_BINDING: *out = (int)a->vao_name; return true;
+    case GL_UNIFORM_BUFFER_BINDING: b = a->uniform; break;
+    case GL_TRANSFORM_FEEDBACK_BUFFER_BINDING: b = a->tf_buffer; break;
+    case GL_TRANSFORM_FEEDBACK_BINDING: *out = a->tf_name; return true;
+    case GL_TRANSFORM_FEEDBACK_ACTIVE: *out = a->tf_active; return true;
+    case GL_TRANSFORM_FEEDBACK_PAUSED: *out = a->tf_paused; return true;
+    case GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS: *out = TF_OUTPUTS; return true;
+    case GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS: *out = 4; return true;
+    case GL_MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS: *out = TF_OUTPUTS*4; return true;
+    case GL_MAX_UNIFORM_BUFFER_BINDINGS: *out = ARR_SSBO; return true;
+    case GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT: *out = 16; return true;
     case GL_ARRAY_BUFFER_BINDING: b = a->vertex; break;
     case GL_ELEMENT_ARRAY_BUFFER_BINDING: b = a->vao->element; break;
     case GL_SHADER_STORAGE_BUFFER_BINDING: b = a->storage; break;
@@ -157,6 +167,8 @@ static bool arrays_get(int pname, int *out)
 static gl_buffer_t **arrays_slot(gl_arrays_t *a, int target)
 {
     switch (target) {
+    case GL_UNIFORM_BUFFER: return &a->uniform;
+    case GL_TRANSFORM_FEEDBACK_BUFFER: return &a->tf_buffer;
     case GL_ARRAY_BUFFER: return &a->vertex;
     case GL_ELEMENT_ARRAY_BUFFER: return &a->vao->element;
     case GL_SHADER_STORAGE_BUFFER: return &a->storage;
@@ -210,10 +222,13 @@ void glBindBuffer(int target, u32 name)
     else *binding = b;
 }
 
+#include "gl_es_buffers.inc"
+
 void glBindBufferBase(int target, u32 index, u32 name)
 {
     if (!outside()) return;
-    if (target != GL_SHADER_STORAGE_BUFFER) { gl_error(GL_INVALID_ENUM); return; }
+    if (target != GL_SHADER_STORAGE_BUFFER)
+        return es_indexed_bind(target, index, name, 0, 0);
     if (index >= ARR_SSBO) { gl_error(GL_INVALID_VALUE); return; }
     gl_buffer_t *b = name ? arrays_find(name) : NULL;
     if (name && !b) { gl_error(GL_INVALID_OPERATION); return; }
@@ -421,6 +436,13 @@ void glDeleteBuffers(int n, const u32 *buffers)
         if (a->vertex == b) a->vertex = NULL;
         if (a->vao->element == b) arrays_capture(&a->vao->element, NULL);
         if (a->storage == b) a->storage = NULL;
+        if (a->uniform == b) a->uniform = NULL;
+        if (a->tf_buffer == b) a->tf_buffer = NULL;
+        for (unsigned j = 0; j < ARR_SSBO; ++j)
+            if (a->ubo[j].buffer == b) a->ubo[j] = (gl_range_t){0};
+        for (unsigned j = 0; j <= ARR_VAOS; ++j)
+            for (unsigned k = 0; k < TF_OUTPUTS; ++k)
+                if (a->feedback[j].dest[k].buffer == b) a->feedback[j].dest[k] = (gl_range_t){0};
         for (unsigned j = 0; j < ARR_SSBO; ++j)
             if (a->base[j] == b) a->base[j] = NULL;
         for (unsigned j = 0; j < ARR_FIXED_COUNT; ++j) arrays_detach(&a->fixed[j], b);
@@ -626,6 +648,14 @@ static void arrays_draw(int mode, unsigned first, unsigned count,
     cz_gl_ctx_t *c = g_ctx;
     gl_arrays_t *a = &c->arrays;
     bool shader = shader_active();
+    if (a->tf_active && !a->tf_paused) {
+        if (!shader || indices || mode != a->tf_mode || a->tf_program != c->shader.current)
+            return gl_error(GL_INVALID_OPERATION);
+        unsigned primitive = mode == GL_POINTS ? 1 : mode == GL_LINES ? 2 : 3;
+        count -= count % primitive;
+        if (!count) return;
+        if (!tf_preflight((u64)count * instances)) return gl_error(GL_INVALID_OPERATION);
+    }
     if (!shader && !a->fixed[ARR_POSITION].enabled) return;
     /* Preflight all sources before glBegin, including a bad final index. */
     unsigned last = first + count - 1;
@@ -660,7 +690,7 @@ static void arrays_draw(int mode, unsigned first, unsigned count,
         glBegin(mode);
         if (!gl_inside()) break;
         bool ok = true;
-        if (!(shader && (mode == GL_TRIANGLES || mode == GL_POINTS) &&
+        if (!(shader && !a->tf_active && !a->discard && (mode == GL_TRIANGLES || mode == GL_POINTS) &&
               native_draw(first, count, indices, width))) {
             for (unsigned i = 0; i < count; ++i) {
                 unsigned element = indices ? arrays_index(indices, width, i) : first + i;

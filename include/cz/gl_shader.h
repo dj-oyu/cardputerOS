@@ -12,6 +12,8 @@
 #define GL_LINK_STATUS                      0x8B82
 #define GL_INFO_LOG_LENGTH                  0x8B84
 #define GL_ATTACHED_SHADERS                 0x8B85
+#define GL_MAX_VERTEX_UNIFORM_VECTORS       0x8DFB
+#define GL_MAX_FRAGMENT_UNIFORM_VECTORS     0x8DFD
 #define GL_ACTIVE_UNIFORMS                  0x8B86
 #define GL_SHADER_SOURCE_LENGTH             0x8B88
 #define GL_ACTIVE_ATTRIBUTES                0x8B89

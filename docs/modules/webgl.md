@@ -50,14 +50,27 @@ and length across stages. Query a uniform array by base name or element name
 and use a counted setter to update consecutive elements. Matrix uniforms
 support mat2, mat3 and mat4. Integer uniform setters preserve the original
 integer for readback. Shader arithmetic uses the numeric FP32 representation
-and can round integers beyond the exact range of that format. Attribute and sampler arrays remain unsupported.
-Use up to eight fragment `sampler2D` uniforms at level zero. Each lookup
+and can round integers beyond the exact range of that format. Attribute arrays
+remain unsupported. Vertex uniforms can use 512 scalar words (128 vec4),
+fragment uniforms 64 (16 vec4). Vertex programs exceeding the 64-word
+native format use CPU evaluation. Use glUniform1iv for sampler2D arrays
+indexed by constants or statically unrolled loop counters. Array elements
+and single samplers share the same eight slots.
+
+The fragment evaluator implements dFdx, dFdy and fwidth on floats and
+vectors. It evaluates the two axis neighbours in the same 2×2 GL quad,
+including extrapolated samples beyond triangle edges. Gradients use
+perspective-correct interpolation and a bottom-left GL origin. Helpers
+follow the covered sample's control flow. Avoid derivatives in divergent
+branches and higher-order derivatives. Programs without derivatives use
+one lane.
+Use up to eight fragment samplers. Each `sampler2D` lookup
 can compute its own UVs. The sketch profile retains its four channels.
 For `GL_POINTS` the vertex shader can write `gl_PointSize` (default 1,
 clamped to 1–64 pixels). Query `GL_ALIASED_POINT_SIZE_RANGE` for these limits.
 Fragment `gl_PointCoord` starts at the upper left and increases downwards.
 Eligible sprites and multi-sampler draws use the native path below.
-Cube maps share the eight units and use CPU evaluation at level zero.
+Cube maps share the eight units. The scalar GLSL evaluator samples level zero.
 A cube and a 2D sampler cannot reference the same unit during a draw.
 Scalar bool uniforms accept float or integer setters and read back as 0 or 1.
 
@@ -77,29 +90,83 @@ and emitter. Generated code belongs to the linked executable. Link failure
 in the optional backend leaves the CPU implementation available. Applications
 cannot pass in machine code through the GL API.
 
-A full-viewport triangle or point draw on the RGB565 or RGBA8 default
-target can take this path. The driver honours triangle face culling.
-Consecutive draws can reload colour when depth testing is off. The path
-requires normal depth range, no polygon offset, MSAA, blend or stencil,
+Triangles and points can use a full or contained viewport on the RGB565
+or RGBA8 default target or an RGBA texture framebuffer. Target width must
+be a multiple of eight and each dimension at most 512. The texture path
+uses a temporary aligned RGBA surface and flips rows on import and export.
+The driver honours triangle face culling. Consecutive draws can reload
+colour and Z/S together. Source-over blending uses a QPU tile colour read
+for unconditional fragment tails with straight or premultiplied input.
+The path requires normal depth range, no polygon offset, MSAA or stencil,
 and writes to all active colour channels. On VC4, linear RGBA8 uses format
 1 in tile rendering mode configuration and format 0 in a general tile load
 (AG100-R, pp. 67 and 71). The device test draws two triangles in separate
-calls and checks both premultiplied colours and the transparent background. Depth testing needs fresh
-depth, writes enabled and LESS or LEQUAL. Draws with queued geometry or
+calls and checks both premultiplied colours and the transparent background. Depth testing
+requires writes enabled and LESS or LEQUAL. Draws with queued geometry or
 too many vertices use the existing path. The hardware record consumes eight
 FP32 slots per vertex. A matching interleaved VBO is read in place from
 shared DRAM. Other layouts and indexed draws use the existing vertex queue.
 The driver cleans the code and vertex ranges and fills the CS, VS and FS
-uniform streams in its GL arena. Up to eight RGBA images share the existing 256 KiB
-TMU atlas. Each distinct image starts at a 4 KiB boundary. Repeated bindings
-share the same pages, and unchanged revisions can reuse tiled data.
-Larger sets fall back to CPU evaluation. Early depth rejection is disabled for conditional discard.
+uniform streams in its GL arena. Early depth rejection is disabled for conditional discard.
 The depth plane occupies complete cache lines and receives Z/S tile stores
 before the color store. Bits 31 through 8 contain the 24-bit depth,
-which is normalized in place.
+which is normalized in place on software access. Two general loads need
+tile coordinates and a no-op store with all clears disabled between them.
 
-Limits include eight scalar attributes, eight scalar interpolants, equal
-minification and magnification filters per sampler, 512 instructions
+### ES 3 shader and object subset
+
+Use `<cz/gl.h>` for the ES entry points. Matrix attributes occupy consecutive
+locations by column. The software path accepts mat2 through mat4 even if
+their columns exceed the native record. GLSL ES 300 supports in/out,
+explicit locations, texture(), unsigned uniform setters and std140 blocks
+(up to eight blocks sharing the stage limits, column-major, no structs
+or block arrays). Unsigned uniform readback preserves the bits. Arithmetic
+uses float and can round integers above 2^24.
+
+There is one fragment colour output. glDrawBuffers can disable it or
+select the sole attachment. Sampler objects override texture parameters.
+Immutable 2D, cube, 3D and array storage supports RGB8, RGBA8, RGB565,
+RGB16F, RGBA16F, RGB32F and RGBA32F.
+Volume and array lookups use software at level zero. Transform feedback
+captures up to eight float/vector outputs from non-indexed points, lines
+or triangles, with optional rasterizer discard. The browser must provide
+its own JS bindings and capability checks. These subsets do not establish
+WebGL 2 conformance.
+
+`GL_FLOAT`, `GL_HALF_FLOAT_OES` and `GL_HALF_FLOAT` uploads preserve the
+component layout and precision in memory. Use matching transfer widths
+for subimages and sized formats. Software sampling converts half values
+to float before interpolation. RGB and RGBA work on all texture targets.
+2D and cube textures also support floating-point alpha, luminance and
+luminance-alpha. Mipmap generation averages in float. Scalar GLSL samples
+level zero and preserves values outside [0,1] through shader arithmetic.
+These extensions cover sampling only. Floating-point framebuffer attachments
+and framebuffer copies into floating-point storage are unavailable.
+`webgltest float` checks filtered negative, greater-than-one and sub-byte
+values and rejects incompatible subimage uploads.
+
+The kernel linked path accepts RGBA8888 2D images and square cube faces up to
+1024 pixels per side. The TMU supports all six minification filters independently
+of the two magnification filters. A mip filter requires matching levels down
+to 1×1 or the last immutable level (at most 11 levels including the base).
+Cube maps need all six faces. The shader divides the direction by its largest
+absolute component, then issues R, T and S writes. A cube lookup consumes
+three uniform words and a 2D lookup consumes two. Array and volume samplers
+stay on the scalar path.
+
+A single tiled atlas shared by the driver grows from 256 KiB up to 12 MiB
+on demand. The frontend still charges source images to the context quota.
+The base of each face starts at a 4 KiB boundary, with smaller levels stored
+before it in reverse order and padded to power-of-two dimensions (AG100-R,
+pp. 40–45). A 512×512 RGBA cube with all levels takes slightly more than
+8 MiB after alignment. Repeated bindings with the same layout share pages.
+Each face and level has its own cached revision. The driver can patch dirty
+2D base-level microtiles. Missing levels, excessive padded size or allocation
+failure leave the scalar evaluator available. `webgltest texnative` checks
+a 320×240 base, differently coloured mips, all six min filters and cube faces.
+On hardware it requires six native draws. QEMU checks level zero only.
+
+Limits include eight scalar attributes, eight scalar interpolants, 512 instructions
 and 128 uniform words per stage. Unsupported programs (including fragment
 coordinate reads) and unsupported state use the CPU stage evaluator. On
 hardware the reference path still uses V3D for coverage.
@@ -271,7 +338,9 @@ The [Web requirements](../TINYGL_API_CANDIDATES.md#requirement-checklist)
 are frontend experiments. They do not enable a WebGL context in the browser.
 
 * Use `cz_gl_set_limits(ctx, bytes, objects)` before the first upload.
-  Dynamic GL payloads have an 8 MiB ceiling per context. Replacement storage
+  Dynamic GL payloads default to 8 MiB. ELF contexts keep that ceiling.
+  Kernel callers can request up to 64 MiB via cz_gl_set_limits. Reservations
+  beyond 8 MiB share a 56 MiB pool across live contexts. Replacement storage
   must fit while the original is still live. Fixed context storage, display,
   vertex queue, worker stacks and shared driver scratch are separate.
   The object budget counts buffers, VAOs, textures, shaders, programs, FBOs and

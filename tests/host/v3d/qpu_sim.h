@@ -50,6 +50,8 @@ typedef struct {
     uint32_t        dst[16];        /* the tile buffer's colours (TLB colour load) */
     /* one TMU lookup of 16 lanes with the two configuration words */
     void          (*tmu)(void *ctx, const float s[16], const float t[16], const uint32_t p[2], uint32_t out[16]);
+    void          (*cube)(void *ctx, const float s[16], const float t[16], const float r[16],
+                          const uint32_t p[3], uint32_t out[16]);
     void           *tmu_ctx;
     /* outputs */
     uint32_t        vpm[64][16];    /* VPM rows: the inputs, then what was written */
@@ -112,8 +114,8 @@ static inline int qsim_run_perf(qsim_t *s, uint64_t max_instructions, qperf_t *p
     s->color_writes = s->depth_writes = s->vpm_early = 0;
     s->color_mask = s->depth_mask = 0;
     int have_sb = 0, tmu_t = 0, tmu_due = 0, tmu_head = 0;
-    float tmu_tv[16] = {0};
-    uint32_t tmu_p[2] = {0}, tmu_out[2][16];
+    float tmu_tv[16] = {0}, tmu_rv[16] = {0};
+    uint32_t tmu_p[3] = {0}, tmu_out[2][16];
     uint64_t vr_ready = 0;
     int vary_at = -1;
     s->instructions = 0;
@@ -394,17 +396,21 @@ static inline int qsim_run_perf(qsim_t *s, uint64_t max_instructions, qperf_t *p
             if (qsim_cond(cond, 0, 0) < 0)
                 QSIM_FAIL("pc %u: condition %u not modelled", pc, cond);
             const int to_a = pipe == 0 ? !ws : ws;
-            if (waddr == 56u || waddr == 57u) {             /* TMU0 S, T: each takes a uniform */
-                if (cond != 1u || now < unif_ready || unif_pos >= s->unif_words || !s->tmu)
+            if (waddr >= 56u && waddr <= 58u) { /* TMU0 (R), T, S */
+                if (cond != 1u || now < unif_ready || unif_pos >= s->unif_words ||
+                    ((waddr == 58u || tmu_t >= 2) ? !s->cube : !s->tmu))
                     QSIM_FAIL("pc %u: TMU write under a condition, past the uniforms, or no texture", pc);
-                if ((waddr == 57u) == (tmu_t != 0) || tmu_due >= 2)
+                if ((waddr == 58u && tmu_t) || ((waddr == 56u) != !!(tmu_t & 1)) || tmu_due >= 2)
                     QSIM_FAIL("pc %u: TMU coordinates out of order", pc);
-                tmu_p[tmu_t] = s->unif[unif_pos++];
+                tmu_p[tmu_t / 2 + (tmu_t & 1)] = s->unif[unif_pos++];
                 float c[16];
                 for (int l = 0; l < 16; l++) c[l] = res[l].f;
-                if (waddr == 57u) { memcpy(tmu_tv, c, sizeof(c)); tmu_t = 1; }
+                if (waddr == 58u) { memcpy(tmu_rv, c, sizeof(c)); tmu_t = 2; }
+                else if (waddr == 57u) { memcpy(tmu_tv, c, sizeof(c)); tmu_t++; }
                 else {
-                    s->tmu(s->tmu_ctx, c, tmu_tv, tmu_p, tmu_out[(tmu_head + tmu_due) & 1]);
+                    uint32_t *result = tmu_out[(tmu_head + tmu_due) & 1];
+                    if (tmu_t == 3) s->cube(s->tmu_ctx, c, tmu_tv, tmu_rv, tmu_p, result);
+                    else s->tmu(s->tmu_ctx, c, tmu_tv, tmu_p, result);
                     tmu_t = 0;
                     tmu_due++;
                 }

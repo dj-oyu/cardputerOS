@@ -93,6 +93,35 @@ static void material_sample(void *ctx, const float s[16], const float t[16],
     }
 }
 
+static void cube_sample(void *ctx, const float s[16], const float t[16], const float r[16],
+                        const uint32_t params[3], uint32_t out[16])
+{
+    assert(params[0] == 8 && params[1] == 9 && params[2] == 10);
+    for (int i = 0; i < 16; ++i) {
+        assert(s[i] == i / 16.f && t[i] == -.5f && r[i] == 1.f);
+        out[i] = 0xff123456;
+    }
+    ++*(int *)ctx;
+}
+
+static void cube_lookup(void)
+{
+    sl_native_t n = {.vary=1};
+    sl_stage_t stage = {0};
+    sl_prog_t *p = compile("uniform samplerCube sky; varying float u;"
+        "void main(){gl_FragColor=textureCube(sky, vec3(u,-2.,4.));}", &stage);
+    assert(sl_native_fragment(p, &stage, (u8[]){0}, &n));
+    assert(n.fs.count == 3 && n.fs.input[0] == SL_NATIVE_TEX0 &&
+           n.fs.input[1] == SL_NATIVE_TEX1 && n.fs.input[2] == SL_NATIVE_CUBE_STRIDE);
+    int calls = 0;
+    qsim_t q = {.cube=cube_sample, .tmu_ctx=&calls, .unif=(u32[]){8,9,10}};
+    for (int i = 0; i < 16; ++i) q.vary[0][i] = i / 4.f;
+    run(&q, &n);
+    assert(calls == 1 && q.color_mask == 0xffff);
+    for (int i = 0; i < 16; ++i) assert(q.color[i] == 0xff123456);
+    sl_free(p);
+}
+
 static void materials(void)
 {
     sl_stage_t s = {0};
@@ -163,6 +192,7 @@ static void arithmetic(void)
 int main(void)
 {
     arithmetic();
+    cube_lookup();
     materials();
     bench_cases();
     sl_native_t n = {.vary = 4};

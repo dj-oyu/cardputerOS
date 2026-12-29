@@ -4,7 +4,19 @@ enum { GL_PAYLOAD_LIMIT = 8 * 1024 * 1024 };
 void cz_gl_set_limits(cz_gl_ctx_t *c, size_t bytes, u32 objects)
 {
     if (!c || c->worker) return;
-    c->max_bytes = CZ_MIN(bytes, (size_t)GL_PAYLOAD_LIMIT);
+    size_t ceiling = GL_PAYLOAD_LIMIT;
+#ifndef CZ_USER_LIB
+    /* Reserve extensions at configuration time. Lowering a limit cannot
+     * release a reservation still occupied by live objects. */
+    ceiling = 64u * 1024 * 1024;
+    for (cz_gl_ctx_t *p = contexts; p; p = p->next) {
+        if (p == c) continue;
+        size_t n = CZ_MAX(p->used_bytes, p->max_bytes);
+        if (n > GL_PAYLOAD_LIMIT)
+            ceiling -= CZ_MIN(n - GL_PAYLOAD_LIMIT, ceiling - GL_PAYLOAD_LIMIT);
+    }
+#endif
+    c->max_bytes = CZ_MIN(bytes, ceiling);
     c->max_objects = objects;
 }
 
@@ -12,6 +24,8 @@ static bool gl_objects_available_for(cz_gl_ctx_t *c, unsigned n)
 {
     if (c->max_objects == ~0u) return true;
     unsigned live = 0;
+    for (int i = 1; i <= TEX_COUNT; i++) live += !!c->texture.samplers[i];
+    for (int i = 1; i <= ARR_VAOS; i++) live += c->arrays.feedback[i].live;
     for (unsigned i = 0; i < CZ_ARRAY_SIZE(c->markers); ++i) live += !!c->markers[i].name;
     for (int i = 1; i <= ARR_VAOS; i++) live += !!c->arrays.vaos[i];
     for (int i = 0; i < ARR_BUFFERS; i++) live += !!c->arrays.pool[i].name;

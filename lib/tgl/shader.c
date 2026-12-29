@@ -27,7 +27,7 @@ enum { MAX_TOK = 24000, MAX_INS = 12000, MAX_SLOT = 2048, MAX_VAR = 256, MAX_LEV
        MAX_PARAM = 12, MAX_MACRO = 96, MAX_TRIPS = 1024, SAVE_WORDS = 40000, UNROLL = 160, SKIP_FROM = 30, FLAT_MOST = 4000,
        MAX_STRUCT = 24, MAX_FIELD = 16, MAX_COMPS = 32, MAX_ELEMS = 64, FREE_TRIPS = 128 };
 enum { T_END, T_ID, T_NUM, T_INT, T_OP };
-enum { B_VOID, B_FLOAT, B_INT, B_BOOL, B_STRUCT, B_SAMPLER, B_CUBE };       /* a sampler: a constant, its texture's number */
+enum { B_VOID, B_FLOAT, B_INT, B_BOOL, B_STRUCT, B_SAMPLER, B_CUBE, B_VOLUME, B_ARRAY };       /* a sampler: a constant, its texture's number */
 
 #ifdef CZ_SELFTEST_TGL
 int sl_unroll = UNROLL;                         /* the tests want both ways   */
@@ -58,6 +58,8 @@ typedef struct {
     sl_guard_t *guards;
     u32 *nguards;
     int forced;
+    const tok_t *instance[8];
+    i32 member_var[32];
     i32 varying_var[16];                       /* output variables of the vertex stage */
     const char *src;
     jmp_buf jump;
@@ -557,18 +559,21 @@ static const char *tname(type_t t)
 {
     static const char *const v[3][5] = { { "", "float", "vec2", "vec3", "vec4" }, { "", "int", "ivec2", "ivec3", "ivec4" }, { "", "bool", "bvec2", "bvec3", "bvec4" } };
     static const char *const m[5] = { "", "", "mat2", "mat3", "mat4" };
-    return t.base == B_VOID ? "void" : t.base == B_CUBE ? "samplerCube" : t.base == B_SAMPLER ? "sampler2D" : t.base == B_STRUCT ? "a struct" : t.cols > 1 ? m[t.cols] : v[t.base - B_FLOAT][t.rows];
+    return t.base == B_VOID ? "void" : t.base == B_VOLUME ? "sampler3D" : t.base == B_ARRAY ? "sampler2DArray" : t.base == B_CUBE ? "samplerCube" : t.base == B_SAMPLER ? "sampler2D" : t.base == B_STRUCT ? "a struct" : t.cols > 1 ? m[t.cols] : v[t.base - B_FLOAT][t.rows];
 }
 static bool type_of(const sl_t *c, const tok_t *t, type_t *out)
 {
     static const struct { const char *n; type_t t; } names[] = {
         { "void", { B_VOID, 0, 0 } }, { "float", { B_FLOAT, 1, 1 } }, { "int", { B_INT, 1, 1 } }, { "uint", { B_INT, 1, 1 } }, { "bool", { B_BOOL, 1, 1 } },
         { "vec2", { B_FLOAT, 1, 2 } }, { "vec3", { B_FLOAT, 1, 3 } }, { "vec4", { B_FLOAT, 1, 4 } },
+        { "uvec2", { B_INT, 1, 2 } }, { "uvec3", { B_INT, 1, 3 } }, { "uvec4", { B_INT, 1, 4 } },
         { "ivec2", { B_INT, 1, 2 } }, { "ivec3", { B_INT, 1, 3 } }, { "ivec4", { B_INT, 1, 4 } },
         { "mat2", { B_FLOAT, 2, 2 } }, { "mat3", { B_FLOAT, 3, 3 } }, { "mat4", { B_FLOAT, 4, 4 } },
         { "sampler2D", { B_SAMPLER, 1, 1 } },
     };
     if (t->kind != T_ID) return false;
+    if (c->stage && eq(t, "sampler3D")) { *out = (type_t){B_VOLUME,1,1}; return true; }
+    if (c->stage && eq(t, "sampler2DArray")) { *out = (type_t){B_ARRAY,1,1}; return true; }
     if (c->stage && eq(t, "samplerCube")) { *out = (type_t){B_CUBE,1,1}; return true; }
     for (u32 i = 0; i < CZ_ARRAY_SIZE(names); i++) if (eq(t, names[i].n)) { *out = names[i].t; return true; }
     for (i32 i = 0; i < c->nst; i++) if (c->st[i].len == t->len && !memcmp(c->st[i].s, t->s, t->len)) {
@@ -1115,9 +1120,9 @@ static val_t element(sl_t *c, i32 var, const tok_t *name)       /* after the nam
 static val_t of_texture(sl_t *c, const tok_t *t, val_t *a, int n)
 {
     const bool fetch = eq(t, "texelFetch"), size = eq(t, "textureSize"), read = eq(t, "texture") || eq(t, "texture2D");
-    bool cube = eq(t, "textureCube") || (n && a[0].t.base == B_CUBE && eq(t, "texture"));
+    bool cube = eq(t, "textureCube") || (n && a[0].t.base >= B_CUBE && eq(t, "texture"));
     if (!cube && !fetch && !size && !read) fail_on(c, t, "there is no %.*s(): use texture(), texelFetch() or textureSize()", t->len, t->s);
-    if (!n || a[0].t.base != (cube ? B_CUBE : B_SAMPLER)) fail_on(c, t, "%.*s() takes a sampler2D first", t->len, t->s);
+    if (!n || (cube ? a[0].t.base < B_CUBE : a[0].t.base != B_SAMPLER)) fail_on(c, t, "%.*s() takes a sampler2D first", t->len, t->s);
     if (a[0].c[0] >= 0) fail_on(c, t, "which texture must not depend on the pixel: read both and choose");
     const u32 unit = (u32)num(c, a[0].c[0]);
     const type_t vec4 = { B_FLOAT, 1, 4 }, vec2 = { B_FLOAT, 1, 2 }, ivec2 = { B_INT, 1, 2 };
@@ -1152,7 +1157,20 @@ static val_t named_with(sl_t *c, val_t *a)
     }
     if (eq(t, "true") || eq(t, "false")) { next(c); return truth((mask_t){ kbits(c, eq(t, "true") ? ~0u : 0), SL_ZC }); }
     if (!eq(t + 1, "(")) {
-        const i32 i = find_var(c, t);
+        i32 i = find_var(c, t);
+        if (i < 0 && c->stage && eq(t + 1, ".")) {
+            for (u32 j = 0; j < c->stage->nblock; ++j) {
+                const tok_t *inst = c->instance[j];
+                if (!inst || t->len != inst->len || memcmp(t->s, inst->s, t->len)) continue;
+                next(c);
+                next(c);
+                const sl_block_t *block = &c->stage->block[j];
+                for (u32 m = block->first; m < block->first + block->count; ++m)
+                    if (eq(PEEK, c->stage->uniform[m].name)) i = c->member_var[m];
+                if (i < 0) fail(c, "unknown uniform block member");
+                break;
+            }
+        }
         if (i < 0) {
             if (t->len > 8 && !memcmp(t->s, "iChannel", 8)) fail(c, "%.*s is not available; there are iChannel0 to iChannel3 and textureSize(iChannel0, 0)", t->len, t->s);
             if (eq(t, "iDate")) fail(c, "%.*s is not available; there are iTime, iResolution and iFrame", t->len, t->s);
@@ -1191,7 +1209,16 @@ static val_t named_with(sl_t *c, val_t *a)
     }
     if ((t->len >= 7 && !memcmp(t->s, "texture", 7)) || (t->len >= 5 && !memcmp(t->s, "texel", 5))) return of_texture(c, t, a, n);
     if (t->len > 11 && !memcmp(t->s, "floatBits", 9)) fail_on(c, t, "numbers have no bits here; for noise use fract(sin(dot(p, vec2(12.9, 78.2))) * 43758.5)");
-    if (eq(t, "dFdx") || eq(t, "dFdy") || eq(t, "fwidth")) fail_on(c, t, "%.*s is not available: use 1.0 / iResolution.y as the size of a pixel", t->len, t->s);
+    if (eq(t, "dFdx") || eq(t, "dFdy") || eq(t, "fwidth")) {
+        if (!c->stage || c->stage->vertex || n != 1 || a[0].t.base != B_FLOAT || a[0].t.cols != 1)
+            fail_on(c, t, "derivatives require a fragment float or vector");
+        c->stage->derivatives = true;
+        val_t r = val(a[0].t);
+        int axis = eq(t, "dFdx") ? 0 : eq(t, "dFdy") ? 1 : 2;
+        for (int i = 0; i < r.t.rows; ++i)
+            r.c[i] = value(c, SL_DERIV, axis, a[0].c[i], 0, 0);
+        return r;
+    }
     fail_on(c, t, "there is no function %.*s", t->len, t->s);
 }
 
@@ -1481,7 +1508,7 @@ static void past(sl_t *c, const char *open, const char *shut)        /* to the b
 }
 
 /* [N], or [] = -1: as many as there are values. */
-static i32 array_size(sl_t *c)
+static i32 array_limit(sl_t *c, int limit)
 {
     want(c, "[");
     if (take(c, "]")) return -1;
@@ -1490,9 +1517,14 @@ static i32 array_size(sl_t *c)
     want(c, "]");
     if (n.t.base != B_INT || comps(n.t) != 1 || n.c[0] >= 0) fail_on(c, t, "the size of an array is a constant int");
     const float f = num(c, n.c[0]);
-    if (!(f >= 1 && f <= MAX_ELEMS)) fail_on(c, t, "an array has 1 to %d elements", MAX_ELEMS);
+    if (!(f >= 1 && f <= limit)) fail_on(c, t, "an array has 1 to %d elements", limit);
     if (is(c, "[")) fail(c, "no arrays of arrays: use one and compute the index");
     return (i32)f;
+}
+static i32 array_size(sl_t *c) { return array_limit(c, MAX_ELEMS); }
+static int uniform_limit(const sl_t *c)
+{
+    return c->stage && c->stage->vertex ? SL_VERTEX_UNIFORMS : SL_MAX_UNIFORMS;
 }
 /* name[elems], after its =: type[N](a, b, ...) or { a, b, ... } */
 static void array(sl_t *c, const tok_t *name, type_t t, i32 elems, bool ro, bool set)
@@ -2037,7 +2069,7 @@ static void stage_field(sl_t *c, sl_field_t *f, const tok_t *name, type_t t, u32
     f->offset = offset;
     f->count = (u32)CZ_MAX(elems, 1);
     f->is_array = elems != 0;
-    if (t.base >= B_SAMPLER) f->type = t.base == B_CUBE ? 0x8b60 : 0x8b5e;
+    if (t.base >= B_SAMPLER) f->type = t.base == B_VOLUME ? 0x8b5f : t.base == B_ARRAY ? 0x8dc1 : t.base == B_CUBE ? 0x8b60 : 0x8b5e;
     else if (t.base == B_BOOL) f->type = 0x8b56;
     else if (t.base == B_INT) f->type = t.rows == 1 ? 0x1404 : 0x8b53 + t.rows - 2;
     else if (t.base != B_FLOAT) fail_on(c, name, "unsupported shader interface type");
@@ -2045,7 +2077,7 @@ static void stage_field(sl_t *c, sl_field_t *f, const tok_t *name, type_t t, u32
     else f->type = t.rows == 1 ? 0x1406 : 0x8b50 + t.rows - 2;
 }
 
-static void stage_io(sl_t *c)
+static void stage_io(sl_t *c, int location)
 {
     sl_stage_t *s = c->stage;
     const bool attr = is(c, "attribute") || (s->vertex && is(c, "in"));
@@ -2054,8 +2086,8 @@ static void stage_io(sl_t *c)
     bool ro = false;
     qualifiers(c, &ro);
     type_t t;
-    if (ro || !type_of(c, PEEK, &t) || t.base != B_FLOAT || t.cols != 1)
-        fail(c, "an attribute or varying must be float or vec2..4");
+    if (ro || !type_of(c, PEEK, &t) || t.base != B_FLOAT || (!attr && t.cols != 1))
+        fail(c, "expected float, vec2..4 or a matrix attribute");
     next(c);
     do {
         const tok_t *name = PEEK;
@@ -2065,7 +2097,7 @@ static void stage_io(sl_t *c)
         if (attr && is(c, "[")) fail_on(c, name, "an attribute cannot be an array");
         const i32 elems = is(c, "[") ? array_size(c) : 0;
         if (elems < 0) fail_on(c, name, "a varying array needs a size");
-        const u32 width = t.rows * (u32)CZ_MAX(elems, 1);
+        const u32 width = comps(t) * (u32)CZ_MAX(elems, 1);
         u32 *slots = attr ? &s->attr_slots : &s->vary_slots;
         if (*slots + width > CZ_ARRAY_SIZE(s->outputs) ||
             (attr ? s->nattr == CZ_ARRAY_SIZE(s->attr) : s->nvary == CZ_ARRAY_SIZE(s->vary)))
@@ -2077,6 +2109,12 @@ static void stage_io(sl_t *c)
             c->slot[c->v[var].slot + j] = add(c, SL_VARY, 0, c->nv++, 4 + *slots + j, 0, 0)->d;
         sl_field_t *f = attr ? &s->attr[s->nattr++] : &s->vary[s->nvary++];
         stage_field(c, f, name, t, *slots, elems);
+        if (location >= 0) {
+            if (!attr || location + t.cols > (int)CZ_ARRAY_SIZE(s->attr))
+                fail_on(c, name, "invalid attribute location");
+            f->location_plus_one = (u8)(location + 1);
+            location += t.cols;
+        }
         *slots += width;
     } while (take(c, ","));
     want(c, ";");
@@ -2095,6 +2133,73 @@ static void sketch_inputs(sl_t *c)
     for (int i = 0; i < 4; i++) none.c[i] = KF(0);
     builtin_var(c, "iMouse", none);
     builtin_var(c, "iTimeDelta", scalar(KF(1 / 30.)));
+}
+
+/* A block retains its std140 layout for uploads. The evaluators see only
+ * the same packed scalar slots as ordinary uniforms. */
+static void stage_block(sl_t *c)
+{
+    sl_stage_t *s = c->stage;
+    unsigned idx = s->nblock;
+    if (idx >= CZ_ARRAY_SIZE(s->block)) fail(c, "too many uniform blocks");
+    sl_block_t *b = &s->block[idx];
+    if (PEEK->len >= sizeof(b->name)) fail(c, "block name too long");
+    for (u32 j = 0; j < idx; j++)
+        if (eq(PEEK, s->block[j].name)) fail(c, "duplicate uniform block");
+    memcpy(b->name, PEEK->s, PEEK->len);
+    next(c);
+    want(c, "{");
+    b->first = s->nuniform;
+    while (!take(c, "}")) {
+        bool ro = true;
+        qualifiers(c, &ro);
+        type_t t;
+        bool uns = PEEK->kind == T_ID && *PEEK->s == 'u';
+        if (!type_of(c, PEEK, &t) || !t.base || t.base >= B_STRUCT)
+            fail(c, "unsupported block member type");
+        next(c);
+        do {
+            const tok_t *name = PEEK;
+            if (name->kind != T_ID) fail(c, "expected block member name");
+            if (s->nuniform == CZ_ARRAY_SIZE(s->uniform)) fail(c, "too many uniforms");
+            for (unsigned j = b->first; j < s->nuniform; j++)
+                if (eq(name, s->uniform[j].name)) fail(c, "duplicate uniform block member");
+            next(c);
+            int elems = is(c, "[") ? array_limit(c, uniform_limit(c)) : 0;
+            int width = comps(t) * CZ_MAX(1, elems);
+            if (elems < 0 || c->user + width > (u32)uniform_limit(c))
+                fail(c, "too many uniform words");
+            sl_field_t *f = &s->uniform[s->nuniform];
+            stage_field(c, f, name, t, c->user, elems);
+            if (uns) f->type = t.rows == 1 ? 0x1405 : 0x8dc6 + t.rows - 2;
+            u32 align = elems || t.cols > 1 || t.rows >= 3 ? 4 : t.rows;
+            f->block_word = (b->words + align - 1) & ~(align - 1);
+            b->words = f->block_word + (elems || t.cols > 1 ? 4 * t.cols * f->count : t.rows);
+            int var = declare_array(c, NULL, t, elems, 0, true);
+            c->member_var[s->nuniform++] = var;
+            for (int n = 0; n < width; n++)
+                c->slot[c->v[var].slot + n] = add(c, SL_UNIF, 0, c->nv++, (i32)c->user++, 0, 0)->d;
+            ++b->count;
+        } while (take(c, ","));
+        want(c, ";");
+    }
+    if (!b->count) fail(c, "empty uniform block");
+    b->words = (b->words + 3u) & ~3u;
+    if (PEEK->kind == T_ID) {
+        if (find_var(c, PEEK) >= 0) fail(c, "duplicate block instance");
+        c->instance[idx] = PEEK;
+        next(c);
+    } else {
+        for (u32 j = b->first; j < s->nuniform; j++) {
+            var_t *v = &c->v[c->member_var[j]];
+            tok_t member = {.s=s->uniform[j].name, .len=(u16)strlen(s->uniform[j].name)};
+            if (find_var(c, &member) >= 0) fail(c, "duplicate block member");
+            v->s = member.s;
+            v->len = member.len;
+        }
+    }
+    want(c, ";");
+    ++s->nblock;
 }
 
 static void program(sl_t *c)
@@ -2128,6 +2233,12 @@ static void program(sl_t *c)
         bool ro = true;
         type_t t;
         qualifiers(c, &ro);
+        if (stage && PEEK->kind == T_ID && eq(PEEK + 1, "{")) {
+            stage_block(c);
+            i = c->pos - 1;
+            continue;
+        }
+        bool uns = PEEK->kind == T_ID && *PEEK->s == 'u';
         if (!type_of(c, PEEK, &t) || !t.base || (!stage && t.base == B_BOOL)) {
             if (PEEK->len >= 7 && !memcmp(PEEK->s, "sampler", 7)) fail(c, "only sampler2D");
             if (stage) fail(c, "unsupported GLSL uniform type");
@@ -2138,7 +2249,7 @@ static void program(sl_t *c)
             const tok_t *name = PEEK;
             if (name->kind != T_ID) fail(c, "a name expected before '%.*s'", name->len, name->s);
             next(c);
-            const i32 elems = is(c, "[") ? array_size(c) : 0;
+            const i32 elems = is(c, "[") ? array_limit(c, uniform_limit(c)) : 0;
             if (elems < 0) fail(c, "the size of the array is missing");
             if (find_var(c, name) >= 0) {       /* a built-in one, as on Shadertoy */
                 if (find_var(c, name) >= builtin_vars) fail(c, "%.*s is declared twice", name->len, name->s);
@@ -2149,22 +2260,35 @@ static void program(sl_t *c)
                 if (stage->nuniform == CZ_ARRAY_SIZE(stage->uniform)) fail_on(c, name, "too many uniforms");
                 stage_field(c, &stage->uniform[stage->nuniform++], name, t,
                             t.base >= B_SAMPLER ? (u32)samplers : c->user, elems);
-                if (t.base == B_CUBE) stage->cube_mask |= 1u << samplers;
-                if (t.base >= B_SAMPLER) stage->nsampler++;
+                if (uns && t.base == B_INT)
+                    stage->uniform[stage->nuniform-1].type = t.rows == 1 ? 0x1405 : 0x8dc6 + t.rows - 2;
             }
             if (t.base >= B_SAMPLER) {
-                if (elems) fail(c, "no arrays of samplers");
+                if (elems && !stage) fail(c, "no arrays of samplers");
                 if (toys) fail(c, "either iChannel0 to iChannel3 or names of your own");
                 const int limit = stage ? SL_STAGE_UNITS : SL_UNITS;
-                if (samplers == limit) fail(c, "at most %d textures", limit);
-                val_t s = val(t);
-                s.c[0] = KF(samplers);
-                set_var(c, declare(c, name, t, 0, true), s);
-                const val_t wh = input(c, SL_UNIF, SL_U_TEX + 2 * (u32)samplers, (type_t){ B_INT, 1, 2 });
-                c->texsize[samplers][0] = wh.c[0]; c->texsize[samplers++][1] = wh.c[1];
+                const int count = CZ_MAX(elems, 1);
+                if (count > limit - samplers) fail(c, "at most %d textures", limit);
+                /* Every element has a compile-time sampler slot. glUniform1iv
+                 * remaps the slots to texture units without recompilation.
+                 * Texture loops are already expanded in loop(). */
+                const i32 var = declare_array(c, name, t, elems, 0, true);
+                for (int i = 0; i < count; ++i, ++samplers) {
+                    if (stage) {
+                        if (t.base == B_VOLUME) stage->volume_mask |= 1u << samplers;
+                        if (t.base == B_ARRAY) stage->array_mask |= 1u << samplers;
+                        if (t.base == B_CUBE) stage->cube_mask |= 1u << samplers;
+                        ++stage->nsampler;
+                    }
+                    c->slot[c->v[var].slot + i] = KF(samplers);
+                    const val_t wh = input(c, SL_UNIF, SL_U_TEX + 2 * (u32)samplers, (type_t){ B_INT, 1, 2 });
+                    c->texsize[samplers][0] = wh.c[0];
+                    c->texsize[samplers][1] = wh.c[1];
+                }
                 continue;
             }
-            if (c->user + (u32)(comps(t) * CZ_MAX(elems, 1)) > SL_MAX_UNIFORMS) fail(c, "more than %d floats of uniforms", SL_MAX_UNIFORMS);
+            if (c->user + (u32)(comps(t) * CZ_MAX(elems, 1)) > (u32)uniform_limit(c))
+                fail(c, "more than %d floats of uniforms", uniform_limit(c));
             const i32 u = declare_array(c, name, t, elems, 0, true);
             for (i32 i = 0; i < comps(t) * CZ_MAX(elems, 1); i++) c->slot[c->v[u].slot + i] = add(c, SL_UNIF, 0, c->nv++, (i32)c->user++, 0, 0)->d;
         } while (is(c, ","));
@@ -2193,6 +2317,7 @@ static void program(sl_t *c)
             break;
         }
     }
+    bool declared_output = false;
     c->dead = declare(c, NULL, t_float, 0, false);
     c->nglobal = c->nvar;
     c->pos = 0;
@@ -2200,11 +2325,34 @@ static void program(sl_t *c)
         bool ro = false;
         type_t t;
         if (take(c, ";")) continue;
-        if (take(c, "uniform")) { while (!take(c, ";")) next(c); continue; }
         if (take(c, "precision")) { while (PEEK->kind != T_END && !take(c, ";")) next(c); continue; }
-        if (take(c, "layout")) { want(c, "("); past(c, "(", ")"); continue; }
+        int location = -1;
+        if (take(c, "layout")) {
+            want(c, "(");
+            if (stage && take(c, "location")) {
+                want(c, "=");
+                if (PEEK->kind != T_INT || !(PEEK->f >= 0 && PEEK->f < 8))
+                    fail(c, "invalid layout location");
+                location = (int)PEEK->f;
+                next(c);
+                want(c, ")");
+                if (!vertex && (location != 0 || !is(c, "out")))
+                    fail(c, "only fragment output 0 is available");
+            } else if (stage) {
+                want(c, "std140");
+                want(c, ")");
+                if (!is(c, "uniform")) fail(c, "std140 requires a uniform block");
+            } else past(c, "(", ")");
+        }
+        if (take(c, "uniform")) {
+            while (!take(c, ";")) {
+                if (take(c, "{")) past(c, "{", "}");
+                else next(c);
+            }
+            continue;
+        }
         if (stage && (is(c, "varying") || is(c, "in") || is(c, "attribute") || (vertex && is(c, "out")))) {
-            stage_io(c);
+            stage_io(c, location);
             continue;
         }
         if (is(c, "varying") || is(c, "in") || is(c, "attribute")) fail(c, "nothing comes from a vertex shader: use gl_FragCoord.xy / iResolution.xy");
@@ -2217,6 +2365,8 @@ static void program(sl_t *c)
         const tok_t *name = PEEK;
         if (name->kind == T_ID && eq(name + 1, "(")) { next(c); next(c); function(c, t, name); continue; }
         if (out) {
+            if (stage && declared_output) fail(c, "only one fragment output is available");
+            declared_output = true;
             if (name->kind != T_ID || t.base != B_FLOAT || t.cols != 1 || t.rows < 3) fail(c, "the output is a vec4");
             next(c);
             want(c, ";");
@@ -2294,7 +2444,7 @@ static void finish(sl_t *c, sl_prog_t *p)
     p->nv = (u32)c->nv;
 #ifndef CZ_USER_LIB
     /* Only the QPU backend needs extra constants to round texture lookups. */
-    for (i32 i = 0; i < c->n; i++) if (c->ins[i].op == SL_TEX) { for (u32 j = 0; j < SL_ROUND_K; j++) (void)KF(sl_round_k[j]); break; }
+    for (i32 i = 0; i < c->n; i++) if (c->ins[i].op == SL_TEX || c->ins[i].op == SL_CUBE) { for (u32 j = 0; j < SL_ROUND_K; j++) (void)KF(sl_round_k[j]); break; }
 #endif
     p->nk = (u32)c->nk;
     p->uniforms = c->user;
@@ -2305,7 +2455,9 @@ static void finish(sl_t *c, sl_prog_t *p)
     memcpy(p->raw, c->ins, (size_t)c->n * sizeof(*p->raw));
     memcpy(p->ins, c->ins, (size_t)c->n * sizeof(*p->ins));
     memcpy(p->k, c->k, (size_t)c->nk * sizeof(*p->k));
-    sl_lists(p);
+    /* Wide vertex uniforms are addressed directly by the scalar IR.
+     * Never pack them into the fixed-size, byte-indexed sketch stream. */
+    if (p->uniforms <= SL_MAX_UNIFORMS) sl_lists(p);
 }
 
 #if (!__STDC_HOSTED__ && !defined(CZ_USER_LIB)) || defined(SL_CACHE_TEST)

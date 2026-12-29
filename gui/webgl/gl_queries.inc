@@ -137,16 +137,20 @@ static void tex_parameter_query(int target, int pname, int *iv, float *fv)
 {
     if (!outside()) return;
     if (!iv && !fv) return gl_error(GL_INVALID_VALUE);
-    if (target != GL_TEXTURE_2D && target != GL_TEXTURE_CUBE_MAP) return gl_error(GL_INVALID_ENUM);
     gl_texture_t *t = &g_ctx->texture;
-    unsigned name = target == GL_TEXTURE_2D ? t->bound[t->active] : t->cube_bound[t->active];
-    if (target == GL_TEXTURE_CUBE_MAP && !name) return gl_error(GL_INVALID_OPERATION);
+    unsigned *bound = tex_binding(t, target);
+    if (!bound) return gl_error(GL_INVALID_ENUM);
+    unsigned name = bound[t->active];
+    if (target != GL_TEXTURE_2D && !name) return gl_error(GL_INVALID_OPERATION);
     const gl_texobj_t *obj = &t->obj[name];
     int value;
     switch (pname) {
     case GL_TEXTURE_MIN_FILTER: value = obj->min; break;
     case GL_TEXTURE_MAG_FILTER: value = obj->mag; break;
     case GL_TEXTURE_WRAP_S: value = obj->wrap_s; break;
+    case GL_TEXTURE_IMMUTABLE_FORMAT: value = obj->immutable != 0; break;
+    case GL_TEXTURE_IMMUTABLE_LEVELS: value = obj->immutable; break;
+    case GL_TEXTURE_WRAP_R: value = obj->wrap_r; break;
     case GL_TEXTURE_WRAP_T: value = obj->wrap_t; break;
     default: return gl_error(GL_INVALID_ENUM);
     }
