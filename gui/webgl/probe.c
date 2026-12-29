@@ -133,6 +133,9 @@ static int check_program(cz_tty_t *tty, cz_gl_ctx_t *ctx)
 #include "probe_samplers.inc"
 #include "probe_uniforms.inc"
 #include "probe_float.inc"
+#include "probe_uint.inc"
+#include "probe_mrt.inc"
+#include "probe_formats.inc"
 #include "probe_passes.inc"
 
 static int webgl_test(cz_tty_t *tty, int argc, char **argv)
@@ -165,6 +168,9 @@ static int webgl_test(cz_tty_t *tty, int argc, char **argv)
         else if (!strcmp(argv[1], "samplers")) probe = probe_samplers;
         else if (!strcmp(argv[1], "uniforms")) probe = probe_uniforms;
         else if (!strcmp(argv[1], "float")) probe = probe_float;
+        else if (!strcmp(argv[1], "uint")) probe = probe_uint;
+        else if (!strcmp(argv[1], "mrt")) probe = probe_mrt;
+        else if (!strcmp(argv[1], "formats")) probe = probe_formats;
         else if (!strcmp(argv[1], "storage")) probe = probe_storage;
         else return 2;
     } else if (argc != 1 && !materials && !passes && !es && !budget) return 2;
@@ -178,4 +184,4 @@ static int webgl_test(cz_tty_t *tty, int argc, char **argv)
                   stage || error ? "FAIL" : "PASS",stage,error);
     return !!(stage || error);
 }
-CZ_SHELL_CMD(webgltest, "webgltest [es|storage|float|uniforms|samplers|derivatives|budget|passes|texnative|arrays|materials|attachments|cube_map|instances|coverage|queries|resize|rgba|stride|cube|native|sweep|fast] - linked GLSL stages, texture, interpolation and discard", webgl_test);
+CZ_SHELL_CMD(webgltest, "webgltest [es|storage|formats|mrt|uint|float|uniforms|samplers|derivatives|budget|passes|texnative|arrays|materials|attachments|cube_map|instances|coverage|queries|resize|rgba|stride|cube|native|sweep|fast] - linked GLSL stages, texture, interpolation and discard", webgl_test);

@@ -364,6 +364,7 @@ static bool fullscreen_draw(unsigned first, unsigned count);
 #endif
 #include "gl_arrays.inc"
 #include "gl_shader.inc"
+#include "gl_blocks.inc"
 #include "gl_stream_layout.inc"
 #include "gl_envelope.inc"
 #ifndef CZ_USER_LIB

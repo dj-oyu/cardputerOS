@@ -42,6 +42,18 @@ static int probe_es(void)
     unsigned camera = glGetUniformBlockIndex(p, "Camera");
     if (camera == GL_INVALID_INDEX || glGetUniformLocation(p, "Camera.view") != -1) return 6;
     glUniformBlockBinding(p, camera, 1);
+    glGetActiveUniformBlockName(p, camera, sizeof name, NULL, name);
+    if (strcmp(name, "Camera")) return 15;
+    int bytes = 0, binding = 0, offsets[2] = {0}, strides[2] = {0};
+    unsigned members[3];
+    glGetUniformIndices(p, 3, (const char *[]){"Camera.view","Camera.offset","missing"}, members);
+    if (members[2] != GL_INVALID_INDEX) return 16;
+    glGetActiveUniformBlockiv(p, camera, GL_UNIFORM_BLOCK_DATA_SIZE, &bytes);
+    glGetActiveUniformBlockiv(p, camera, GL_UNIFORM_BLOCK_BINDING, &binding);
+    glGetActiveUniformsiv(p, 2, members, GL_UNIFORM_OFFSET, offsets);
+    glGetActiveUniformsiv(p, 2, members, GL_UNIFORM_MATRIX_STRIDE, strides);
+    if (bytes != 48 || binding != 1 || offsets[0] || offsets[1] != 32 ||
+        strides[0] != 16 || strides[1]) return 17;
     unsigned buffers[4];
     glGenBuffers(4, buffers);
     const float block[] = {1,0,99,99, 0,1,99,99, 0,.125f,99,99};
@@ -71,7 +83,17 @@ static int probe_es(void)
     glDisable(GL_CULL_FACE);
     glClearColor(0,0,0,1);
     glClear(GL_COLOR_BUFFER_BIT);
+    unsigned paused;
+    glGenTransformFeedbacks(1, &paused);
     glBeginTransformFeedback(GL_TRIANGLES);
+    glPauseTransformFeedback();
+    glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, paused);
+    int active = 1;
+    glGetIntegerv(GL_TRANSFORM_FEEDBACK_ACTIVE, &active);
+    if (active) return 18;
+    glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, 0);
+    glResumeTransformFeedback();
+    glDeleteTransformFeedbacks(1, &paused);
     glDrawArraysInstanced(GL_TRIANGLES, 0, 3, 2);
     glEndTransformFeedback();
     glGetBufferSubData(GL_TRANSFORM_FEEDBACK_BUFFER, 0, sizeof(result), result);

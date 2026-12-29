@@ -25,7 +25,8 @@ static bool web_batch(cz_gl_ctx_t *c, unsigned count)
     gl_texobj_t *tex = &c->texture.obj[c->texture.bound[unit]];
     const gl_sampler_t *sampler = tex_sampler(&c->texture, unit, tex);
     gl_image_t *im = &tex->image[0];
-    if (!im->rgba || im->fp || (im->bytes != 4 && (im->bytes != 1 || program)) ||
+    if (tex->base_level || sampler->min_lod > 0 || sampler->max_lod < 0 || im->format == GL_RED ||
+        !im->rgba || im->fp || (im->bytes != 4 && (im->bytes != 1 || program)) ||
         (sampler->min != GL_LINEAR && sampler->min != GL_NEAREST))
         return false;
     int x0 = 0, y0 = 0, x1 = c->w, y1 = c->h;

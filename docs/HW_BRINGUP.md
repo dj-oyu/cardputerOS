@@ -3493,3 +3493,18 @@ Maps a545498、V3D設定250 MHz、LCD 62.5 MHz。満杯のストリームを送�
   texture、discard は各 10 回とも direct、全て bad=0、zbad=0。
   gradient には許容範囲内の差がある。ブラウザページの再計測や
   WebGL 2 適合性試験は含まない。
+
+### 2026-12-29 C26 の追加実装と C27〜C29 の再確認
+
+ZClaw 構成の `0f9108f6f06ded84` を USB 更新し、スロット B の確定を確認。
+実機の `webgltest` で次の 12 件に合格した。
+
+- es、uint、mrt、formats、storage で std140 の問い合わせ、変換フィードバックの
+  一時停止と再開、符号なし 32 ビット演算、複数描画先、3D と配列のミップを確認。
+- uniforms、samplers、derivatives、float で C27〜C29 を再確認。
+- passes、texnative、budget も合格。passes は V3D 実行数が 1〜4 と増え、
+  深度再利用後の赤、半透明合成後の (132,0,132,255)、FBO の (0,255,0,128) を確認。
+
+別途 native の flat、gradient、texture、discard は各 10 回 direct、bad=0、zbad=0。
+gradient は許容範囲内の差あり。複数出力などの CPU 経路も含む C API の試験で、
+ブラウザの JavaScript 接続は別構成の QEMU で確認した。

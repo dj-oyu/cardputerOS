@@ -24,6 +24,7 @@ typedef struct {
 
 typedef struct {
     bool vertex, point_coord, derivatives;
+    bool integer_ops;          /* raw unsigned arithmetic, scalar stage only */
     i32 point_size;             /* vertex operand, defaults to 1.0 */
     u32 cube_mask;             /* sampler indices that require cube binding */
     u32 volume_mask, array_mask;
@@ -33,7 +34,8 @@ typedef struct {
     sl_field_t attr[8], vary[16], uniform[32];
     /* Operand IDs in p->raw. Negative means constant p->k[~id]. */
     i32 position[4];           /* gl_Position or gl_FragColor */
-    i32 outputs[32];           /* vertex output indexed by vary[].offset */
+    i32 outputs[32];           /* vary[].offset or 4*fragment location */
+    u32 color_mask;            /* bit per declared fragment output */
     i32 discard;               /* nonzero skips all per-fragment updates */
 } sl_stage_t;
 

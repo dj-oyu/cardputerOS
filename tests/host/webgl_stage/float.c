@@ -8,9 +8,10 @@
 
 int main(void)
 {
-    const int formats[] = {GL_ALPHA, GL_LUMINANCE, GL_LUMINANCE_ALPHA, GL_RGB, GL_RGBA};
+    const int formats[] = {GL_ALPHA, GL_LUMINANCE, GL_LUMINANCE_ALPHA, GL_RGB, GL_RGBA, GL_RED, GL_RG};
     const float expected[][4] = {
-        {0,0,0,4}, {-2,-2,-2,1}, {-2,-2,-2,4}, {-2,3,0x1p-24f,1}, {-2,3,0x1p-24f,4}
+        {0,0,0,4}, {-2,-2,-2,1}, {-2,-2,-2,4}, {-2,3,0x1p-24f,1}, {-2,3,0x1p-24f,4},
+        {-2,0,0,1}, {-2,3,0,1}
     };
     for (int fp = 2; fp <= 4; fp += 2) {
         int width = 0;

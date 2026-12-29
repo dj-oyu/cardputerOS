@@ -1,6 +1,13 @@
 /* Texture storage and V3D color attachments. Included once by gl_frontend.c. */
 static void tex_invalidate(cz_gl_ctx_t *c);
 static gl_image_t *tex_attachment(gl_texture_t *t);
+static bool tex_draw_attached(gl_texture_t *t, const gl_image_t *im)
+{
+    if (!t->framebuffer) return false;
+    for (int j = 0; j < GL_COLOR_SLOTS; ++j)
+        if (tex_slot(t, t->framebuffer, j) == im) return true;
+    return false;
+}
 static u64 image_serial;
 
 static gl_texture_t *tex_state(void)
@@ -21,6 +28,16 @@ static void tex_free_image(gl_image_t *im)
     *im = (gl_image_t){0};
 }
 
+static const gl_sampler_t tex_defaults = {
+    GL_NEAREST_MIPMAP_LINEAR, GL_LINEAR, GL_REPEAT, GL_REPEAT, GL_REPEAT,
+    -1000.f, 1000.f, GL_NONE, GL_LEQUAL
+};
+
+static int tex_last(const gl_texobj_t *obj)
+{
+    return CZ_MIN(obj->max_level, obj->immutable ? obj->immutable - 1 : TEX_LEVELS - 1);
+}
+
 static void tex_reset(gl_texobj_t *obj)
 {
     for (int i = 0; i < TEX_LEVELS; i++) tex_free_image(&obj->image[i]);
@@ -30,9 +47,9 @@ static void tex_reset(gl_texobj_t *obj)
         cz_free(obj->extra);
         obj->extra = NULL;
     }
-    obj->min = GL_NEAREST_MIPMAP_LINEAR;
-    obj->mag = GL_LINEAR;
-    obj->wrap_s = obj->wrap_t = obj->wrap_r = GL_REPEAT;
+    obj->sampler = tex_defaults;
+    obj->base_level = 0;
+    obj->max_level = 1000;
     obj->target = obj->immutable = 0;
 }
 
@@ -43,7 +60,7 @@ static void texture_init(cz_gl_ctx_t *c)
     t->pack = t->unpack = 4;
     t->env = GL_MODULATE;
     for (int i = 1; i <= TEX_COUNT; ++i)
-        t->sampler[i] = (gl_sampler_t){GL_NEAREST_MIPMAP_LINEAR,GL_LINEAR,GL_REPEAT,GL_REPEAT,GL_REPEAT};
+        t->sampler[i] = tex_defaults;
     for (int i = 0; i <= TEX_COUNT; i++) tex_reset(&t->obj[i]);
 }
 
@@ -63,8 +80,18 @@ static bool texture_get(int pname, int *out)
     case GL_MAX_ARRAY_TEXTURE_LAYERS: *out = 256; break;
     case GL_SAMPLER_BINDING: *out = t->sampler_bound[t->active]; break;
     case GL_MAX_COLOR_ATTACHMENTS:
-    case GL_MAX_DRAW_BUFFERS: *out = 1; break;
-    case GL_DRAW_BUFFER0: *out = es_draw_none(g_ctx) ? GL_NONE : t->framebuffer ? GL_COLOR_ATTACHMENT0 : GL_BACK; break;
+    case GL_MAX_DRAW_BUFFERS: *out = GL_COLOR_SLOTS; break;
+    case GL_DRAW_BUFFER0: case GL_DRAW_BUFFER1: case GL_DRAW_BUFFER2: case GL_DRAW_BUFFER3: {
+        int i = pname - GL_DRAW_BUFFER0;
+        *out = !((t->fb[t->framebuffer].draw_xor ^ 1u) & (1u << i)) ? GL_NONE :
+               t->framebuffer ? GL_COLOR_ATTACHMENT0+i : GL_BACK;
+        break;
+    }
+    case GL_READ_BUFFER: {
+        int i = t->fb[t->read_framebuffer].read;
+        *out = i < 0 ? GL_NONE : t->read_framebuffer ? GL_COLOR_ATTACHMENT0+i : GL_BACK;
+        break;
+    }
     case GL_ALPHA_BITS: {
         int format = t->framebuffer ? tex_attachment(t)->format : g_ctx->rgba_default ? GL_RGBA8 : GL_RGB565;
         *out = format == GL_RGBA || format == GL_RGBA8 ? 8 : 0;
@@ -211,9 +238,11 @@ void glDeleteTextures(int n, const unsigned *names)
             if (t->cube_bound[j] == id) t->cube_bound[j] = 0;
         }
         t->cube[id] = false;
-        if (t->fb[t->framebuffer].tex == id) tex_invalidate(g_ctx);
-        for (int j = 1; j <= FBO_COUNT; j++)
-            if (t->fb[j].tex == id) { t->fb[j].tex = 0; t->fb[j].face = 0; }
+        for (unsigned j = 1; j <= FBO_COUNT; j++)
+            for (int k = 0; k < GL_COLOR_SLOTS; ++k) if (t->fb[j].slot[k].tex == id) {
+                if (t->framebuffer == j) tex_invalidate(g_ctx);
+                t->fb[j].slot[k] = (gl_attachment_t){0};
+            }
         tex_reset(&t->obj[id]);
         t->texture_live[id] = t->textures[id] = false;
     }
@@ -247,10 +276,38 @@ void glTexEnvi(int target, int pname, int value)
     else if (t->env != value && gl_sync()) t->env = value;
 }
 
+static bool tex_lod_parameter(int pname)
+{
+    return pname == GL_TEXTURE_MIN_LOD || pname == GL_TEXTURE_MAX_LOD;
+}
+
+static void tex_set_lod(gl_sampler_t *s, int pname, float value)
+{
+    if (!isfinite(value)) return gl_error(GL_INVALID_VALUE);
+    if (!gl_sync()) return;
+    if (pname == GL_TEXTURE_MIN_LOD) s->min_lod = value;
+    else s->max_lod = value;
+}
+
+static int tex_round_lod(float v)
+{
+    return v >= 2147483648.f ? 2147483647 : v <= -2147483648.f ? -2147483647-1 :
+           (int)(v + (v < 0 ? -.5f : .5f));
+}
+
 static void tex_parameter(gl_sampler_t *obj, int pname, int value)
 {
+    if (tex_lod_parameter(pname)) return tex_set_lod(obj, pname, value);
     int *param = NULL;
     switch (pname) {
+    case GL_TEXTURE_COMPARE_MODE:
+        if (value != GL_NONE && value != GL_COMPARE_REF_TO_TEXTURE) return gl_error(GL_INVALID_ENUM);
+        param = &obj->compare_mode;
+        break;
+    case GL_TEXTURE_COMPARE_FUNC:
+        if (value < GL_NEVER || value > GL_ALWAYS) return gl_error(GL_INVALID_ENUM);
+        param = &obj->compare_func;
+        break;
     case GL_TEXTURE_WRAP_S:
     case GL_TEXTURE_WRAP_R:
     case GL_TEXTURE_WRAP_T:
@@ -280,7 +337,13 @@ void glTexParameteri(int target, int pname, int value)
     unsigned *bound = tex_binding(t, target);
     if (!bound) return gl_error(GL_INVALID_ENUM);
     if (target != GL_TEXTURE_2D && !bound[t->active]) return gl_error(GL_INVALID_OPERATION);
-    tex_parameter(&t->obj[bound[t->active]].sampler, pname, value);
+    gl_texobj_t *obj = &t->obj[bound[t->active]];
+    if (pname == GL_TEXTURE_BASE_LEVEL || pname == GL_TEXTURE_MAX_LEVEL) {
+        if (value < 0) return gl_error(GL_INVALID_VALUE);
+        if (!gl_sync()) return;
+        if (pname == GL_TEXTURE_BASE_LEVEL) obj->base_level = value;
+        else obj->max_level = value;
+    } else tex_parameter(&obj->sampler, pname, value);
 }
 
 static int tex_bpp(int format, int type)
@@ -329,7 +392,12 @@ static bool tex_span(const void *pixels, size_t stride, size_t rows, size_t end)
 static void tex_load(const gl_image_t *im, int i, u8 pixel[4])
 {
     const u8 *src = im->rgba + im->bytes * i;
-    if (im->bytes == 4) memcpy(pixel, src, 4);
+    if (im->format == GL_RED || im->format == GL_RG) {
+        pixel[0] = src[0];
+        pixel[1] = im->format == GL_RG ? src[1] : 0;
+        pixel[2] = 0;
+        pixel[3] = 255;
+    } else if (im->bytes == 4) memcpy(pixel, src, 4);
     else if (im->bytes == 2) {
         u16 packed;
         memcpy(&packed, src, 2);
@@ -343,7 +411,8 @@ static void tex_load(const gl_image_t *im, int i, u8 pixel[4])
 static void tex_store(gl_image_t *im, int i, const u8 pixel[4])
 {
     u8 *dst = im->rgba + im->bytes * i;
-    if (im->bytes == 4) memcpy(dst, pixel, 4);
+    if (im->format == GL_RED || im->format == GL_RG) memcpy(dst, pixel, im->bytes);
+    else if (im->bytes == 4) memcpy(dst, pixel, 4);
     else if (im->bytes == 2) {
         u16 packed = tex_pack565(pixel);
         memcpy(dst, &packed, 2);
@@ -403,12 +472,13 @@ static bool tex_upload(gl_texture_t *t, gl_image_t *im, int x, int y, int w, int
         }
         for (int i = 0; i < w; i++) {
             u8 pixel[4] = {0};
-            if (src && bpp == 2) {
+            if (src && bpp == 2 && im->format != GL_RG) {
                 u16 packed;
                 memcpy(&packed, src + 2 * i, 2);
                 tex_unpack565(pixel, packed);
             } else if (src) memcpy(pixel, src + bpp * i, bpp);
-            if (im->format == GL_RGB || (src && bpp == 3)) pixel[3] = 255;
+            if (im->format == GL_RGB || im->format == GL_RG || im->format == GL_RED ||
+                (src && bpp == 3)) pixel[3] = 255;
             tex_write(im, x + i, y + j, pixel);
         }
     }
@@ -427,6 +497,11 @@ static int tex_input_bpp(int storage, int format, int type)
             return 0;
         }
         return fp * tex_float_channels(format);
+    }
+    if (storage == GL_RED || storage == GL_RG || format == GL_RED || format == GL_RG) {
+        if (storage == format && type == GL_UNSIGNED_BYTE) return format == GL_RG ? 2 : 1;
+        gl_error(GL_INVALID_OPERATION);
+        return 0;
     }
     if (storage == GL_ALPHA || format == GL_ALPHA) {
         if (storage == format && type == GL_UNSIGNED_BYTE) return 1;
@@ -482,10 +557,14 @@ void glTexImage2D(int target, int level, int internalformat, int w, int h,
     internalformat = tex_float_format(internalformat, &sized);
     if ((sized && sized != fp) || (fp && (internalformat == GL_RGB8 || internalformat == GL_RGBA8)))
         return gl_error(GL_INVALID_OPERATION);
+    if (fp && (internalformat == GL_R8 || internalformat == GL_RG8)) return gl_error(GL_INVALID_OPERATION);
+    if (internalformat == GL_R8) internalformat = GL_RED;
+    if (internalformat == GL_RG8) internalformat = GL_RG;
     if (internalformat == GL_RGBA8) internalformat = GL_RGBA;
     if (internalformat == GL_RGB8) internalformat = GL_RGB;
     if (border || (tex_cube_face(target) && w != h) ||
         (internalformat != GL_RGB && internalformat != GL_RGBA && internalformat != GL_ALPHA &&
+         internalformat != GL_RED && internalformat != GL_RG &&
          !(fp && (internalformat == GL_LUMINANCE || internalformat == GL_LUMINANCE_ALPHA)))) {
         gl_error(GL_INVALID_VALUE);
         return;
@@ -493,7 +572,8 @@ void glTexImage2D(int target, int level, int internalformat, int w, int h,
     int bpp = tex_input_bpp(internalformat, format, type);
     if (!bpp || !gl_sync()) return;
     gl_image_t next = { .w = w, .h = h, .format = internalformat,
-                        .fp = fp, .bytes = fp ? bpp : internalformat == GL_ALPHA ? 1 :
+                        .fp = fp, .bytes = fp || internalformat == GL_RED || internalformat == GL_RG ?
+                                 bpp : internalformat == GL_ALPHA ? 1 :
                                  internalformat == GL_RGB && bpp == 2 ? 2 : 4 };
     if (w && h) {
         next.rgba = cz_calloc((size_t)w * h, next.bytes);
@@ -504,7 +584,7 @@ void glTexImage2D(int target, int level, int internalformat, int w, int h,
         }
     }
     gl_image_t *im = tex_image_target(t, target, level);
-    if (t->framebuffer && tex_attachment(t) == im) tex_invalidate(g_ctx);
+    if (tex_draw_attached(t, im)) tex_invalidate(g_ctx);
     if (target == GL_TEXTURE_2D && !level) t->obj[t->bound[t->active]].dirty.base = 0;
     tex_free_image(im);
     *im = next;
@@ -523,7 +603,7 @@ void glTexSubImage2D(int target, int level, int x, int y, int w, int h,
     else if (x < 0 || y < 0 || x > im->w - w || y > im->h - h || (!pixels && w && h))
         gl_error(GL_INVALID_VALUE);
     else if (w && h && gl_sync()) {
-        if (t->framebuffer && tex_attachment(t) == im) tex_invalidate(g_ctx);
+        if (tex_draw_attached(t, im)) tex_invalidate(g_ctx);
         tex_upload(t, im, x, y, w, h, pixels, bpp);
     }
 }
@@ -532,15 +612,16 @@ static int tex_half(int size) { return size > 1 ? size / 2 : 1; }
 
 static bool tex_cube_complete(gl_texobj_t *obj, bool mipmaps)
 {
-    if (!obj->extra || !obj->image[0].rgba) return false;
-    int size = obj->image[0].w, format = obj->image[0].format;
-    for (int i = 0; i < TEX_LEVELS; ++i) {
+    int base = obj->base_level;
+    if (!obj->extra || base > tex_last(obj) || !obj->image[base].rgba) return false;
+    int size = obj->image[base].w, format = obj->image[base].format;
+    for (int i = base; i <= tex_last(obj); ++i) {
         for (int f = 0; f < 6; ++f) {
             gl_image_t *im = &tex_face_chain(obj, f)[i];
             if (!im->rgba || im->w != size || im->h != size || im->format != format ||
-                im->fp != obj->image[0].fp) return false;
+                im->fp != obj->image[base].fp) return false;
         }
-        if (!mipmaps || size == 1 || obj->immutable == i + 1) return true;
+        if (!mipmaps || size == 1 || i == tex_last(obj)) return true;
         size = tex_half(size);
     }
     return false;
@@ -613,7 +694,8 @@ void glGenerateMipmap(int target)
     unsigned id = bound[t->active];
     if (!id && target != GL_TEXTURE_2D) return gl_error(GL_INVALID_OPERATION);
     gl_texobj_t *obj = &t->obj[id];
-    if (cube ? !tex_cube_complete(obj, false) : !obj->image[0].rgba)
+    int base = obj->base_level;
+    if (base > tex_last(obj) || (cube ? !tex_cube_complete(obj, false) : !obj->image[base].rgba))
         return gl_error(GL_INVALID_OPERATION);
     if (!gl_sync()) return;
     /* Build every face before publishing any replacement levels. */
@@ -622,17 +704,18 @@ void glGenerateMipmap(int target)
     gl_image_t *chain = cube ? cz_calloc(6 * TEX_LEVELS, sizeof(*chain)) : local;
     if (!chain) return gl_error(GL_OUT_OF_MEMORY);
     for (int f = 0; f < faces; ++f) {
-        if (!tex_build_levels(tex_face_chain(obj, f), chain + f*TEX_LEVELS, target,
-                              obj->immutable ? obj->immutable : TEX_LEVELS)) {
+        if (!tex_build_levels(tex_face_chain(obj, f) + base, chain + f*TEX_LEVELS, target,
+                              tex_last(obj) - base + 1)) {
             for (int j = 0; j < faces*TEX_LEVELS; ++j) tex_free_image(&chain[j]);
             if (cube) cz_free(chain);
             return gl_error(GL_OUT_OF_MEMORY);
         }
     }
     gl_fbo_t *fb = &t->fb[t->framebuffer];
-    if (fb->tex && fb->tex == id && fb->level) tex_invalidate(g_ctx);
+    for (int j = 0; j < GL_COLOR_SLOTS; ++j)
+        if (id && fb->slot[j].tex == id && fb->slot[j].level) tex_invalidate(g_ctx);
     for (int f = 0; f < faces; ++f) {
-        gl_image_t *images = tex_face_chain(obj, f);
+        gl_image_t *images = tex_face_chain(obj, f) + base;
         for (int i = 1; i < TEX_LEVELS && chain[f*TEX_LEVELS+i].rgba; ++i) {
             tex_free_image(&images[i]);
             images[i] = chain[f*TEX_LEVELS+i];
@@ -650,14 +733,15 @@ static void texture_lod(cz_gl_ctx_t *c, unsigned unit, float dudx, float dvdx, f
     t->last_level = -1;
     if (unit >= TEX_UNITS) return;
     gl_texobj_t *obj = &t->obj[t->bound[unit]];
-    gl_image_t *im = &obj->image[0];
+    if (obj->base_level > tex_last(obj)) return;
+    gl_image_t *im = &obj->image[obj->base_level];
     if (!im->rgba) return;
     /* Completeness is constant for the whole batch. Check it before
      * resolve starts instead of walking all levels per covered pixel. */
-    int last = 0;
+    int last = obj->base_level;
     if (tex_sampler(t, unit, obj)->min >= GL_NEAREST_MIPMAP_NEAREST) {
         int w = im->w, h = im->h;
-        while ((w > 1 || h > 1) && (!obj->immutable || last + 1 < obj->immutable)) {
+        while ((w > 1 || h > 1) && last < tex_last(obj)) {
             w = tex_half(w);
             h = tex_half(h);
             gl_image_t *level = &obj->image[++last];
@@ -732,6 +816,56 @@ static void tex_filter(const gl_sampler_t *obj, const gl_image_t *im, float s, f
     }
 }
 
+static void tex_sample_level(const gl_sampler_t *s, const gl_image_t *image,
+                             int target, float x, float y, float z, bool linear, float rgba[4])
+{
+    bool array = target == GL_TEXTURE_2D_ARRAY;
+    if (!array && target != GL_TEXTURE_3D) {
+        tex_filter(s, image, x, y, linear, rgba);
+        return;
+    }
+    gl_image_t im = *image;
+    float layer = array ? CZ_MIN(CZ_MAX(z,0), im.depth-1) + .5f :
+        tex_wrap(z, s->wrap_r)*im.depth - (linear ? .5f : 0);
+    int first = (int)floorf(layer);
+    size_t bytes = (size_t)im.w*im.h*im.bytes;
+    im.rgba += tex_index(first, im.depth, s->wrap_r)*bytes;
+    tex_filter(s, &im, x, y, linear, rgba);
+    if (linear && !array) {
+        float next[4];
+        im.rgba = image->rgba + tex_index(first+1, im.depth, s->wrap_r)*bytes;
+        tex_filter(s, &im, x, y, linear, next);
+        for (int j = 0; j < 4; ++j) rgba[j] += (layer-first)*(next[j]-rgba[j]);
+    }
+}
+
+/* LOD is relative to the base image. Filter slices within each 3D
+ * level before interpolating between mips. Array layers never blend. */
+static void tex_sample_chain(const gl_texobj_t *obj, const gl_sampler_t *s, const gl_image_t *chain,
+                             float x, float y, float z, float lod, float rgba[4])
+{
+    if (!isfinite(lod)) lod = 0;
+    lod = CZ_MIN(CZ_MAX(lod, s->min_lod), s->max_lod);
+    int mode = lod > 0 ? s->min : s->mag;
+    bool blend = mode == GL_LINEAR_MIPMAP_LINEAR || mode == GL_NEAREST_MIPMAP_LINEAR;
+    bool linear = mode == GL_LINEAR || mode == GL_LINEAR_MIPMAP_NEAREST || mode == GL_LINEAR_MIPMAP_LINEAR;
+    int base = obj->base_level, last = base;
+    if (base > tex_last(obj) || !chain[base].rgba) return;
+    if (mode >= GL_NEAREST_MIPMAP_NEAREST) {
+        int edge = CZ_MAX(chain[base].w, chain[base].h);
+        if (obj->target == GL_TEXTURE_3D) edge = CZ_MAX(edge, chain[base].depth);
+        while (edge > 1 && last < tex_last(obj)) { ++last; edge >>= 1; }
+    }
+    lod = CZ_MIN(CZ_MAX(lod, 0), last - base);
+    int relative = blend ? (int)lod : (int)(lod + .5f);
+    tex_sample_level(s, chain + base + relative, obj->target, x, y, z, linear, rgba);
+    if (blend && base + relative < last && lod > relative) {
+        float next[4];
+        tex_sample_level(s, chain + base + relative + 1, obj->target, x, y, z, linear, next);
+        for (int k = 0; k < 4; k++) rgba[k] += (lod - relative) * (next[k] - rgba[k]);
+    }
+}
+
 static void texture_sample_unit(cz_gl_ctx_t *c, unsigned unit, float s, float t, float rgba[4])
 {
     gl_texture_t *state = &c->texture;
@@ -739,24 +873,10 @@ static void texture_sample_unit(cz_gl_ctx_t *c, unsigned unit, float s, float t,
     rgba[3] = 1;
     if (unit >= TEX_UNITS || state->last_level < 0) return;
     gl_texobj_t *obj = &state->obj[state->bound[unit]];
-    int last = state->last_level;
-    float lod = state->lod > last ? (float)last : state->lod;
-    const gl_sampler_t *sampler = tex_sampler(state, unit, obj);
-    int mode = state->lod > 0 ? sampler->min : sampler->mag;
-    bool blend = mode == GL_LINEAR_MIPMAP_LINEAR || mode == GL_NEAREST_MIPMAP_LINEAR;
-    bool linear = mode == GL_LINEAR || mode == GL_LINEAR_MIPMAP_NEAREST || mode == GL_LINEAR_MIPMAP_LINEAR;
-    int level = blend ? (int)lod : (int)(lod + 0.5f);
-    tex_filter(sampler, &obj->image[level], s, t, linear, rgba);
-    if (blend && level < last) {
-        float next[4];
-        tex_filter(sampler, &obj->image[level + 1], s, t, linear, next);
-        for (int k = 0; k < 4; k++) rgba[k] += (lod - level) * (next[k] - rgba[k]);
-    }
+    tex_sample_chain(obj, tex_sampler(state, unit, obj), obj->image, s, t, 0, state->lod, rgba);
 }
 
-/* GLSL cube lookup, OpenGL major-axis selection and face orientation.
- * As for texture2D in the scalar stage evaluator, use level zero. */
-static void texture_sample_cube(cz_gl_ctx_t *c, unsigned unit, float x, float y, float z, float rgba[4])
+static void texture_sample_cube(cz_gl_ctx_t *c, unsigned unit, float x, float y, float z, float lod, float rgba[4])
 {
     gl_texture_t *t = &c->texture;
     rgba[0] = rgba[1] = rgba[2] = 0;
@@ -785,15 +905,15 @@ static void texture_sample_cube(cz_gl_ctx_t *c, unsigned unit, float x, float y,
     }
     if (!major) return;
     const gl_sampler_t *sampler = tex_sampler(t, unit, obj);
-    tex_filter(sampler, tex_face_chain(obj, face), .5f*(1+s/major), .5f*(1+v/major),
-               sampler->mag == GL_LINEAR, rgba);
+    tex_sample_chain(obj, sampler, tex_face_chain(obj, face), .5f*(1+s/major), .5f*(1+v/major),
+                     0, lod, rgba);
 }
 
 #include "gl_es_texture.inc"
 
 static bool es_draw_none(cz_gl_ctx_t *c)
 {
-    return c->texture.fb[c->texture.framebuffer].draw_none;
+    return !tex_draw_mask(&c->texture);
 }
 
 static void texture_sample(cz_gl_ctx_t *c, float s, float t, float rgba[4])
@@ -806,7 +926,8 @@ static void texture_color(cz_gl_ctx_t *c, float s, float t, float rgba[4])
     float sample[4];
     texture_sample(c, s, t, sample);
     gl_texture_t *state = &c->texture;
-    int format = state->obj[state->bound[state->active]].image[0].format;
+    const gl_texobj_t *obj = &state->obj[state->bound[state->active]];
+    int format = obj->base_level <= tex_last(obj) ? obj->image[obj->base_level].format : 0;
     if (format == GL_ALPHA) {
         rgba[3] = state->env == GL_REPLACE ? sample[3] : rgba[3] * sample[3];
     } else if (state->env == GL_REPLACE) {
@@ -888,9 +1009,12 @@ void glDeleteRenderbuffers(int n, const unsigned *names)
         if (t->renderbuffer == id) t->renderbuffer = 0;
         for (unsigned j = 1; j <= FBO_COUNT; j++) {
             gl_fbo_t *fb = &t->fb[j];
-            if (fb->color != id && fb->depth != id && fb->stencil != id) continue;
-            if (j == t->framebuffer) tex_invalidate(g_ctx);
-            if (fb->color == id) fb->color = 0;
+            bool attached = fb->depth == id || fb->stencil == id;
+            for (int k = 0; k < GL_COLOR_SLOTS; ++k) if (fb->slot[k].color == id) {
+                fb->slot[k].color = 0;
+                attached = true;
+            }
+            if (attached && j == t->framebuffer) tex_invalidate(g_ctx);
             if (fb->depth == id) fb->depth = 0;
             if (fb->stencil == id) fb->stencil = 0;
         }
@@ -939,7 +1063,9 @@ void glRenderbufferStorage(int target, int format, int w, int h)
         }
     }
     gl_fbo_t *fb = &t->fb[t->framebuffer];
-    if (fb->color == id || fb->depth == id || fb->stencil == id) tex_invalidate(g_ctx);
+    bool attached = fb->depth == id || fb->stencil == id;
+    for (int j = 0; j < GL_COLOR_SLOTS; ++j) attached |= fb->slot[j].color == id;
+    if (attached) tex_invalidate(g_ctx);
     gl_drop_slot(g_ctx, (int)id);
     tex_free_image(&t->rb[id]);
     t->rb[id] = next;
@@ -951,7 +1077,7 @@ void glFramebufferTexture2D(int target, int attachment, int textarget, unsigned 
     if (!t) return;
     unsigned id = fb_binding(t, target);
     if (!fb_target(target) || (!tex_cube_face(textarget) && textarget != GL_TEXTURE_2D) ||
-        attachment != GL_COLOR_ATTACHMENT0)
+        (attachment < GL_COLOR_ATTACHMENT0 || attachment > GL_COLOR_ATTACHMENT3))
         gl_error(GL_INVALID_ENUM);
     else if (!id || name > TEX_COUNT ||
              (name && (!t->texture_live[name] || t->obj[name].target != (tex_cube_face(textarget) ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D))))
@@ -959,10 +1085,8 @@ void glFramebufferTexture2D(int target, int attachment, int textarget, unsigned 
     else if (level < 0 || level >= TEX_LEVELS) gl_error(GL_INVALID_VALUE);
     else if (gl_sync()) {
         gl_fbo_t *fb = &t->fb[id];
-        fb->tex = name;
-        fb->face = name && tex_cube_face(textarget) ? textarget : 0;
-        fb->level = level;
-        fb->color = 0;
+        fb->slot[attachment - GL_COLOR_ATTACHMENT0] = (gl_attachment_t){
+            .tex=name, .face=name && tex_cube_face(textarget) ? textarget : 0, .level=level};
         if (id == t->framebuffer) tex_invalidate(g_ctx);
     }
 }
@@ -973,7 +1097,7 @@ void glFramebufferRenderbuffer(int target, int attachment, int rbtarget, unsigne
     if (!t) return;
     unsigned id = fb_binding(t, target);
     if (!fb_target(target) || rbtarget != GL_RENDERBUFFER ||
-        (attachment != GL_COLOR_ATTACHMENT0 && attachment != GL_DEPTH_ATTACHMENT &&
+        ((attachment < GL_COLOR_ATTACHMENT0 || attachment > GL_COLOR_ATTACHMENT3) && attachment != GL_DEPTH_ATTACHMENT &&
          attachment != GL_STENCIL_ATTACHMENT && attachment != GL_DEPTH_STENCIL_ATTACHMENT))
         gl_error(GL_INVALID_ENUM);
     else if (!id || name > RBO_COUNT || (name && !t->rbos[name]))
@@ -984,9 +1108,7 @@ void glFramebufferRenderbuffer(int target, int attachment, int rbtarget, unsigne
         else if (attachment == GL_DEPTH_ATTACHMENT) fb->depth = name;
         else if (attachment == GL_STENCIL_ATTACHMENT) fb->stencil = name;
         else {
-            fb->tex = 0;
-            fb->face = 0;
-            fb->color = name;
+            fb->slot[attachment - GL_COLOR_ATTACHMENT0] = (gl_attachment_t){.color=name};
         }
         if (id == t->framebuffer) tex_invalidate(g_ctx);
     }
@@ -1015,28 +1137,72 @@ static int texture_stencil_slot(cz_gl_ctx_t *c)
     return id ? (int)id : -1;
 }
 
-static gl_image_t *tex_attachment_at(gl_texture_t *t, unsigned binding)
+static gl_image_t *tex_slot(gl_texture_t *t, unsigned binding, unsigned i)
 {
-    gl_fbo_t *fb = &t->fb[binding];
+    gl_attachment_t *fb = &t->fb[binding].slot[i];
     if (!fb->tex) return &t->rb[fb->color];
     int face = fb->face ? fb->face - GL_TEXTURE_CUBE_MAP_POSITIVE_X : 0;
     return &tex_face_chain(&t->obj[fb->tex], face)[fb->level];
 }
 
+static gl_image_t *tex_attachment_at(gl_texture_t *t, unsigned binding)
+{
+    int slot = t->fb[binding].read;
+    return slot < 0 ? &t->rb[0] : tex_slot(t, binding, slot);
+}
+
+static unsigned tex_attached(const gl_fbo_t *fb)
+{
+    unsigned mask = 0;
+    for (int i = 0; i < GL_COLOR_SLOTS; ++i)
+        if (fb->slot[i].tex || fb->slot[i].color) mask |= 1u << i;
+    return mask;
+}
+
+static unsigned tex_draw_mask(const gl_texture_t *t)
+{
+    const gl_fbo_t *fb = &t->fb[t->framebuffer];
+    if (!t->framebuffer) return fb->draw_xor ^ 1u;
+    if (!fb->draw_xor) return !!(fb->tex || fb->color);
+    return (fb->draw_xor ^ 1u) & tex_attached(fb);
+}
+
+static unsigned tex_primary(const gl_texture_t *t)
+{
+    unsigned mask = tex_draw_mask(t);
+    if (!mask) mask = tex_attached(&t->fb[t->framebuffer]);
+    return mask ? (unsigned)__builtin_ctz(mask) : 0;
+}
+
 static gl_image_t *tex_attachment(gl_texture_t *t)
 {
-    return tex_attachment_at(t, t->framebuffer);
+    return tex_slot(t, t->framebuffer, tex_primary(t));
 }
 
 /* The GL frontend defers submission. Reject feedback at draw time, before
  * any vertex reaches a batch. Merely binding an attachment is legal. */
+static bool tex_alias(gl_texture_t *t, unsigned unit, unsigned id)
+{
+    if (!id || !t->framebuffer) return false;
+    const gl_fbo_t *fb = &t->fb[t->framebuffer];
+    gl_texobj_t *obj = &t->obj[id];
+    for (int i = 0; i < GL_COLOR_SLOTS; ++i) {
+        if (fb->slot[i].tex != id) continue;
+        int level = fb->slot[i].level;
+        int base = obj->base_level;
+        if (level < base || level > tex_last(obj)) continue;
+        if (level == base || (tex_sampler(t, unit, obj)->min >= GL_NEAREST_MIPMAP_NEAREST &&
+            (obj->image[base].w >= (1 << (level-base)) || obj->image[base].h >= (1 << (level-base)))))
+            return true;
+    }
+    return false;
+}
+
 static bool texture_feedback(cz_gl_ctx_t *c)
 {
     gl_texture_t *t = &c->texture;
-    const gl_fbo_t *fb = &t->fb[t->framebuffer];
     bool shader = shader_bound();
-    bool feedback = fb->tex && !shader && t->enabled && t->bound[t->active] == fb->tex;
-    bool mipmaps = feedback && tex_sampler(t, t->active, &t->obj[fb->tex])->min >= GL_NEAREST_MIPMAP_NEAREST;
+    if (!shader) return t->enabled && tex_alias(t, t->active, t->bound[t->active]);
     for (unsigned i = 0; shader && i < TEX_UNITS; ++i) {
         int unit = shader_sampler(i);
         if (unit < 0) break;
@@ -1044,11 +1210,13 @@ static bool texture_feedback(cz_gl_ctx_t *c)
         if (volume) {
             unsigned id = tex_binding(t, volume)[unit];
             gl_texobj_t *obj = &t->obj[id];
-            gl_image_t *im = &obj->image[0];
+            if (obj->base_level > tex_last(obj)) { t->volume_ready[unit] = false; continue; }
+            gl_image_t *im = &obj->image[obj->base_level];
             bool ready = id && im->rgba;
             if (ready && !obj->immutable && tex_sampler(t, unit, obj)->min >= GL_NEAREST_MIPMAP_NEAREST) {
                 int w = im->w, h = im->h, d = im->depth;
-                for (int l = 1; w > 1 || h > 1 || (volume == GL_TEXTURE_3D && d > 1); ++l) {
+                for (int l = obj->base_level + 1; l <= tex_last(obj) &&
+                     (w > 1 || h > 1 || (volume == GL_TEXTURE_3D && d > 1)); ++l) {
                     w = tex_half(w);
                     h = tex_half(h);
                     if (volume == GL_TEXTURE_3D) d = tex_half(d);
@@ -1067,29 +1235,29 @@ static bool texture_feedback(cz_gl_ctx_t *c)
             gl_texobj_t *tex = &t->obj[id];
             t->cube_ready[unit] = id && tex_cube_complete(tex, tex_sampler(t, unit, tex)->min >= GL_NEAREST_MIPMAP_NEAREST);
         }
-        if (id && id == fb->tex) {
-            feedback = true;
-            mipmaps |= tex_sampler(t, unit, &t->obj[id])->min >= GL_NEAREST_MIPMAP_NEAREST;
-        }
+        if (tex_alias(t, unit, id)) return true;
     }
-    if (!feedback) return false;
-    gl_texobj_t *obj = &t->obj[fb->tex];
-    if (fb->level == 0) return true;
-    return mipmaps &&
-           (obj->image[0].w >= (1 << fb->level) || obj->image[0].h >= (1 << fb->level));
+    return false;
 }
 
 static int tex_status(gl_texture_t *t, unsigned binding)
 {
     if (!binding) return GL_FRAMEBUFFER_COMPLETE;
     gl_fbo_t *fb = &t->fb[binding];
-    if (!fb->color && !fb->tex)
+    unsigned mask = tex_attached(fb);
+    if (!mask)
         return fb->depth || fb->stencil ? GL_FRAMEBUFFER_UNSUPPORTED :
                                           GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT;
-    gl_image_t *im = tex_attachment_at(t, binding);
-    if (!im->w || !im->h || im->fp || im->format == GL_ALPHA ||
-        (fb->color && im->format != GL_RGB565 && im->format != GL_RGBA8))
-        return GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
+    gl_image_t *im = tex_slot(t, binding, __builtin_ctz(mask));
+    for (int i = 0; i < GL_COLOR_SLOTS; ++i) if (mask & (1u << i)) {
+        gl_image_t *a = tex_slot(t, binding, i);
+        if (!a->w || !a->h || a->fp || a->format == GL_ALPHA ||
+            (fb->slot[i].color && a->format != GL_RGB565 && a->format != GL_RGBA8))
+            return GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
+        if (a->w != im->w || a->h != im->h) return GL_FRAMEBUFFER_INCOMPLETE_DIMENSIONS;
+        for (int j = 0; j < i; ++j)
+            if ((mask & (1u << j)) && tex_slot(t, binding, j) == a) return GL_FRAMEBUFFER_UNSUPPORTED;
+    }
     if (im->w > GL_TARGET_SIZE || im->h > GL_TARGET_SIZE) return GL_FRAMEBUFFER_UNSUPPORTED;
     for (int k = 0; k < 2; k++) {
         unsigned id = k ? fb->stencil : fb->depth;
@@ -1111,7 +1279,7 @@ int glCheckFramebufferStatus(int target)
     return tex_status(t, fb_binding(t, target));
 }
 
-static u16 *texture_target_at(cz_gl_ctx_t *c, unsigned binding, int *w, int *h)
+static u16 *tex_prepare(cz_gl_ctx_t *c, unsigned binding, int slot, int *w, int *h)
 {
     gl_texture_t *t = &c->texture;
     if (!binding) {
@@ -1124,7 +1292,8 @@ static u16 *texture_target_at(cz_gl_ctx_t *c, unsigned binding, int *w, int *h)
         gl_error(GL_INVALID_FRAMEBUFFER_OPERATION);
         return NULL;
     }
-    gl_image_t *im = tex_attachment_at(t, binding);
+    gl_image_t *im = tex_slot(t, binding, slot);
+    if (!im->w) { gl_error(GL_INVALID_OPERATION); return NULL; }
     if (!im->dma) {
         im->dma = cz_dma_alloc(2u * im->w * im->h, 64);
         if (!im->dma) { gl_error(GL_OUT_OF_MEMORY); return NULL; }
@@ -1156,9 +1325,20 @@ static u16 *texture_target_at(cz_gl_ctx_t *c, unsigned binding, int *w, int *h)
     return im->dma;
 }
 
+static u16 *texture_target_at(cz_gl_ctx_t *c, unsigned binding, int *w, int *h)
+{
+    int read = c->texture.fb[binding].read;
+    if (read < 0) { gl_error(GL_INVALID_OPERATION); return NULL; }
+    return tex_prepare(c, binding, read, w, h);
+}
+
 static u16 *texture_target(cz_gl_ctx_t *c, int *w, int *h)
 {
-    return texture_target_at(c, c->texture.framebuffer, w, h);
+    gl_texture_t *t = &c->texture;
+    unsigned primary = tex_primary(t), rest = tex_draw_mask(t) & ~(1u << primary);
+    for (; rest; rest &= rest-1)
+        if (!tex_prepare(c, t->framebuffer, __builtin_ctz(rest), w, h)) return NULL;
+    return tex_prepare(c, t->framebuffer, primary, w, h);
 }
 
 /* Same top-down indexing as texture_target(), including renderbuffers. */
@@ -1172,11 +1352,11 @@ static u8 *texture_low(cz_gl_ctx_t *c)
     return c->texture.framebuffer && !es_draw_none(c) ? tex_attachment(&c->texture)->low : NULL;
 }
 
-static void texture_commit(cz_gl_ctx_t *c)
+static void tex_commit_slot(gl_texture_t *t, int slot)
 {
-    gl_texture_t *t = &c->texture;
-    if (!t->framebuffer || !t->fb[t->framebuffer].tex) return;
-    gl_image_t *im = tex_attachment(t);
+    unsigned id = t->fb[t->framebuffer].slot[slot].tex;
+    if (!id) return;
+    gl_image_t *im = tex_slot(t, t->framebuffer, slot);
     if (!im->dma || !im->rgba) return;
     for (int y = 0; y < im->h; y++) {
         for (int x = 0; x < im->w; x++) {
@@ -1187,11 +1367,24 @@ static void texture_commit(cz_gl_ctx_t *c)
                 tex_unpack_low(pixel, im->low[index]);
                 pixel[3] = im->alpha[index];
             }
+            if (im->format == GL_RED || im->format == GL_RG) {
+                pixel[2] = 0;
+                if (im->format == GL_RED) pixel[1] = 0;
+                im->dma[index] = tex_pack565(pixel);
+            }
             tex_store(im, y * im->w + x, pixel);
         }
     }
-    t->obj[t->fb[t->framebuffer].tex].dirty.base = 0;
+    t->obj[id].dirty.base = 0;
     im->serial = ++image_serial;
+}
+
+static void texture_commit(cz_gl_ctx_t *c)
+{
+    gl_texture_t *t = &c->texture;
+    if (!t->framebuffer) return;
+    for (unsigned mask = tex_draw_mask(t); mask; mask &= mask-1)
+        tex_commit_slot(t, __builtin_ctz(mask));
 }
 
 static void tex_read_color(const u16 *src, const u8 *alpha, const u8 *low, int index, u8 rgba[4])
@@ -1221,7 +1414,9 @@ static void tex_copy(gl_texture_t *t, gl_image_t *im, int dx, int dy,
     if (!src) return;
     const gl_image_t *read = tex_attachment_at(t, t->read_framebuffer);
     const u8 *alpha = read->alpha, *low = read->low;
-    gl_image_t next = {.w=w, .h=h, .format=internalformat, .bytes=internalformat == GL_ALPHA ? 1 : 4};
+    gl_image_t next = {.w=w, .h=h, .format=internalformat,
+                       .bytes=internalformat == GL_ALPHA || internalformat == GL_RED ? 1 :
+                              internalformat == GL_RG ? 2 : 4};
     gl_image_t *dst = internalformat ? &next : im;
     if (internalformat && w && h) {
         dst->rgba = cz_malloc((size_t)w * h * dst->bytes);
@@ -1256,8 +1451,11 @@ void glCopyTexImage2D(int target, int level, int internalformat, int x, int y,
     if (t->obj[(tex_cube_face(target) ? t->cube_bound : t->bound)[t->active]].immutable)
         return gl_error(GL_INVALID_OPERATION);
     if (border || (tex_cube_face(target) && w != h)) return gl_error(GL_INVALID_VALUE);
+    if (internalformat == GL_R8) internalformat = GL_RED;
+    if (internalformat == GL_RG8) internalformat = GL_RG;
     if (internalformat == GL_RGBA8) internalformat = GL_RGBA;
-    if (internalformat != GL_RGBA && internalformat != GL_RGB && internalformat != GL_ALPHA)
+    if (internalformat != GL_RGBA && internalformat != GL_RGB && internalformat != GL_ALPHA &&
+        internalformat != GL_RED && internalformat != GL_RG)
         return gl_error(GL_INVALID_ENUM);
     gl_image_t *im = tex_image_target(t, target, level);
     tex_copy(t, im, 0, 0, x, y, w, h, internalformat);

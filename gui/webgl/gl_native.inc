@@ -71,8 +71,9 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
             }
         }
     }
-    if (!b || c->emulated || (!points && !b->native) || c->reference || c->failure || c->nverts ||
-        c->arrays.tf_active || c->arrays.discard || b->fs.stage->layout.volume_mask ||
+    if (!b || c->emulated || t->fb[t->framebuffer].draw_xor || b->fs.stage->layout.color_mask > 1 ||
+        (!points && !b->native) || c->reference || c->failure || c->nverts ||
+        b->fs.stage->layout.volume_mask ||
         b->fs.stage->layout.array_mask || ((im || c->rgba_default) && !c->mask[3]) ||
         c->msaa4 || c->stencil || (w & 7) || w > 512 || h > 512 ||
         c->offset || write_bits(c) != 65535 || c->range[0] != 0 || c->range[1] != 1 ||
@@ -113,6 +114,8 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
         gl_texobj_t *tex = &c->texture.obj[name];
         const gl_sampler_t *filter = tex_sampler(&c->texture, unit, tex);
         gl_image_t *im = &tex->image[0];
+        if (tex->base_level || tex->max_level < TEX_LEVELS - 1 || filter->min_lod > 0 ||
+            filter->max_lod < TEX_LEVELS - 1 || filter->compare_mode != GL_NONE) return false;
         if (!im->rgba || im->fp || im->bytes != 4 || (cube && (!tex->extra || im->w != im->h))) return false;
         unsigned min;
         switch (filter->min) { /* AG100-R table 19 */

@@ -70,7 +70,7 @@ For `GL_POINTS` the vertex shader can write `gl_PointSize` (default 1,
 clamped to 1–64 pixels). Query `GL_ALIASED_POINT_SIZE_RANGE` for these limits.
 Fragment `gl_PointCoord` starts at the upper left and increases downwards.
 Eligible sprites and multi-sampler draws use the native path below.
-Cube maps share the eight units. The scalar GLSL evaluator samples level zero.
+Cube maps share the eight units. Scalar 2D and cube sampling defaults to the base level.
 A cube and a 2D sampler cannot reference the same unit during a draw.
 Scalar bool uniforms accept float or integer setters and read back as 0 or 1.
 
@@ -120,17 +120,31 @@ locations by column. The software path accepts mat2 through mat4 even if
 their columns exceed the native record. GLSL ES 300 supports in/out,
 explicit locations, texture(), unsigned uniform setters and std140 blocks
 (up to eight blocks sharing the stage limits, column-major, no structs
-or block arrays). Unsigned uniform readback preserves the bits. Arithmetic
-uses float and can round integers above 2^24.
+or block arrays). The software evaluator preserves all 32 bits for uint and
+uvec arithmetic, shifts, bitwise operators, division, remainder and bit
+casts. Signed int arithmetic still uses float and can round above 2^24.
+Query std140 names, indices, offsets and strides with glGetUniformIndices,
+glGetActiveUniformsiv, glGetActiveUniformBlockiv and glGetActiveUniformBlockName.
 
-There is one fragment colour output. glDrawBuffers can disable it or
-select the sole attachment. Sampler objects override texture parameters.
-Immutable 2D, cube, 3D and array storage supports RGB8, RGBA8, RGB565,
-RGB16F, RGBA16F, RGB32F and RGBA32F.
-Volume and array lookups use software at level zero. Transform feedback
-captures up to eight float/vector outputs from non-indexed points, lines
-or triangles, with optional rasterizer discard. The browser must provide
-its own JS bindings and capability checks. These subsets do not establish
+An FBO has up to four colour attachments. Use glDrawBuffers with matching
+output locations or GL_NONE, and glReadBuffer to choose the source for
+readback and blits. Multiple outputs use software with shared depth and
+stencil tests. Run `webgltest mrt`, `uint` and `es` for these cases.
+Immutable 2D, cube, 3D and array storage supports R8, RG8, RGB8, RGBA8,
+RGB565 and the R, RG, RGB and RGBA variants of 16F and 32F.
+The scalar fragment backend accepts `textureLod` on these targets.
+Volume and array lookups also derive implicit LOD from neighbouring
+fragments. Array layer selection is discrete. Volume filtering interpolates
+between slices before blending the two mip levels. Sampler objects override
+filter, wrap and LOD clamps. Texture base and max levels limit the available
+chain. Compare mode and function are queryable state, without shadow samplers.
+`webgltest formats` exercises a clamped R8 volume and a layered RG16F mip.
+
+Transform feedback
+captures float/vector outputs including arrays from non-indexed points,
+lines or triangles, with optional rasterizer discard. Pausing preserves
+the object's write position while another object is bound. The browser
+bindings are tested separately from the GL library. These subsets do not establish
 WebGL 2 conformance.
 
 `GL_FLOAT`, `GL_HALF_FLOAT_OES` and `GL_HALF_FLOAT` uploads preserve the
@@ -138,8 +152,8 @@ component layout and precision in memory. Use matching transfer widths
 for subimages and sized formats. Software sampling converts half values
 to float before interpolation. RGB and RGBA work on all texture targets.
 2D and cube textures also support floating-point alpha, luminance and
-luminance-alpha. Mipmap generation averages in float. Scalar GLSL samples
-level zero and preserves values outside [0,1] through shader arithmetic.
+luminance-alpha. Mipmap generation averages in float. Scalar GLSL preserves
+values outside [0,1] through shader arithmetic.
 These extensions cover sampling only. Floating-point framebuffer attachments
 and framebuffer copies into floating-point storage are unavailable.
 `webgltest float` checks filtered negative, greater-than-one and sub-byte

@@ -26,15 +26,15 @@
 enum { MAX_TOK = 24000, MAX_INS = 12000, MAX_SLOT = 2048, MAX_VAR = 256, MAX_LEVEL = 64, MAX_K = 1024, MAX_FUNC = 64,
        MAX_PARAM = 12, MAX_MACRO = 96, MAX_TRIPS = 1024, SAVE_WORDS = 40000, UNROLL = 160, SKIP_FROM = 30, FLAT_MOST = 4000,
        MAX_STRUCT = 24, MAX_FIELD = 16, MAX_COMPS = 32, MAX_ELEMS = 64, FREE_TRIPS = 128 };
-enum { T_END, T_ID, T_NUM, T_INT, T_OP };
-enum { B_VOID, B_FLOAT, B_INT, B_BOOL, B_STRUCT, B_SAMPLER, B_CUBE, B_VOLUME, B_ARRAY };       /* a sampler: a constant, its texture's number */
+enum { T_END, T_ID, T_NUM, T_INT, T_UINT, T_OP };
+enum { B_VOID, B_FLOAT, B_INT, B_UINT, B_BOOL, B_STRUCT, B_SAMPLER, B_CUBE, B_VOLUME, B_ARRAY };       /* a sampler: a constant, its texture's number */
 
 #ifdef CZ_SELFTEST_TGL
 int sl_unroll = UNROLL;                         /* the tests want both ways   */
 #else
 enum { sl_unroll = UNROLL };
 #endif
-typedef struct { u8 kind; u16 len; int line; const char *s; float f; } tok_t;
+typedef struct { u8 kind; u16 len; int line; const char *s; union { float f; u32 u; }; } tok_t;
 typedef struct { u8 base, cols, rows; } type_t;             /* vecN: 1 x N, matN: N x N; a struct: its number, its size */
 typedef struct {
     type_t t;
@@ -173,7 +173,14 @@ static const char *scan(sl_t *c, const char *p, const char *end, int line, tok_t
         t->f = hex ? (float)strtoul(buf, &stop, 16) : strtof(buf, &stop);
         if (*stop && !((*stop | 32) == 'f' || (*stop | 32) == 'u') ) fail_at(c, line, "bad number '%s'", buf);
         t->kind = real ? T_NUM : T_INT;
-        if (!real && t->f > 16777216.f) fail_at(c, line, "%s: int is exact up to 16777216; for noise use fract(sin(dot(p, vec2(12.9, 78.2))) * 43758.5)", buf);
+        if (c->stage && !real && n > 0 && (buf[n-1] | 32) == 'u') {
+            unsigned long u = strtoul(buf, &stop, hex ? 16 : 10);
+            if (stop != buf + n - 1 || p - s != n || u > 0xfffffffful)
+                fail_at(c, line, "invalid uint literal");
+            t->kind = T_UINT;
+            t->u = (u32)u;
+            c->stage->integer_ops = true;
+        } else if (!real && t->f > 16777216.f) fail_at(c, line, "%s: int is exact up to 16777216; for noise use fract(sin(dot(p, vec2(12.9, 78.2))) * 43758.5)", buf);
     } else {
         p++;
         for (u32 i = 0; i < CZ_ARRAY_SIZE(multi); i++) {
@@ -262,7 +269,8 @@ static long cond(sl_t *c, cond_t *q, int least)
         q->t += paren;
         v = q->t < q->end && macro(c, q->t);
         q->t += 1 + paren;
-    } else if (t->kind == T_INT || t->kind == T_NUM) v = (long)t->f;
+    } else if (t->kind == T_UINT) v = (long)t->u;
+    else if (t->kind == T_INT || t->kind == T_NUM) v = (long)t->f;
     else if (t->kind == T_ID) {
         macro_t *m = macro(c, t);
         if (m && !m->func && !m->busy && m->n) {
@@ -418,7 +426,7 @@ static i32 value(sl_t *c, u32 op, u32 cc, i32 x, i32 y, i32 z)
 static i32 emit_binary(sl_t *c, u32 op, i32 x, i32 y)
 {
     if (x < 0 && y < 0) return kbits(c, sl_alu(op, bits(c, x), bits(c, y)));
-    const bool swaps = op != SL_FSUB && op != SL_IADD;
+    const bool swaps = op != SL_FSUB && op != SL_IADD && op < SL_UTOF;
     if (swaps && (x < 0 || (y >= 0 && y < x))) { const i32 t = x; x = y; y = t; }
     switch (op) {
     case SL_FADD: if (isf(c, y, 0)) return x; break;
@@ -557,7 +565,7 @@ static int comps(type_t t) { return t.base == B_STRUCT ? t.rows : t.cols * t.row
 static bool type_eq(type_t a, type_t b) { return a.base == b.base && a.cols == b.cols && a.rows == b.rows; }
 static const char *tname(type_t t)
 {
-    static const char *const v[3][5] = { { "", "float", "vec2", "vec3", "vec4" }, { "", "int", "ivec2", "ivec3", "ivec4" }, { "", "bool", "bvec2", "bvec3", "bvec4" } };
+    static const char *const v[4][5] = { { "", "float", "vec2", "vec3", "vec4" }, { "", "int", "ivec2", "ivec3", "ivec4" }, { "", "uint", "uvec2", "uvec3", "uvec4" }, { "", "bool", "bvec2", "bvec3", "bvec4" } };
     static const char *const m[5] = { "", "", "mat2", "mat3", "mat4" };
     return t.base == B_VOID ? "void" : t.base == B_VOLUME ? "sampler3D" : t.base == B_ARRAY ? "sampler2DArray" : t.base == B_CUBE ? "samplerCube" : t.base == B_SAMPLER ? "sampler2D" : t.base == B_STRUCT ? "a struct" : t.cols > 1 ? m[t.cols] : v[t.base - B_FLOAT][t.rows];
 }
@@ -572,6 +580,11 @@ static bool type_of(const sl_t *c, const tok_t *t, type_t *out)
         { "sampler2D", { B_SAMPLER, 1, 1 } },
     };
     if (t->kind != T_ID) return false;
+    if (c->stage && (eq(t, "uint") || eq(t, "uvec2") || eq(t, "uvec3") || eq(t, "uvec4"))) {
+        c->stage->integer_ops = true;
+        *out = (type_t){B_UINT, 1, t->len == 4 ? 1 : (u8)(t->s[4] - '0')};
+        return true;
+    }
     if (c->stage && eq(t, "sampler3D")) { *out = (type_t){B_VOLUME,1,1}; return true; }
     if (c->stage && eq(t, "sampler2DArray")) { *out = (type_t){B_ARRAY,1,1}; return true; }
     if (c->stage && eq(t, "samplerCube")) { *out = (type_t){B_CUBE,1,1}; return true; }
@@ -825,6 +838,16 @@ static val_t arith(sl_t *c, char op, val_t a, val_t b)
 {
     if (a.t.base >= B_BOOL || b.t.base >= B_BOOL || !a.t.base || !b.t.base) fail(c, "'%c' does not work on %s and %s", op, tname(a.t), tname(b.t));
     const int na = comps(a.t), nb = comps(b.t);
+    if (a.t.base == B_UINT || b.t.base == B_UINT) {
+        if (a.t.base != b.t.base || (na != nb && na != 1 && nb != 1))
+            fail(c, "incompatible uint operands");
+        u32 code = op == '+' ? SL_IADD : op == '-' ? SL_USUB : op == '*' ? SL_UMUL :
+                   op == '/' ? SL_UDIV : SL_UMOD;
+        val_t r = val(na > nb ? a.t : b.t);
+        for (int i = 0; i < comps(r.t); ++i)
+            r.c[i] = op2(c, code, a.c[na == 1 ? 0 : i], b.c[nb == 1 ? 0 : i]);
+        return r;
+    }
     if (op == '*' && (a.t.cols > 1 || b.t.cols > 1) && na > 1 && nb > 1) {
         /* a row vector is a matrix of one row */
         const bool row = a.t.cols == 1;
@@ -966,6 +989,18 @@ static i32 each(sl_t *c, u32 f, i32 x, i32 y, i32 z)
 static val_t builtin(sl_t *c, u32 f, val_t *a, int n)
 {
     const char *name = builtins[f].name;
+    if (a[0].t.base == B_UINT && (f == F_MIN || f == F_MAX || f == F_CLAMP)) {
+        val_t result = val(a[0].t);
+        for (int j = 1; j < n; ++j)
+            if (a[j].t.base != B_UINT || (a[j].t.rows != 1 && a[j].t.rows != result.t.rows))
+                fail(c, "incompatible uint arguments");
+        for (int j = 0; j < result.t.rows; ++j) {
+            i32 x = op2(c, f == F_MIN ? SL_UMIN : SL_UMAX, a[0].c[j], a[1].c[a[1].t.rows == 1 ? 0 : j]);
+            if (f == F_CLAMP) x = op2(c, SL_UMIN, x, a[2].c[a[2].t.rows == 1 ? 0 : j]);
+            result.c[j] = x;
+        }
+        return result;
+    }
     if (f == F_CROSS && (a[0].t.rows != 3 || a[1].t.rows != 3)) fail(c, "cross() takes two vec3");
     if (f == F_REFRACT) { if (a[2].t.rows != 1) fail(c, "refract(): the last argument is a float"); }
     type_t t = widest(c, a, f == F_REFRACT ? 2 : n, name);
@@ -1014,6 +1049,11 @@ static val_t builtin(sl_t *c, u32 f, val_t *a, int n)
 static i32 component(sl_t *c, const val_t *a, type_t want_t, int i)      /* one number for a constructor */
 {
     i32 x = a->c[i];
+    if (want_t.base == B_UINT) {
+        if (a->t.base == B_BOOL) return sel(c, a->cc, x, kbits(c, 1), kbits(c, 0));
+        return a->t.base == B_UINT ? x : op1(c, SL_FTOI, x);
+    }
+    if (a->t.base == B_UINT) return op1(c, want_t.base == B_INT ? SL_ITOF : SL_UTOF, x);
     if (a->t.base == B_BOOL) return sel(c, a->cc, x, KF(1), KF(0));
     if (want_t.base == B_INT && a->t.base == B_FLOAT) x = trunc1(c, x);
     return x;
@@ -1037,6 +1077,8 @@ static val_t construct(sl_t *c, type_t t, val_t *a, int n)
     if (t.base == B_BOOL) {
         if (n != 1 || comps(a[0].t) != 1 || a[0].t.base == B_STRUCT) fail(c, "bool() takes one number");
         if (a[0].t.base == B_BOOL) return a[0];
+        if (a[0].t.base == B_UINT)
+            return truth((mask_t){ op2(c, SL_ULT, kbits(c, 0), a[0].c[0]), SL_ZC });
         const mask_t z = equal(c, a[0].c[0], KF(0));
         return truth(mnot(z));
     }
@@ -1080,8 +1122,12 @@ static int arguments(sl_t *c, val_t *a)
 static i32 subscript(sl_t *c, i32 *at, int most, const char *of, int len)
 {
     const tok_t *t = PEEK;
-    const val_t x = expr(c);
+    val_t x = expr(c);
     want(c, "]");
+    if (x.t.base == B_UINT && comps(x.t) == 1) {
+        x.c[0] = op1(c, SL_UTOF, x.c[0]);
+        x.t = t_int;
+    }
     if (comps(x.t) != 1 || x.t.base != B_INT) fail_on(c, t, "an index is an int, this is %s", tname(x.t));
     *at = -1;
     if (x.c[0] >= 0) return x.c[0];
@@ -1120,8 +1166,14 @@ static val_t element(sl_t *c, i32 var, const tok_t *name)       /* after the nam
 static val_t of_texture(sl_t *c, const tok_t *t, val_t *a, int n)
 {
     const bool fetch = eq(t, "texelFetch"), size = eq(t, "textureSize"), read = eq(t, "texture") || eq(t, "texture2D");
-    bool cube = eq(t, "textureCube") || (n && a[0].t.base >= B_CUBE && eq(t, "texture"));
-    if (!cube && !fetch && !size && !read) fail_on(c, t, "there is no %.*s(): use texture(), texelFetch() or textureSize()", t->len, t->s);
+    bool lod = c->stage && eq(t, "textureLod");
+    if (lod) {
+        if (n != 3 || !type_eq(a[2].t, t_float))
+            fail_on(c, t, "textureLod(sampler, coordinates, float)");
+        --n;
+    }
+    bool cube = eq(t, "textureCube") || (n && a[0].t.base >= B_CUBE && (eq(t, "texture") || lod));
+    if (!cube && !fetch && !size && !read && !lod) fail_on(c, t, "there is no %.*s(): use texture(), texelFetch() or textureSize()", t->len, t->s);
     if (!n || (cube ? a[0].t.base < B_CUBE : a[0].t.base != B_SAMPLER)) fail_on(c, t, "%.*s() takes a sampler2D first", t->len, t->s);
     if (a[0].c[0] >= 0) fail_on(c, t, "which texture must not depend on the pixel: read both and choose");
     const u32 unit = (u32)num(c, a[0].c[0]);
@@ -1135,6 +1187,11 @@ static val_t of_texture(sl_t *c, const tok_t *t, val_t *a, int n)
     } else if (n != 2 + fetch || !type_eq(a[1].t, fetch ? ivec2 : vec2)) fail_on(c, t, "%.*s", 60, fetch ? "texelFetch(sampler2D, ivec2, 0)" : size ? "textureSize(sampler2D, 0)" : "texture(sampler2D, vec2)");
     i32 at[2] = { a[1].c[0], a[1].c[1] };
     if (fetch) for (int i = 0; i < 2; i++) at[i] = MUL(ADD(at[i], KF(.5f)), op1(c, SL_RCP, c->texsize[unit][i]));
+    /* Keep the explicit LOD adjacent to its lookup. Two samples with
+     * equal X and LOD can still address different samplers or Y/Z. */
+    if (lod) at[0] = add(c, SL_LOD, 0, c->nv++, at[0], a[2].c[0], 0)->d;
+    else if (c->stage && (a[0].t.base == B_VOLUME || a[0].t.base == B_ARRAY))
+        c->stage->derivatives = true;
     c->texcalls++;
     const i32 raw = value(c, cube ? SL_CUBE : SL_TEX, unit, at[0], at[1], cube ? a[1].c[2] : 0);
     int many = 0;
@@ -1208,6 +1265,16 @@ static val_t named_with(sl_t *c, val_t *a)
         return r;
     }
     if ((t->len >= 7 && !memcmp(t->s, "texture", 7)) || (t->len >= 5 && !memcmp(t->s, "texel", 5))) return of_texture(c, t, a, n);
+    if (c->stage && (eq(t, "floatBitsToUint") || eq(t, "uintBitsToFloat"))) {
+        bool to_uint = eq(t, "floatBitsToUint");
+        if (n != 1 || a[0].t.cols != 1 || a[0].t.base != (to_uint ? B_FLOAT : B_UINT))
+            fail_on(c, t, "wrong bit conversion type");
+        c->stage->integer_ops = true;
+        val_t result = a[0];
+        result.t.base = to_uint ? B_UINT : B_FLOAT;
+        result.var = -1;
+        return result;
+    }
     if (t->len > 11 && !memcmp(t->s, "floatBits", 9)) fail_on(c, t, "numbers have no bits here; for noise use fract(sin(dot(p, vec2(12.9, 78.2))) * 43758.5)");
     if (eq(t, "dFdx") || eq(t, "dFdy") || eq(t, "fwidth")) {
         if (!c->stage || c->stage->vertex || n != 1 || a[0].t.base != B_FLOAT || a[0].t.cols != 1)
@@ -1234,6 +1301,21 @@ static val_t named(sl_t *c)
 /* & | ^ << >> on ints, which are floats without a fraction. */
 static val_t on_bits(sl_t *c, const tok_t *t, val_t a, val_t b)
 {
+    if (a.t.base == B_UINT) {
+        bool shift = t->len == 2;
+        int na = comps(a.t), nb = comps(b.t);
+        if ((b.t.base != B_UINT && !(shift && b.t.base == B_INT)) ||
+            (na != nb && nb != 1 && (na != 1 || shift))) fail_on(c, t, "incompatible uint operands");
+        val_t result = val(na >= nb ? a.t : b.t);
+        u32 op = *t->s == '&' ? SL_AND : *t->s == '|' ? SL_OR : *t->s == '^' ? SL_XOR :
+                 *t->s == '<' ? SL_USHL : SL_USHR;
+        for (int j = 0; j < comps(result.t); ++j) {
+            i32 y = b.c[nb == 1 ? 0 : j];
+            if (b.t.base == B_INT) y = op1(c, SL_FTOI, y);
+            result.c[j] = op2(c, op, a.c[na == 1 ? 0 : j], y);
+        }
+        return result;
+    }
     if (a.t.base != B_INT || b.t.base != B_INT || (comps(b.t) != 1 && !type_eq(a.t, b.t))) fail_on(c, t, "'%.*s' does not work on %s and %s", t->len, t->s, tname(a.t), tname(b.t));
     for (int i = 0; i < comps(a.t); i++) {
         const i32 x = a.c[i], y = b.c[comps(b.t) > 1 ? i : 0];
@@ -1255,24 +1337,28 @@ static val_t unary(sl_t *c)
         v = unary(c);
         v.var = -1;
         if (v.t.base >= B_BOOL || !v.t.base) fail(c, "'-' does not work on %s", tname(v.t));
-        if (*t->s == '-') for (int i = 0; i < comps(v.t); i++) v.c[i] = NEG(v.c[i]);
+        if (*t->s == '-') for (int i = 0; i < comps(v.t); i++)
+            v.c[i] = v.t.base == B_UINT ? op2(c, SL_USUB, kbits(c, 0), v.c[i]) : NEG(v.c[i]);
     } else if (take(c, "!")) {
         v = unary(c);
         v = truth(mnot(mask_of(c, &v)));
     } else if (take(c, "~")) {
         v = unary(c);
-        if (v.t.base != B_INT) fail_on(c, t, "'~' does not work on %s", tname(v.t));
-        for (int i = 0; i < comps(v.t); i++) v.c[i] = SUB(KF(-1), v.c[i]);
+        if (v.t.base != B_INT && v.t.base != B_UINT) fail_on(c, t, "'~' does not work on %s", tname(v.t));
+        for (int i = 0; i < comps(v.t); i++)
+            v.c[i] = v.t.base == B_UINT ? op2(c, SL_XOR, v.c[i], kbits(c, ~0u)) : SUB(KF(-1), v.c[i]);
         v.var = -1;
     } else if (is(c, "++") || is(c, "--")) {
         next(c);
         val_t lv = unary(c), one = scalar(KF(1));
-        one.t.base = lv.t.base == B_INT ? B_INT : B_FLOAT;
+        one.t.base = lv.t.base;
+        if (lv.t.base == B_UINT) one.c[0] = kbits(c, 1);
         v = arith(c, *t->s, lv, one);
         assign(c, &lv, v);
         v.var = -1;
     } else {
         if (take(c, "(")) { v = expr(c); want(c, ")"); v.var = -1; }
+        else if (t->kind == T_UINT) { next(c); v = scalar(kbits(c, t->u)); v.t.base = B_UINT; }
         else if (t->kind == T_NUM || t->kind == T_INT) { next(c); v = scalar(K(c, t->f)); if (t->kind == T_INT) v.t = t_int; }
         else if (t->kind == T_ID) v = named(c);
         else fail(c, "a value expected before '%.*s'", t->kind == T_END ? 3 : t->len, t->s);
@@ -1321,7 +1407,8 @@ static val_t unary(sl_t *c)
                 v = r;
             } else if (is(c, "++") || is(c, "--")) {
                 val_t one = scalar(KF(1));
-                one.t.base = v.t.base == B_INT ? B_INT : B_FLOAT;
+                one.t.base = v.t.base;
+                if (v.t.base == B_UINT) one.c[0] = kbits(c, 1);
                 assign(c, &v, arith(c, *PEEK->s, v, one));
                 next(c);
                 v.var = -1;
@@ -1359,6 +1446,21 @@ static val_t binary(sl_t *c, int least)
         if (p == 2) { a = truth((mask_t){ op2(c, SL_XOR, whole(c, mask_of(c, &a)), whole(c, mask_of(c, &b))), SL_ZC }); continue; }
         if (p >= 10) { a = arith(c, *t->s, a, b); continue; }
         if (p == 9 || (p >= 4 && p <= 6)) { a = on_bits(c, t, a, b); continue; }
+        if (a.t.base == B_UINT || b.t.base == B_UINT) {
+            if (!type_eq(a.t, b.t) || (p == 8 && comps(a.t) != 1)) fail_on(c, t, "incompatible uint comparison");
+            if (p == 8) {
+                bool reverse = (*t->s == '>') != (t->len == 2);
+                i32 x = reverse ? b.c[0] : a.c[0], y = reverse ? a.c[0] : b.c[0];
+                a = truth((mask_t){ op2(c, SL_ULT, x, y), t->len == 2 ? SL_ZS : SL_ZC });
+            } else {
+                i32 different = kbits(c, 0);
+                for (int i = 0; i < comps(a.t); ++i)
+                    different = op2(c, SL_OR, different, op2(c, SL_XOR, a.c[i], b.c[i]));
+                i32 neq = op2(c, SL_ULT, kbits(c, 0), different);
+                a = truth((mask_t){neq, *t->s == '=' ? SL_ZS : SL_ZC});
+            }
+            continue;
+        }
         if (p == 8) {
             if (comps(a.t) != 1 || comps(b.t) != 1 || a.t.base >= B_BOOL || b.t.base >= B_BOOL) fail(c, "'%.*s' compares two numbers, not %s and %s", t->len, t->s, tname(a.t), tname(b.t));
             const i32 x = a.c[0], y = b.c[0];
@@ -1515,8 +1617,8 @@ static i32 array_limit(sl_t *c, int limit)
     const tok_t *t = PEEK;
     const val_t n = expr(c);
     want(c, "]");
-    if (n.t.base != B_INT || comps(n.t) != 1 || n.c[0] >= 0) fail_on(c, t, "the size of an array is a constant int");
-    const float f = num(c, n.c[0]);
+    if ((n.t.base != B_INT && n.t.base != B_UINT) || comps(n.t) != 1 || n.c[0] >= 0) fail_on(c, t, "the size of an array is a constant int");
+    const float f = n.t.base == B_UINT ? (float)bits(c, n.c[0]) : num(c, n.c[0]);
     if (!(f >= 1 && f <= limit)) fail_on(c, t, "an array has 1 to %d elements", limit);
     if (is(c, "[")) fail(c, "no arrays of arrays: use one and compute the index");
     return (i32)f;
@@ -1731,7 +1833,7 @@ static void loop(sl_t *c, u32 kind)             /* 'f'or, 'w'hile, 'd'o; after t
             if (type_of(c, PEEK, &t) && !eq(PEEK + 1, "(")) {
                 next(c);
                 declaration(c, t, false);
-                if (c->nvar == var + 1 && comps(t) == 1 && t.base != B_BOOL && !c->v[var].elems) h.iv = c->v[var].slot;
+                if (c->nvar == var + 1 && comps(t) == 1 && t.base != B_BOOL && t.base != B_UINT && !c->v[var].elems) h.iv = c->v[var].slot;
             } else { (void)expr(c); want(c, ";"); }
         }
         h.cond = c->pos;
@@ -2071,6 +2173,7 @@ static void stage_field(sl_t *c, sl_field_t *f, const tok_t *name, type_t t, u32
     f->is_array = elems != 0;
     if (t.base >= B_SAMPLER) f->type = t.base == B_VOLUME ? 0x8b5f : t.base == B_ARRAY ? 0x8dc1 : t.base == B_CUBE ? 0x8b60 : 0x8b5e;
     else if (t.base == B_BOOL) f->type = 0x8b56;
+    else if (t.base == B_UINT) f->type = t.rows == 1 ? 0x1405 : 0x8dc6 + t.rows - 2;
     else if (t.base == B_INT) f->type = t.rows == 1 ? 0x1404 : 0x8b53 + t.rows - 2;
     else if (t.base != B_FLOAT) fail_on(c, name, "unsupported shader interface type");
     else if (t.cols > 1) f->type = 0x8b5a + t.cols - 2;
@@ -2154,7 +2257,6 @@ static void stage_block(sl_t *c)
         bool ro = true;
         qualifiers(c, &ro);
         type_t t;
-        bool uns = PEEK->kind == T_ID && *PEEK->s == 'u';
         if (!type_of(c, PEEK, &t) || !t.base || t.base >= B_STRUCT)
             fail(c, "unsupported block member type");
         next(c);
@@ -2171,7 +2273,6 @@ static void stage_block(sl_t *c)
                 fail(c, "too many uniform words");
             sl_field_t *f = &s->uniform[s->nuniform];
             stage_field(c, f, name, t, c->user, elems);
-            if (uns) f->type = t.rows == 1 ? 0x1405 : 0x8dc6 + t.rows - 2;
             u32 align = elems || t.cols > 1 || t.rows >= 3 ? 4 : t.rows;
             f->block_word = (b->words + align - 1) & ~(align - 1);
             b->words = f->block_word + (elems || t.cols > 1 ? 4 * t.cols * f->count : t.rows);
@@ -2238,7 +2339,6 @@ static void program(sl_t *c)
             i = c->pos - 1;
             continue;
         }
-        bool uns = PEEK->kind == T_ID && *PEEK->s == 'u';
         if (!type_of(c, PEEK, &t) || !t.base || (!stage && t.base == B_BOOL)) {
             if (PEEK->len >= 7 && !memcmp(PEEK->s, "sampler", 7)) fail(c, "only sampler2D");
             if (stage) fail(c, "unsupported GLSL uniform type");
@@ -2260,8 +2360,6 @@ static void program(sl_t *c)
                 if (stage->nuniform == CZ_ARRAY_SIZE(stage->uniform)) fail_on(c, name, "too many uniforms");
                 stage_field(c, &stage->uniform[stage->nuniform++], name, t,
                             t.base >= B_SAMPLER ? (u32)samplers : c->user, elems);
-                if (uns && t.base == B_INT)
-                    stage->uniform[stage->nuniform-1].type = t.rows == 1 ? 0x1405 : 0x8dc6 + t.rows - 2;
             }
             if (t.base >= B_SAMPLER) {
                 if (elems && !stage) fail(c, "no arrays of samplers");
@@ -2317,7 +2415,7 @@ static void program(sl_t *c)
             break;
         }
     }
-    bool declared_output = false;
+    i32 color[4] = {-1,-1,-1,-1};
     c->dead = declare(c, NULL, t_float, 0, false);
     c->nglobal = c->nvar;
     c->pos = 0;
@@ -2336,8 +2434,8 @@ static void program(sl_t *c)
                 location = (int)PEEK->f;
                 next(c);
                 want(c, ")");
-                if (!vertex && (location != 0 || !is(c, "out")))
-                    fail(c, "only fragment output 0 is available");
+                if (!vertex && (location >= 4 || !is(c, "out")))
+                    fail(c, "invalid fragment output location");
             } else if (stage) {
                 want(c, "std140");
                 want(c, ")");
@@ -2365,12 +2463,20 @@ static void program(sl_t *c)
         const tok_t *name = PEEK;
         if (name->kind == T_ID && eq(name + 1, "(")) { next(c); next(c); function(c, t, name); continue; }
         if (out) {
-            if (stage && declared_output) fail(c, "only one fragment output is available");
-            declared_output = true;
+            if (stage && location < 0) {
+                for (location = 0; location < 4 && color[location] >= 0; ++location) {}
+            }
+            if (stage && (location >= 4 || color[location] >= 0))
+                fail(c, "duplicate or invalid fragment output location");
             if (name->kind != T_ID || t.base != B_FLOAT || t.cols != 1 || t.rows < 3) fail(c, "the output is a vec4");
             next(c);
             want(c, ";");
-            c->out = declare(c, name, t, 0, false);
+            i32 var = declare(c, name, t, 0, false);
+            if (!stage || !stage->color_mask || !location) c->out = var;
+            if (stage) {
+                color[location] = var;
+                stage->color_mask |= 1u << location;
+            }
         } else declaration(c, t, ro);
         c->nglobal = c->nvar;
     }
@@ -2399,6 +2505,16 @@ static void program(sl_t *c)
     if (stage) {
         bool written = false;
         for (int j = 0; j < r.t.rows; j++) written |= c->touched[c->v[c->out].slot + j];
+        if (!vertex) {
+            if (!stage->color_mask) stage->color_mask = 1;
+            for (int i = 1; i < 4; ++i) if (color[i] >= 0) {
+                val_t value = read_var(c, color[i]);
+                for (int j = 0; j < 4; ++j) {
+                    stage->outputs[4*i+j] = j < value.t.rows ? value.c[j] : KF(1);
+                    if (j < value.t.rows) written |= c->touched[c->v[color[i]].slot + j];
+                }
+            }
+        }
         if (!written && (vertex || isf(c, dead, 0)))
             fail(c, "no assignment to %s", vertex ? "gl_Position" : "fragment colour");
         if (vertex) stage->point_size = c->slot[c->v[point].slot];
@@ -2431,6 +2547,11 @@ static void finish(sl_t *c, sl_prog_t *p)
         roots = 1 + (c->stage->vertex ? (i32)c->stage->vary_slots : 0);
         add(c, SL_ALPHA, 0, -1, c->stage->discard, 0, 0);
         for (i32 i = 1; i < roots; i++) add(c, SL_ALPHA, 0, -1, c->stage->outputs[i-1], 0, 0);
+        for (int i = 1; i < 4; ++i) if (c->stage->color_mask & (1u << i)) {
+            for (int j = 0; j < 4; ++j)
+                add(c, SL_ALPHA, 0, -1, c->stage->outputs[4*i+j], 0, 0);
+            roots += 4;
+        }
         if (c->stage->vertex) {
             add(c, SL_ALPHA, 0, -1, c->stage->point_size, 0, 0);
             ++roots;

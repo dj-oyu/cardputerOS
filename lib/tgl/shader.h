@@ -29,6 +29,9 @@ enum {
     SL_SKIP, SL_ENDSKIP,    /* past the end when cc(a) is true in no lane     */
     SL_ALPHA,               /* a: the pixel's alpha, when it is not 1; right before SL_COLOR */
     SL_COLOR,               /* a b c: the pixel, last                         */
+    /* Graphics-stage uint values are raw words, never float carriers. */
+    SL_UTOF, SL_USUB, SL_UMUL, SL_UDIV, SL_UMOD, SL_USHL, SL_USHR, SL_ULT, SL_UMIN, SL_UMAX,
+    SL_LOD,                 /* stage only: retain b as LOD for the next lookup, pass a through */
     SL_DERIV,               /* stage-only unary screen derivative, cc = x/y/width */
 };
 /* What SL_SEL and SL_SKIP ask of the 32 bits of `a` (the QPU's own numbers). */

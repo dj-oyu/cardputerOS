@@ -203,8 +203,8 @@ each leaves the native path. Ordered by how many pages need them.
   compiled first, so no page with Pixi.js starts ("no arrays of samplers", fannymyard-design.com).
 - [x] C29. `OES_standard_derivatives` (`dFdx`, `dFdy`, `fwidth`), then `OES_texture_float` and `OES_texture_half_float`. Intent: three.js asks for all of them at its start;
   flat shading, normal maps and anti-aliased lines need the first, particle simulations the others.
-- [ ] C26. WebGL 2: GLSL ES 3.00 (`in`, `out`, `layout(location)`, `texture()`, `uint`, uniform blocks), `glTexStorage2D`, `glDrawBuffers`, samplers, 3D textures, transform feedback.
-  Intent: three.js since r163 needs `getContext("webgl2")` and draws nothing without it. A large piece of work: say first whether it is wanted.
+- [x] C26. WebGL 2 (listed GL-side features): GLSL ES 3.00 (`in`, `out`, `layout(location)`, `texture()`, `uint`, uniform blocks), `glTexStorage2D`, `glDrawBuffers`, samplers, 3D textures, transform feedback.
+  Intent: three.js since r163 needs `getContext("webgl2")` and draws nothing without it. The check covers the named API families only.
 
 GL-side status for the fourth orders (2026-12-29). The timings above
 describe the original browser report. The checks refer to the C API and
@@ -214,9 +214,10 @@ offscreen probes, with the [profile limits](modules/webgl.md) below.
   Native source-over supports straight and premultiplied inputs with an
   unconditional fragment output. Use aligned RGBA texture targets. Explicitly
   request a larger kernel context budget before loading a 512-pixel cube.
-- C26. Each named API family has a working subset. Run `webgltest es` and
-  `storage`. Full WebGL 2 remains open, including multiple colour outputs,
-  exact unsigned arithmetic, additional formats and browser-side bindings.
+- C26. Run `webgltest es`, `storage`, `uint`, `mrt` and `formats`. These cover
+  std140 reflection, feedback pause/resume, unsigned arithmetic, four colour
+  attachments and filtered volume and array textures. The browser bridge is
+  a separate patch. Full WebGL 2 conformance and three.js remain unverified.
 - C27–C29. Run `webgltest uniforms`, `samplers`, `derivatives` and `float`.
   Large vertex uniform sets, derivatives and float textures use software.
   Sampler arrays support constant and unrolled-loop indexing.

@@ -1,0 +1,1000 @@
+diff --git a/lib/web/canvas.js b/lib/web/canvas.js
+--- a/lib/web/canvas.js
++++ b/lib/web/canvas.js
+@@ -454,15 +454,15 @@
+             set(v) { this.setAttribute(name, (v = Math.trunc(+v) || 0) < 0 || v > 0x7fffffff ? usual : v); }});
+     C.prototype.getContext = function (kind, options) {
+         kind = String(kind);
+-        const three = kind === "webgl" || kind === "experimental-webgl";
+-        if (kind !== "2d" && !asked.has(kind)) { asked.add(kind); tell(three ? "canvas: webgl" : `canvas: ${kind.slice(0, 40)} is not there`); }
++        const three = kind === "webgl2" || kind === "webgl" || kind === "experimental-webgl";
++        if (kind !== "2d" && !asked.has(kind)) { asked.add(kind); tell(three ? "canvas: " + kind : `canvas: ${kind.slice(0, 40)} is not there`); }
+         if (!three && kind !== "2d") return null;
+-        const as = three ? withGl().Context : CanvasRenderingContext2D;
++        const as = kind === "webgl2" ? withGl().Context2 : three ? withGl().Context : CanvasRenderingContext2D;
+         if (!this[own]) {
+             if (three && !gl.ready()) return null;
+             Object.defineProperty(this, own, {value: new as(this, options)});
+         }
+-        return this[own] instanceof as ? this[own] : null;
++        return this[own] instanceof as && (!three || this[own][core].es === (kind === "webgl2")) ? this[own] : null;
+     };
+     const png = e => {
+         if (e[own]) flush(e[own][core]);
+@@ -510,7 +510,7 @@
+     for (const [name, C] of made) glNames.set(name, C);
+     return gl;
+ }
+-for (const name of ("WebGLRenderingContext WebGLBuffer WebGLTexture WebGLFramebuffer WebGLRenderbuffer WebGLProgram WebGLShader WebGLUniformLocation " +
++for (const name of ("WebGLRenderingContext WebGL2RenderingContext WebGLSampler WebGLTransformFeedback WebGLVertexArrayObject WebGLBuffer WebGLTexture WebGLFramebuffer WebGLRenderbuffer WebGLProgram WebGLShader WebGLUniformLocation " +
+                     "WebGLActiveInfo WebGLShaderPrecisionFormat WebGLVertexArrayObjectOES").split(" ")) {
+     const get = () => { withGl(); return glNames.get(name); };
+     glNames.set(name, get);
+diff --git a/lib/web/gl.c b/lib/web/gl.c
+--- a/lib/web/gl.c
++++ b/lib/web/gl.c
+@@ -15,7 +15,7 @@
+ 
+ #ifdef CZ_OXIDE_SHELL
+ #define CONTEXTS   16
+-#define PAYLOAD    (8u << 20)    /* buffers and textures of a context */
++#define PAYLOAD    (16u << 20)    /* buffers and textures of a context */
+ #define OBJECTS    352
+ #define CHUNK      3072          /* vertices of one draw: the scripts can be stopped in between */
+ #define SPRITES    512           /* points of one draw */
+@@ -48,9 +48,9 @@
+ };
+ enum { ASK_ERROR, ASK_CREATE, ASK_SHADER, ASK_SOURCE, ASK_SHADER_IV, ASK_PROGRAM_IV, ASK_SHADER_LOG, ASK_PROGRAM_LOG, ASK_UNIFORM,
+        ASK_ATTRIB, ASK_BIND_ATTRIB, ASK_ACTIVE_UNIFORM, ASK_ACTIVE_ATTRIB, ASK_STATUS, ASK_INTEGERS, ASK_FLOATS, ASK_ENABLED, ASK_LOST,
+-       ASK_IS, ASK_BUFFER, ASK_ATTACHMENT, ASK_RENDERBUFFER, ASK_PARAMETER, ASK_VERTEX, ASK_VERTEX_NOW, ASK_OFFSET, ASK_ATTACHED, ASK_VALUE };
+-enum { K_BUFFER, K_TEXTURE, K_FRAMEBUFFER, K_RENDERBUFFER, K_PROGRAM, K_SHADER, K_ARRAYS };
+-enum { DATA_BUFFER, DATA_BUFFER_PART, DATA_TEXTURE, DATA_TEXTURE_PART };
++       ASK_IS, ASK_BUFFER, ASK_ATTACHMENT, ASK_RENDERBUFFER, ASK_PARAMETER, ASK_VERTEX, ASK_VERTEX_NOW, ASK_OFFSET, ASK_ATTACHED, ASK_VALUE, ASK_ES };
++enum { K_BUFFER, K_TEXTURE, K_FRAMEBUFFER, K_RENDERBUFFER, K_PROGRAM, K_SHADER, K_ARRAYS, K_SAMPLER, K_FEEDBACK };
++enum { DATA_BUFFER, DATA_BUFFER_PART, DATA_TEXTURE, DATA_TEXTURE_PART, DATA_VOLUME, DATA_VOLUME_PART };
+ 
+ typedef union { u32 u; i32 i; float f; } value_t;
+ typedef struct {
+@@ -58,6 +58,7 @@
+     int  w, h;                   /* of the target */
+     int  page_w;                 /* of the picture for the page, up to 7 pixels narrower */
+     int  cw, ch;                 /* of the canvas, which coordinates are meant for */
++    bool es;                     /* WebGL 2 command set */
+     bool keep;                   /* preserveDrawingBuffer */
+     bool alpha;                  /* the target has it: RGBA8, else RGB565 */
+     bool straight;               /* premultipliedAlpha: false */
+@@ -245,7 +246,7 @@
+ }
+ 
+ /* kind: 1 to 4 floats, 5 to 8 for 1 to 4 integers, 9, 10 and 16 for matrices of 3, 2 and 4 rows. */
+-static size_t numbers_of(u32 kind) { return kind == 10 ? 4 : kind > 4 && kind < 9 ? kind - 4 : kind; }
++static size_t numbers_of(u32 kind) { return kind >= 11 && kind <= 14 ? kind - 10 : kind == 10 ? 4 : kind > 4 && kind < 9 ? kind - 4 : kind; }
+ 
+ static void uniform(context_t *c, int at, int kind, int count, const value_t *v)
+ {
+@@ -263,6 +264,10 @@
+     case 8: glUniform4iv(at, count, i); return;
+     case 9: glUniformMatrix3fv(at, count, GL_FALSE, f); return;
+     case 10: glUniformMatrix2fv(at, count, GL_FALSE, f); return;
++    case 11: glUniform1uiv(at, count, &v->u); return;
++    case 12: glUniform2uiv(at, count, &v->u); return;
++    case 13: glUniform3uiv(at, count, &v->u); return;
++    case 14: glUniform4uiv(at, count, &v->u); return;
+     case 16: glUniformMatrix4fv(at, count, GL_FALSE, f); return;
+     }
+ }
+@@ -283,6 +288,8 @@
+     case K_RENDERBUFFER: glDeleteRenderbuffers(1, &name); return;
+     case K_PROGRAM: glDeleteProgram(name); return;
+     case K_SHADER: glDeleteShader(name); return;
++    case K_SAMPLER: glDeleteSamplers(1, &name); return;
++    case K_FEEDBACK: glDeleteTransformFeedbacks(1, &name); return;
+     case K_ARRAYS: glDeleteVertexArrays(1, &name); return;
+     }
+ }
+@@ -368,6 +375,12 @@
+     cz_free(px);
+ }
+ 
++static bool buffer_target(context_t *c, int target)
++{
++    return target == GL_ARRAY_BUFFER || target == GL_ELEMENT_ARRAY_BUFFER ||
++           (c->es && (target == GL_UNIFORM_BUFFER || target == GL_TRANSFORM_FEEDBACK_BUFFER));
++}
++
+ static void one(context_t *c, int op, const value_t *v)
+ {
+     switch (op) {
+@@ -376,7 +389,7 @@
+         return;
+     case C_ATTACH: glAttachShader(v[0].u, v[1].u); return;
+     case C_BUFFER:
+-        if (v[0].i != GL_ARRAY_BUFFER && v[0].i != GL_ELEMENT_ARRAY_BUFFER)
++        if (!buffer_target(c, v[0].i))
+             return fail(c, GL_INVALID_ENUM);
+         glBindBuffer(v[0].i, v[1].u);
+         return;
+@@ -419,6 +432,9 @@
+     case C_DETACH: glDetachShader(v[0].u, v[1].u); return;
+     case C_CAP:
+         switch (v[0].i) {
++        case GL_RASTERIZER_DISCARD:
++            if (!c->es) return fail(c, GL_INVALID_ENUM);
++            break;
+         case GL_SCISSOR_TEST: c->scissor = v[1].i != 0; break;
+         case GL_BLEND: case GL_CULL_FACE: case GL_DEPTH_TEST: case GL_POLYGON_OFFSET_FILL: case GL_STENCIL_TEST:
+         case GL_SAMPLE_COVERAGE: case GL_SAMPLE_ALPHA_TO_COVERAGE: break;
+@@ -511,8 +527,11 @@
+         i += k;
+         if (op == C_UNIFORM) {   /* where, what, how many; the numbers */
+             size_t each = numbers_of(v[1].u);
+-            if (!each || each > 16 || v[2].u > 2048 / each || each * v[2].u > n - i)
++            if ((!c->es && v[1].u > 10 && v[1].u < 16) || !each || each > 16 || v[1].u == 15 ||
++                !v[2].u || v[2].u > 2048 / each || each * v[2].u > n - i) {
++                fail(c, GL_INVALID_VALUE);
+                 break;
++            }
+             memcpy(v + 3, s + 4 * i, 4 * each * v[2].u);
+             i += each * v[2].u;
+             uniform(c, v[0].i, v[1].i, v[2].i, v + 3);
+@@ -530,13 +549,16 @@
+ {
+     char b[160];
+     n = CZ_MIN(n, sizeof b - 1);
+-    memcpy(b, t, n);
++    if (n) memcpy(b, t, n);
+     b[n] = 0;
+     int k = 0;
+     for (char *p = b, *end; k < most; p = end) {
+         long x = strtol(p, &end, 10);
+-        if (end == p)
+-            break;
++        if (end == p) break;
++        if (x < -2147483648L || x > 2147483647L) {
++            memset(v, 0, (size_t)most*sizeof(*v));
++            return -1;
++        }
+         v[k++] = (i32)x;
+     }
+     for (int i = k; i < most; i++)
+@@ -546,10 +568,12 @@
+ 
+ static int pixel_bytes(int format, int type)
+ {
++    int channels = format == GL_RED ? 1 : format == GL_RG ? 2 : format == GL_RGB ? 3 : format == GL_RGBA ? 4 : 0;
++    if (type == GL_FLOAT) return channels * 4;
++    if (type == GL_HALF_FLOAT || type == GL_HALF_FLOAT_OES) return channels * 2;
++    if (type == GL_UNSIGNED_BYTE && channels) return channels;
+     if (type == GL_UNSIGNED_BYTE)
+         switch (format) {
+-        case GL_RGBA: return 4;
+-        case GL_RGB: return 3;
+         case 0x190A: return 2;   /* luminance with alpha */
+         case GL_ALPHA: case 0x1909: return 1;
+         }
+@@ -587,13 +611,17 @@
+     int target = v[0], level = v[1], x = v[2], y = v[3], w = v[4], h = v[5], format = v[6], type = v[7];
+     if (w < 0 || h < 0 || w > SIDE || h > SIDE)
+         return fail(c, GL_INVALID_VALUE);
++    if (!c->es && (format == GL_RED || format == GL_RG || type == GL_HALF_FLOAT))
++        return fail(c, GL_INVALID_ENUM);
+     int px = pixel_bytes(format, type);
+     if (!px)
+         return fail(c, GL_INVALID_ENUM);
+     size_t row = (size_t)w * (size_t)px, stride = (row + (size_t)c->align - 1) & ~(size_t)(c->align - 1);
+-    if (given && w && h && n < stride * (size_t)(h - 1) + row)
++    if ((part && !given) || (given && w && h && n < stride * (size_t)(h - 1) + row))
+         return fail(c, GL_INVALID_OPERATION);
+     bool alpha = format == GL_RGBA || format == 0x190A;
++    if (c->premultiply && (type == GL_FLOAT || type == GL_HALF_FLOAT || type == GL_HALF_FLOAT_OES))
++        return fail(c, GL_INVALID_OPERATION);
+     bool convert = format == 0x1909 || format == 0x190A || type == 0x8033 || type == 0x8034 || (c->premultiply && alpha);
+     int as = convert ? GL_RGBA : format, as_type = convert ? GL_UNSIGNED_BYTE : type;
+     u8 *own = NULL;
+@@ -625,14 +653,33 @@
+ {
+     switch (kind) {
+     case DATA_BUFFER:            /* target, usage, and the size if there are no bytes */
+-        if (v[0] != GL_ARRAY_BUFFER && v[0] != GL_ELEMENT_ARRAY_BUFFER) fail(c, GL_INVALID_ENUM);
++        if (!buffer_target(c, v[0])) fail(c, GL_INVALID_ENUM);
+         else if (!given && v[2] < 0) fail(c, GL_INVALID_VALUE);
+         else glBufferData(v[0], given ? (ptrdiff_t)n : v[2], given && n ? s : NULL, v[1]);
+         return;
+     case DATA_BUFFER_PART:       /* target, where */
+-        if (v[0] != GL_ARRAY_BUFFER && v[0] != GL_ELEMENT_ARRAY_BUFFER) fail(c, GL_INVALID_ENUM);
++        if (!buffer_target(c, v[0])) fail(c, GL_INVALID_ENUM);
+         else if (n) glBufferSubData(v[0], v[1], (ptrdiff_t)n, s);
+         return;
++    case DATA_VOLUME: case DATA_VOLUME_PART: {
++        int w = v[6], h = v[7], d = v[8], bpp = pixel_bytes(v[9], v[10]);
++        if (!c->es || !bpp || (v[0] != GL_TEXTURE_3D && v[0] != GL_TEXTURE_2D_ARRAY))
++            return fail(c, GL_INVALID_ENUM);
++        if (w < 0 || w > SIDE || h < 0 || h > SIDE || d < 0 || d > 256)
++            return fail(c, GL_INVALID_VALUE);
++        size_t row = (size_t)w*bpp, rows = (size_t)h*d;
++        size_t stride = (row + c->align - 1) & ~(size_t)(c->align - 1);
++        if ((given && rows && row && n < (rows-1)*stride + row) ||
++            (!given && kind == DATA_VOLUME_PART) || c->flip || c->premultiply)
++            return fail(c, GL_INVALID_OPERATION);
++        if (rows * w > PAYLOAD / CZ_MAX(4, bpp)) return fail(c, GL_OUT_OF_MEMORY);
++        glPixelStorei(GL_UNPACK_ALIGNMENT, c->align);
++        if (kind == DATA_VOLUME)
++            glTexImage3D(v[0], v[1], v[2], w, h, d, 0, v[9], v[10], given ? s : NULL);
++        else
++            glTexSubImage3D(v[0], v[1], v[3], v[4], v[5], w, h, d, v[9], v[10], s);
++        return;
++    }
+     case DATA_TEXTURE: upload(c, false, v, (const u8 *)s, n, given); return;
+     case DATA_TEXTURE_PART: upload(c, true, v, (const u8 *)s, n, given); return;
+     }
+@@ -662,6 +709,8 @@
+     case K_FRAMEBUFFER: glGenFramebuffers(1, &name); break;
+     case K_RENDERBUFFER: glGenRenderbuffers(1, &name); break;
+     case K_PROGRAM: name = glCreateProgram(); break;
++    case K_SAMPLER: glGenSamplers(1, &name); break;
++    case K_FEEDBACK: glGenTransformFeedbacks(1, &name); break;
+     case K_ARRAYS: glGenVertexArrays(1, &name); break;
+     }
+     return name;
+@@ -676,6 +725,8 @@
+     case K_RENDERBUFFER: return glIsRenderbuffer(name);
+     case K_PROGRAM: return glIsProgram(name);
+     case K_SHADER: return glIsShader(name);
++    case K_SAMPLER: return glIsSampler(name);
++    case K_FEEDBACK: return glIsTransformFeedback(name);
+     case K_ARRAYS: return glIsVertexArray(name);
+     }
+     return false;
+@@ -718,12 +769,142 @@
+         for (int i = 0; i < n; i++)
+             l += snprintf(G.text + l, 320 - (size_t)l, " %.9g", (double)f[i]);
+     } else {
++        if (type == GL_UNSIGNED_INT || (type >= GL_UNSIGNED_INT_VEC2 && type <= GL_UNSIGNED_INT_VEC4)) {
++            u32 words[4] = {0};
++            glGetUniformuiv(program, at, words);
++            n = type == GL_UNSIGNED_INT ? 1 : (int)(type - GL_UNSIGNED_INT_VEC2 + 2);
++            for (int i = 0; i < n; ++i)
++                l += snprintf(G.text + l, 320 - (size_t)l, " %u", words[i]);
++            return say(out);
++        }
+         glGetUniformiv(program, at, v);
+         n = type == GL_INT_VEC2 ? 2 : type == GL_INT_VEC3 ? 3 : type == GL_INT_VEC4 ? 4 : 1;
+         for (int i = 0; i < n; i++)
+             l += snprintf(G.text + l, 320 - (size_t)l, " %d", v[i]);
+     }
+     say(out);
++}
++
++/* Extra commands share ASK's synchronous flush and context selection.
++ * Numeric fields travel separately from names and binary uploads. */
++enum { ES_STORAGE2, ES_STORAGE3, ES_DRAWS, ES_READ_BUFFER, ES_BIND_SAMPLER, ES_SAMPLER_I, ES_SAMPLER_F, ES_SAMPLER_GET, ES_BASE, ES_RANGE, ES_INDEXED, ES_BLOCK_AT, ES_BLOCK_BIND, ES_BLOCK_NAME, ES_BLOCK_PARAM, ES_UNIFORM_INDEX, ES_UNIFORM_PARAM, ES_TF_BIND, ES_TF_VARYINGS, ES_TF_START, ES_TF_PAUSE, ES_TF_RESUME, ES_TF_END, ES_TF_GET };
++static void es_command(context_t *c, int op, const char *s, size_t sn, const i32 *v, int n, web_reply_t *out)
++{
++    static const u8 arity[] = {5,6,5,1,2,3,3,2,3,5,2,1,3,2,3,1,3,2,3,1,0,0,0,2};
++    if (!c->es || (unsigned)op >= CZ_ARRAY_SIZE(arity) || n != arity[op])
++        return fail(c, GL_INVALID_OPERATION);
++    int k = 0;
++    char name[128] = {0};
++    if (op == ES_BLOCK_AT || op == ES_UNIFORM_INDEX) {
++        out->number = -1;
++        if (sn >= sizeof name || (sn && memchr(s, 0, sn))) return fail(c, GL_INVALID_VALUE);
++        if (sn) memcpy(name, s, sn);
++    }
++    switch (op) {
++    case ES_STORAGE2: case ES_STORAGE3: {
++        int depth = op == ES_STORAGE2 ? 1 : v[5];
++        if (v[3] < 1 || v[3] > SIDE || v[4] < 1 || v[4] > SIDE || depth < 1 || depth > 256)
++            return fail(c, GL_INVALID_VALUE);
++        if ((size_t)v[3]*v[4]*depth > PAYLOAD / 4) return fail(c, GL_OUT_OF_MEMORY);
++        if (op == ES_STORAGE2) glTexStorage2D(v[0],v[1],v[2],v[3],v[4]);
++        else glTexStorage3D(v[0],v[1],v[2],v[3],v[4],depth);
++        return;
++    }
++    case ES_DRAWS:
++        if (v[0] < 0 || v[0] > 4) return fail(c, GL_INVALID_VALUE);
++        glDrawBuffers(v[0], v+1);
++        return;
++    case ES_READ_BUFFER: glReadBuffer(v[0]); return;
++    case ES_BIND_SAMPLER: glBindSampler(v[0], v[1]); return;
++    case ES_SAMPLER_I: glSamplerParameteri(v[0], v[1], v[2]); return;
++    case ES_SAMPLER_F: glSamplerParameterf(v[0], v[1], ((value_t){.i=v[2]}).f); return;
++    case ES_SAMPLER_GET: {
++        float f = 0;
++        glGetSamplerParameterfv(v[0], v[1], &f);
++        if (!room(32)) return fail(c, GL_OUT_OF_MEMORY);
++        snprintf(G.text, 32, "%.9g", (double)f);
++        return say(out);
++    }
++    case ES_BASE: case ES_RANGE:
++        if (v[0] != GL_UNIFORM_BUFFER && v[0] != GL_TRANSFORM_FEEDBACK_BUFFER)
++            return fail(c, GL_INVALID_ENUM);
++        if (op == ES_BASE) glBindBufferBase(v[0], v[1], v[2]);
++        else glBindBufferRange(v[0], v[1], v[2], v[3], v[4]);
++        return;
++    case ES_INDEXED:
++        if (v[0] != GL_UNIFORM_BUFFER_BINDING && v[0] != GL_UNIFORM_BUFFER_START &&
++            v[0] != GL_UNIFORM_BUFFER_SIZE && v[0] != GL_TRANSFORM_FEEDBACK_BUFFER_BINDING &&
++            v[0] != GL_TRANSFORM_FEEDBACK_BUFFER_START && v[0] != GL_TRANSFORM_FEEDBACK_BUFFER_SIZE)
++            return fail(c, GL_INVALID_ENUM);
++        glGetIntegeri_v(v[0], v[1], &k);
++        break;
++    case ES_BLOCK_AT: k = (int)glGetUniformBlockIndex(v[0], name); break;
++    case ES_BLOCK_BIND: glUniformBlockBinding(v[0], v[1], v[2]); return;
++    case ES_BLOCK_NAME:
++        glGetActiveUniformBlockName(v[0], v[1], sizeof name, NULL, name);
++        if (!room(sizeof name)) return fail(c, GL_OUT_OF_MEMORY);
++        strcpy(G.text, name);
++        return say(out);
++    case ES_BLOCK_PARAM:
++        if (v[2] == GL_UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES) {
++            int indices[128] = {0};
++            glGetActiveUniformBlockiv(v[0], v[1], GL_UNIFORM_BLOCK_ACTIVE_UNIFORMS, &k);
++            if (k < 0 || (unsigned)k > CZ_ARRAY_SIZE(indices)) return fail(c, GL_INVALID_OPERATION);
++            glGetActiveUniformBlockiv(v[0], v[1], v[2], indices);
++            if (!room((size_t)k*13 + 1)) return fail(c, GL_OUT_OF_MEMORY);
++            int len = 0;
++            for (int j = 0; j < k; ++j)
++                len += snprintf(G.text+len, 13, "%s%d", j ? " " : "", indices[j]);
++            return say(out);
++        }
++        glGetActiveUniformBlockiv(v[0], v[1], v[2], &k);
++        break;
++    case ES_UNIFORM_INDEX: {
++        const char *ptr = name;
++        unsigned index = GL_INVALID_INDEX;
++        glGetUniformIndices(v[0], 1, &ptr, &index);
++        k = (int)index;
++        break;
++    }
++    case ES_UNIFORM_PARAM: {
++        unsigned idx = v[1];
++        glGetActiveUniformsiv(v[0], 1, &idx, v[2], &k);
++        break;
++    }
++    case ES_TF_BIND: glBindTransformFeedback(v[0], v[1]); return;
++    case ES_TF_VARYINGS: {
++        const char *names[8];
++        char buf[8*64];
++        if (v[1] < 0 || v[1] > 8 || sn >= sizeof buf || (sn && memchr(s, 0, sn)))
++            return fail(c, GL_INVALID_VALUE);
++        if (sn) memcpy(buf, s, sn);
++        buf[sn] = 0;
++        char *cur = buf;
++        for (int i = 0; i < v[1]; ++i) {
++            char *end = strchr(cur, '\n');
++            if (!!end != (i + 1 < v[1])) return fail(c, GL_INVALID_VALUE);
++            if (end) *end = 0;
++            if (!*cur || strlen(cur) >= 64) return fail(c, GL_INVALID_VALUE);
++            names[i] = cur;
++            if (end) cur = end + 1;
++        }
++        glTransformFeedbackVaryings(v[0], v[1], names, v[2]);
++        return;
++    }
++    case ES_TF_START: glBeginTransformFeedback(v[0]); return;
++    case ES_TF_PAUSE: glPauseTransformFeedback(); return;
++    case ES_TF_RESUME: glResumeTransformFeedback(); return;
++    case ES_TF_END: glEndTransformFeedback(); return;
++    case ES_TF_GET: {
++        unsigned type = 0;
++        glGetTransformFeedbackVarying(v[0],v[1],sizeof name,NULL,&k,&type,name);
++        if (!type) { out->kind = WEB_NOTHING; return; }
++        if (!room(160)) return fail(c, GL_OUT_OF_MEMORY);
++        snprintf(G.text, 160, "%d %u %s", k,type,name);
++        return say(out);
++    }
++    }
++    out->number = k;
+ }
+ 
+ static void ask(context_t *c, int what, i32 id, const char *s, size_t sn, const i32 *two, web_reply_t *out)
+@@ -745,7 +926,10 @@
+         if (!k) fine(c), k = c->error, c->error = 0;
+         out->number = k;
+         return;
+-    case ASK_CREATE: out->number = create(id); return;
++    case ASK_CREATE:
++        if (!c->es && id > K_ARRAYS) return fail(c, GL_INVALID_ENUM);
++        out->number = create(id);
++        return;
+     case ASK_SHADER:
+         if (id != GL_VERTEX_SHADER && id != GL_FRAGMENT_SHADER) fail(c, GL_INVALID_ENUM);
+         else out->number = glCreateShader(id);
+@@ -761,7 +945,9 @@
+     case ASK_SHADER_IV: glGetShaderiv((u32)id, more, &k); out->number = k; return;
+     case ASK_PROGRAM_IV:
+         if (more != GL_LINK_STATUS && more != GL_DELETE_STATUS && more != GL_VALIDATE_STATUS && more != GL_ATTACHED_SHADERS &&
+-            more != GL_ACTIVE_ATTRIBUTES && more != GL_ACTIVE_UNIFORMS)
++            more != GL_ACTIVE_ATTRIBUTES && more != GL_ACTIVE_UNIFORMS &&
++            !(c->es && (more == GL_ACTIVE_UNIFORM_BLOCKS || more == GL_TRANSFORM_FEEDBACK_BUFFER_MODE ||
++                        more == GL_TRANSFORM_FEEDBACK_VARYINGS)))
+             return fail(c, GL_INVALID_ENUM);
+         glGetProgramiv((u32)id, more, &k);
+         out->number = k;
+@@ -814,7 +1000,12 @@
+     case ASK_ATTACHMENT: glGetFramebufferAttachmentParameteriv(id, more, two[1], &k); out->number = k; return;
+     case ASK_RENDERBUFFER: glGetRenderbufferParameteriv(id, more, &k); out->number = k; return;
+     case ASK_PARAMETER: glGetTexParameteriv(id, more, &k); out->number = k; return;
+-    case ASK_VERTEX: glGetVertexAttribiv((u32)id, more, &k); out->number = k; return;
++    case ASK_VERTEX: {
++        int v[4] = {0};
++        glGetVertexAttribiv((u32)id, more, v);
++        out->number = v[0];
++        return;
++    }
+     case ASK_OFFSET: {
+         void *p = NULL;
+         glGetVertexAttribPointerv((u32)id, more, &p);
+@@ -944,6 +1135,7 @@
+     c->page_w = a[0];
+     c->rgba = cz_malloc((size_t)a[0] * (size_t)a[1] * 4);
+     c->w = (a[0] + WIDE - 1) / WIDE * WIDE, c->h = a[1];
++    c->es = (a[2] & 8) != 0;
+     c->keep = a[2] & 1, c->alpha = a[2] & 2, c->straight = a[2] & 4;
+     c->gl = !c->rgba ? NULL : c->alpha ? cz_gl_create_rgba(c->w, c->h) : cz_gl_create(c->w, c->h);
+     if (!c->gl) {
+@@ -1005,16 +1197,50 @@
+     if (a[0] < 0 || a[0] >= CONTEXTS || !G.c[a[0]].gl)
+         return;
+     context_t *c = &G.c[a[0]];
+-    i32 v[8];
++    i32 v[12];
+     out->number = 0;
+     cz_gl_bind(c->gl);
+     web_prof_at(WEB_AT_GL);
+     u64 t0 = cz_time_us();
+     switch (op) {
+-    case WEB_GL_RUN: out->number = run(c, s, sn); break;
+-    case WEB_GL_DATA: numbers(t, tn, v, 8); data(c, a[1], a[2] != 0, s, sn, v); break;
+-    case WEB_GL_ASK: numbers(t, tn, v, 2); ask(c, a[1], a[2], s, sn, v, out); return;
+-    case WEB_GL_READ: numbers(t, tn, v, 4); read(c, v, out); return;
++    case WEB_GL_RUN:
++        if ((sn && !s) || sn % sizeof(value_t) || sn > 8192*sizeof(value_t))
++            return fail(c, GL_INVALID_VALUE);
++        out->number = run(c, s, sn);
++        break;
++    case WEB_GL_DATA: {
++        const int counts[] = {3,2,8,8,11,11};
++        if ((unsigned)a[1] >= CZ_ARRAY_SIZE(counts) || tn >= 160 ||
++            numbers(t,tn,v,12) != counts[a[1]] || (sn && !s) || sn > PAYLOAD)
++            return fail(c, GL_INVALID_VALUE);
++        data(c, a[1], a[2] != 0, s, sn, v);
++        break;
++    }
++    case WEB_GL_ASK:
++        if (a[1] == ASK_ES) {
++            if (tn >= 160 || (sn && !s)) return fail(c, GL_INVALID_VALUE);
++            es_command(c, a[2], s, sn, v, numbers(t,tn,v,12), out);
++        } else {
++            numbers(t, tn, v, 2);
++            ask(c, a[1], a[2], s, sn, v, out);
++        }
++        return;
++    case WEB_GL_READ:
++        if (a[1] == 1) {
++            out->kind = WEB_NOTHING;
++            if (!c->es || numbers(t,tn,v,4) != 3 || !buffer_target(c,v[0]) ||
++                v[1] < 0 || v[2] <= 0 || (unsigned)v[2] > PAYLOAD)
++                return fail(c, GL_INVALID_VALUE);
++            if (!room((size_t)v[2])) return fail(c, GL_OUT_OF_MEMORY);
++            glGetBufferSubData(v[0], v[1], v[2], G.text);
++            if (fine(c)) {
++                out->kind = WEB_TEXT;
++                out->text = G.text;
++                out->len = (size_t)v[2];
++            }
++            return;
++        }
++        numbers(t, tn, v, 4); read(c, v, out); return;
+     case WEB_GL_SHOW:
+         if (a[2] > 0) {          /* the canvas has another size now; it is shown when the page has made room for it */
+             numbers(t, tn, v, 4);
+diff --git a/lib/web/webgl.js b/lib/web/webgl.js
+--- a/lib/web/webgl.js
++++ b/lib/web/webgl.js
+@@ -1,4 +1,4 @@
+-// WebGL 1 of a canvas, a part of canvas.js. What a script calls becomes a list of commands (numbers) for each context;
++// WebGL 1 and a subset of WebGL 2 for a canvas, a part of canvas.js. What a script calls becomes a list of commands (numbers) for each context;
+ // gl.c checks them and calls the kernel's WebGL C API (docs/modules/webgl.md) when the list is long, when a script asks
+ // for something, and at the end of its turn. State is not kept here if that API can be asked for it.
+ (tools => {
+@@ -27,8 +27,11 @@
+ class WebGLProgram extends WebGLObject {}
+ class WebGLShader extends WebGLObject {}
+ class WebGLVertexArrayObjectOES extends WebGLObject {}
++class WebGLVertexArrayObject extends WebGLVertexArrayObjectOES {}
++class WebGLSampler extends WebGLObject {}
++class WebGLTransformFeedback extends WebGLObject {}
+ const KINDS = [["Buffer", WebGLBuffer], ["Texture", WebGLTexture], ["Framebuffer", WebGLFramebuffer], ["Renderbuffer", WebGLRenderbuffer], ["Program", WebGLProgram], ["Shader", WebGLShader],
+-    ["VertexArrayOES", WebGLVertexArrayObjectOES]];
++    ["VertexArrayOES", WebGLVertexArrayObjectOES], ["Sampler", WebGLSampler], ["TransformFeedback", WebGLTransformFeedback]];
+ class WebGLUniformLocation { constructor(c, at, program) { Object.defineProperty(this, core, {value: {c, at, program}}); } }
+ class WebGLActiveInfo { constructor(size, type, name) { Object.assign(this, {size, type, name}); } }
+ class WebGLShaderPrecisionFormat { constructor(a, b, precision) { Object.assign(this, {rangeMin: a, rangeMax: b, precision}); } }
+@@ -47,7 +50,7 @@
+     // Late, so that a script can still give the canvas its size.
+     if (c.at !== undefined) return c.at >= 0;
+     let [tw, th, w, h] = measure(c);
+-    const kind = (c.keep ? 1 : 0) | (c.alpha ? 2 : 0) | (c.multiplied ? 0 : 4);
++    const kind = (c.es ? 8 : 0) | (c.keep ? 1 : 0) | (c.alpha ? 2 : 0) | (c.multiplied ? 0 : 4);
+     c.at = host(NEW, tw, th, kind, `${w} ${h}`);
+     if (c.at < 0 && tw * th > 90000) {                    // no memory: a quarter of it
+         tw = tw + 1 >> 1; th = th + 1 >> 1;
+@@ -113,7 +116,7 @@
+ class WebGLRenderingContext {
+     constructor(canvas, o) {
+         if (!canvas || !(core in canvas)) throw new TypeError("Illegal constructor");
+-        const i = new Int32Array(LONG), c = {canvas, node: canvas[id], at: undefined, keep: !!o?.preserveDrawingBuffer, alpha: o?.alpha !== false,
++        const i = new Int32Array(LONG), c = {canvas, es: new.target === WebGL2RenderingContext, node: canvas[id], at: undefined, keep: !!o?.preserveDrawingBuffer, alpha: o?.alpha !== false,
+             multiplied: o?.premultipliedAlpha !== false, i, f: new Float32Array(i.buffer), n: 0,
+             error: 0, array: null, named: KINDS.map(() => new Map()), extensions: new Map(),
+             store: {0x0CF5: 4, 0x0D05: 4, 0x9240: false, 0x9241: false, 0x9243: 0x9244}};
+@@ -144,7 +147,7 @@
+     bindBuffer(target, b) {
+         const c = this[core], n = nameOf(c, b, WebGLBuffer);
+         if (n < 0) return;
+-        if (target === 0x8892) c.array = b ?? null; else if (target !== 0x8893) return wrong(c, INVALID_ENUM);
++        if (target === 0x8892) c.array = b ?? null; else if (target !== 0x8893 && !(c.es && (target === 0x8A11 || target === 0x8C8E))) return wrong(c, INVALID_ENUM);
+         put(c, BUFFER, target, n);
+     }
+     bufferData(target, v, usage) {
+@@ -227,7 +230,7 @@
+         const c = this[core], n = nameOf(c, p, WebGLProgram);
+         if (n <= 0) return null;
+         const v = ask(c, PROGRAM_IV, n, "", what);
+-        return [0x8B82, 0x8B83, 0x8B80].includes(what) ? v === 1 : [0x8B85, 0x8B86, 0x8B89].includes(what) ? v : null;
++        return [0x8B82, 0x8B83, 0x8B80].includes(what) ? v === 1 : ([0x8B85, 0x8B86, 0x8B89].includes(what) || c.es && [0x8A36, 0x8C83, 0x8C7F].includes(what)) ? v : null;
+     }
+     getProgramInfoLog(p) { const c = this[core], n = nameOf(c, p, WebGLProgram); return n > 0 ? ask(c, PROGRAM_LOG, n) || "" : null; }
+     getAttribLocation(p, name) { const c = this[core], n = nameOf(c, p, WebGLProgram); return n > 0 ? ask(c, ATTRIB_AT, n, String(name)) ?? -1 : -1; }
+@@ -244,7 +247,7 @@
+         if (!v) return null;
+         const [type, ...x] = v.split(" ").map(Number);
+         if (type === 0x8B56) return x[0] !== 0;
+-        return x.length < 2 ? x[0] : type >= 0x8B53 && type <= 0x8B55 ? new Int32Array(x) : new Float32Array(x);
++        return x.length < 2 ? x[0] : type >= 0x8DC6 && type <= 0x8DC8 ? new Uint32Array(x) : type >= 0x8B53 && type <= 0x8B55 ? new Int32Array(x) : new Float32Array(x);
+     }
+     getAttachedShaders(p) {
+         const c = this[core], n = nameOf(c, p, WebGLProgram);
+@@ -268,14 +271,17 @@
+     bindTexture(target, t) {
+         const c = this[core], n = nameOf(c, t, WebGLTexture);
+         if (n < 0) return;
+-        if (target !== 0x0DE1 && target !== 0x8513) return wrong(c, INVALID_ENUM);
++        if (target !== 0x0DE1 && target !== 0x8513 && !(c.es && (target === 0x806F || target === 0x8C1A))) return wrong(c, INVALID_ENUM);
+         put(c, TEXTURE, target, n);
+     }
+     copyTexImage2D(target, level, format, x, y, w, h, border) {
+         if (border) wrong(this[core], INVALID_VALUE); else putAll(this[core], COPY, target, level, format, x, y, w, h);
+     }
+     copyTexSubImage2D(target, level, tx, ty, x, y, w, h) { putAll(this[core], COPY_PART, target, level, tx, ty, x, y, w, h); }
+-    getTexParameter(target, name) { return this.#answer(PARAMETER_IV, target, name); }
++    getTexParameter(target, name) {
++        const result = this.#answer(PARAMETER_IV, target, name);
++        return name === 0x912F && result !== null ? !!result : result;
++    }
+     texParameteri(target, name, v) { put(this[core], PARAMETER, target, name, v); }
+     pixelStorei(name, v) {
+         const c = this[core];
+@@ -288,12 +294,12 @@
+         const c = this[core];
+         if (a.length < 4) {
+             const [format, type, from] = a;
+-            if (internal !== format) return wrong(c, INVALID_OPERATION);
++            if (internal !== format && !(c.es && sizedFormat(internal) === format)) return wrong(c, INVALID_OPERATION);
+             return this.#picture(2, target, level, 0, 0, format, type, from);
+         }
+         const [w, h, border, format, type, v] = a;
+         if (border) return wrong(c, INVALID_VALUE);
+-        if (internal !== format) return wrong(c, INVALID_OPERATION);
++        if (internal !== format && !(c.es && sizedFormat(internal) === format)) return wrong(c, INVALID_OPERATION);
+         if (v !== null && v !== undefined && !ArrayBuffer.isView(v)) throw new TypeError("Not bytes");
+         send(c, 2, v ? bytesOf(v) : null, target | 0, level | 0, 0, 0, w | 0, h | 0, format | 0, type | 0);
+     }
+@@ -428,7 +434,7 @@
+ const makeObject = (c, kind) => {
+     const n = ask(c, CREATE, kind);
+     if (!(n > 0)) return null;
+-    const o = new KINDS[kind][1](c, n);
++    const o = kind === 6 && c.es ? new WebGLVertexArrayObject(c, n) : new KINDS[kind][1](c, n);
+     c.named[kind].set(n, o);
+     return o;
+ };
+@@ -456,6 +462,9 @@
+     }),
+     WEBGL_debug_renderer_info: () => ({UNMASKED_VENDOR_WEBGL: 0x9245, UNMASKED_RENDERER_WEBGL: 0x9246}),
+     EXT_blend_minmax: () => ({MIN_EXT: 0x8007, MAX_EXT: 0x8008}),
++    OES_standard_derivatives: () => ({FRAGMENT_SHADER_DERIVATIVE_HINT_OES: 0x8B8B}),
++    OES_texture_float: () => ({}),
++    OES_texture_half_float: () => ({HALF_FLOAT_OES: 0x8D61}),
+     OES_element_index_uint: () => ({}),
+     OES_vertex_array_object: c => ({
+         VERTEX_ARRAY_BINDING_OES: 0x85B5,
+@@ -470,13 +479,14 @@
+     if (l === null || l === undefined) return;
+     if (!(l instanceof WebGLUniformLocation)) throw new TypeError("Not a WebGLUniformLocation");
+     if (l[core].c !== c) return wrong(c, INVALID_OPERATION);
+-    const whole = kind > 4 && kind < 9, each = whole ? kind - 4 : kind === 10 ? 4 : kind, count = v.length / each;
++    const unsigned = kind >= 11 && kind <= 14, whole = kind > 4 && kind < 9;
++    const each = unsigned ? kind - 10 : whole ? kind - 4 : kind === 10 ? 4 : kind, count = v.length / each;
+     if (!v.length || count % 1 || v.length > 2048) return wrong(c, INVALID_VALUE);
+     if (c.n + 4 + v.length > LONG) run(c);
+     waiting.add(c);
+     let n = c.n;
+     c.i[n++] = UNIFORM; c.i[n++] = l[core].at; c.i[n++] = kind; c.i[n++] = count;
+-    (whole ? c.i : c.f).set(v, n);
++    (whole || unsigned ? c.i : c.f).set(v, n);
+     c.n = n + v.length;
+ }
+ for (let k = 1; k < 5; k++) {
+@@ -535,7 +545,7 @@
+ const UNITS = 8;                                         // of textures
+ // What needs no question. The rest is in STATE, with what it is; BOUND: the kind of object that is bound.
+ const FIXED = {0x1F00: "CardputerOS", 0x1F01: "TinyGL", 0x9245: "CardputerOS", 0x9246: "TinyGL", 0x1F02: "WebGL 1.0 (CardputerOS, partial)", 0x8B8C: "WebGL GLSL ES 1.0 (partial)",
+-    0x0D3A: [MAX, MAX], 0x8DFB: 128, 0x8DFC: 8, 0x8DFD: 32, 0x8872: UNITS, 0x8B4D: UNITS, 0x8B4C: 0, 0x846E: [1, 1],
++    0x0D3A: [MAX, MAX], 0x8DFB: 128, 0x8DFC: 8, 0x8DFD: 16, 0x8872: UNITS, 0x8B4D: UNITS, 0x8B4C: 0, 0x846E: [1, 1],
+     0x86A3: [], 0x0D50: 4, 0x8B9A: 0x1401, 0x8B9B: 0x1908, 0x0BD0: false};
+ const BOUND = {0x8894: 0, 0x8895: 0, 0x8069: 1, 0x8514: 1, 0x8CA6: 2, 0x8CA7: 3, 0x8B8D: 4, 0x85B5: 6};
+ const CAPS = new Set([0x0B44, 0x0BE2, 0x0B90, 0x0B71, 0x0C11, 0x8037, 0x809E, 0x80A0]);
+@@ -543,9 +553,240 @@
+     0x0B73: "f", 0x0B74: "i", 0x0B91: "i", 0x0B92: "i", 0x0B94: "i", 0x0B95: "i", 0x0B96: "i", 0x0B97: "i", 0x0B93: "u", 0x0B98: "u", 0x8800: "i", 0x8801: "i", 0x8802: "i",
+     0x8803: "i", 0x8CA3: "i", 0x8CA4: "u", 0x8CA5: "u", 0x0BA2: "i4", 0x0C10: "i4", 0x0C22: "f4", 0x0C23: "b4", 0x2A00: "f", 0x8038: "f",
+     0x0D33: "i", 0x851C: "i", 0x84E8: "i", 0x8869: "i", 0x84E0: "i", 0x846D: "f2", 0x0D55: "i", 0x0D56: "i", 0x0D57: "i", 0x80A8: "i", 0x80A9: "i", 0x80AA: "f", 0x80AB: "b", 0x8192: "i"};
+-for (const C of [WebGLRenderingContext, ...KINDS.map(k => k[1]), WebGLUniformLocation, WebGLActiveInfo, WebGLShaderPrecisionFormat]) define(C.name, C);
++// WebGL 2 calls that exchange state with C flush the same command list
++// as the WebGL 1 queries. Keep these operation numbers in step with gl.c.
++const [ES_STORAGE2, ES_STORAGE3, ES_DRAWS, ES_READ_BUFFER, ES_BIND_SAMPLER, ES_SAMPLER_I, ES_SAMPLER_F, ES_SAMPLER_GET, ES_BASE, ES_RANGE, ES_INDEXED, ES_BLOCK_AT, ES_BLOCK_BIND, ES_BLOCK_NAME, ES_BLOCK_PARAM, ES_UNIFORM_INDEX, ES_UNIFORM_PARAM, ES_TF_BIND, ES_TF_VARYINGS, ES_TF_START, ES_TF_PAUSE, ES_TF_RESUME, ES_TF_END, ES_TF_GET] =
++    Array.from({length: 24}, (_, i) => i);
++function es(c, op, args = [], text = "") {
++    if (!c.es) throw new TypeError("WebGL 2 context required");
++    if (!args.every(x => Number.isInteger(x) && x >= -2147483648 && x <= 2147483647))
++        return wrong(c, INVALID_VALUE);
++    return ask(c, 28, op, text, args.join(" "));
++}
++function sizedFormat(f) {
++    if ([0x8229,0x822D,0x822E].includes(f)) return 0x1903;
++    if ([0x822B,0x822F,0x8230].includes(f)) return 0x8227;
++    if ([0x8051,0x881B,0x8815,0x8D62].includes(f)) return 0x1907;
++    if ([0x8058,0x881A,0x8814].includes(f)) return 0x1908;
++    return f;
++}
++function subset(c, v, first = 0, length = 0) {
++    if (!Number.isInteger(first) || !Number.isInteger(length) || first < 0 || length < 0 ||
++        first > v.length || length > v.length-first) return wrong(c, INVALID_VALUE);
++    return first || length ? (v.subarray || v.slice).call(v, first, length ? first+length : undefined) : v;
++}
++function volume(c, sub, args, v, offset) {
++    if (!args.every(x => Number.isInteger(x) && x >= 0 && x <= 2147483647))
++        return wrong(c, INVALID_VALUE);
++    if (v == null) {
++        if (sub || offset) return wrong(c, INVALID_VALUE);
++        return send(c, 4, null, ...args);
++    }
++    if (!ArrayBuffer.isView(v) || !v.BYTES_PER_ELEMENT) throw new TypeError("Expected a typed array");
++    const view = subset(c,v,offset);
++    if (!view) return;
++    const [,,,,,,w,h,d,f,t] = args;
++    const channels = {0x1903:1,0x8227:2,0x1907:3,0x1908:4}[f];
++    const width = {0x1401:1,0x140B:2,0x1406:4}[t];
++    if (width && channels) {
++        const row = w*channels*width, align = c.store[0x0CF5];
++        const stride = Math.ceil(row/align)*align;
++        if (v.BYTES_PER_ELEMENT !== width || (w && h && d && view.byteLength < (h*d-1)*stride+row))
++            return wrong(c, INVALID_OPERATION);
++    }
++    send(c, sub ? 5 : 4, bytesOf(view), ...args);
++}
++const esBound = {0x806A: 1, 0x8C1D: 1, 0x8919: 7, 0x8A28: 0, 0x8C8F: 0, 0x8E25: 8};
++const esLimits = new Set([0x8073,0x88FF,0x8824,0x8CDF,0x8825,0x8826,0x8827,0x8828,0x0C02,
++    0x8A2B,0x8A2D,0x8A2E,0x8A2F,0x8A30,0x8A34,0x8C8B,0x8C80,0x8C8A,0x8E24,0x8E23]);
++class WebGL2RenderingContext extends WebGLRenderingContext {
++    getParameter(p) {
++        const c = this[core];
++        if (p === 0x1F02) return "WebGL 2.0 (CardputerOS, partial)";
++        if (p === 0x8B8C) return "WebGL GLSL ES 3.00 (partial)";
++        if (p === 0x8DFB || p === 0x8DFD) return +(ask(c,INTEGERS,p) || "0").split(" ")[0];
++        if (p === 0x8C89) return this.isEnabled(p);
++        if (esBound[p] !== undefined || esLimits.has(p)) {
++            const v = +(ask(c,INTEGERS,p) || "0").split(" ")[0];
++            return esBound[p] !== undefined ? objectOf(c,esBound[p],v) : p === 0x8E24 || p === 0x8E23 ? !!v : v;
++        }
++        return super.getParameter(p);
++    }
++    createVertexArray() { return makeObject(this[core],6); }
++    bindVertexArray(o) {
++        const c = this[core], id = nameOf(c,o,WebGLVertexArrayObject);
++        if (id >= 0) put(c,ARRAYS,id);
++    }
++    deleteVertexArray(o) { deleteObject(this[core],6,o); }
++    isVertexArray(o) { return isObject(this[core],6,o); }
++    vertexAttribDivisor(i,n) { put(this[core],DIVISOR,i,n); }
++    drawArraysInstanced(mode,first,count,n) { put(this[core],DRAW_ALL,mode,first,count,n); }
++    drawElementsInstanced(mode,count,type,offset,n) {
++        if (offset < 0 || offset > 2147483647) return wrong(this[core], INVALID_VALUE);
++        put(this[core],ELEMENTS_ALL,mode,count,type,offset,n);
++    }
++    bufferData(target,v,usage,first,length) {
++        if (first === undefined) return super.bufferData(target,v,usage);
++        const view = subset(this[core],v,first,length);
++        if (view) super.bufferData(target,view,usage);
++    }
++    bufferSubData(target,at,v,first,length) {
++        if (first === undefined) return super.bufferSubData(target,at,v);
++        const view = subset(this[core],v,first,length);
++        if (view) super.bufferSubData(target,at,view);
++    }
++    getBufferSubData(target,offset,v,first,length) {
++        const c = this[core];
++        if (!ArrayBuffer.isView(v) || !v.BYTES_PER_ELEMENT) throw new TypeError("Expected a typed array");
++        if (!Number.isInteger(offset) || offset < 0 || offset > 2147483647) return wrong(c, INVALID_VALUE);
++        const view = subset(c,v,first,length);
++        if (!view || !view.byteLength) return;
++        run(c);
++        if (!begin(c)) return;
++        const data = native(6,null,READ,c.at,1,0,`${target|0} ${offset} ${view.byteLength}`);
++        if (data && data.byteLength === view.byteLength) bytesOf(view).set(new Uint8Array(data));
++    }
++    bindBufferBase(target,index,o) {
++        const c = this[core], id = nameOf(c,o,WebGLBuffer);
++        if (id >= 0) es(c,ES_BASE,[target,index,id]);
++    }
++    bindBufferRange(target,index,o,start,size) {
++        const c = this[core], id = nameOf(c,o,WebGLBuffer);
++        if (id >= 0) es(c,ES_RANGE,[target,index,id,start,size]);
++    }
++    getIndexedParameter(target,index) {
++        const c = this[core], x = es(c,ES_INDEXED,[target,index]);
++        return target === 0x8A28 || target === 0x8C8F ? objectOf(c,0,x) : x;
++    }
++    getUniformBlockIndex(p,name) {
++        const c = this[core], id = nameOf(c,p,WebGLProgram);
++        return id > 0 ? es(c,ES_BLOCK_AT,[id],String(name)) >>> 0 : 0xffffffff;
++    }
++    uniformBlockBinding(p,index,binding) {
++        const c = this[core], id = nameOf(c,p,WebGLProgram);
++        if (id > 0) es(c,ES_BLOCK_BIND,[id,index,binding]);
++    }
++    getActiveUniformBlockName(p,index) {
++        const c = this[core], id = nameOf(c,p,WebGLProgram);
++        return id > 0 ? es(c,ES_BLOCK_NAME,[id,index]) : null;
++    }
++    getActiveUniformBlockParameter(p,index,what) {
++        const c = this[core], id = nameOf(c,p,WebGLProgram);
++        if (id <= 0) return null;
++        const v = es(c,ES_BLOCK_PARAM,[id,index,what]);
++        if (what === 0x8A43) return new Uint32Array(v ? v.split(" ") : []);
++        return what === 0x8A44 || what === 0x8A46 ? !!v : v;
++    }
++    getUniformIndices(p,names) {
++        const c = this[core], id = nameOf(c,p,WebGLProgram);
++        return id > 0 ? Array.from(names,name => es(c,ES_UNIFORM_INDEX,[id],String(name)) >>> 0) : null;
++    }
++    getActiveUniforms(p,indices,what) {
++        const c = this[core], id = nameOf(c,p,WebGLProgram);
++        if (id <= 0) return null;
++        return Array.from(indices,i => {
++            const v = es(c,ES_UNIFORM_PARAM,[id,i,what]);
++            return what === 0x8A3E ? !!v : v;
++        });
++    }
++    texStorage2D(target,levels,f,w,h) { es(this[core],ES_STORAGE2,[target,levels,f,w,h]); }
++    texStorage3D(target,levels,f,w,h,d) { es(this[core],ES_STORAGE3,[target,levels,f,w,h,d]); }
++    texImage3D(target,l,internal,w,h,d,border,f,t,v,offset) {
++        if (border) return wrong(this[core],INVALID_VALUE);
++        volume(this[core],false,[target,l,internal,0,0,0,w,h,d,f,t],v,offset);
++    }
++    texSubImage3D(target,l,x,y,z,w,h,d,f,t,v,offset) {
++        volume(this[core],true,[target,l,0,x,y,z,w,h,d,f,t],v,offset);
++    }
++    drawBuffers(buffers) {
++        const a = Array.from(buffers);
++        if (a.length > 4) return wrong(this[core],INVALID_VALUE);
++        es(this[core],ES_DRAWS,[a.length,a[0]??0,a[1]??0,a[2]??0,a[3]??0]);
++    }
++    readBuffer(mode) { es(this[core],ES_READ_BUFFER,[mode]); }
++    createSampler() { return makeObject(this[core],7); }
++    deleteSampler(o) { deleteObject(this[core],7,o); }
++    isSampler(o) { return isObject(this[core],7,o); }
++    bindSampler(unit,o) {
++        const c = this[core], id = nameOf(c,o,WebGLSampler);
++        if (id >= 0) es(c,ES_BIND_SAMPLER,[unit,id]);
++    }
++    samplerParameteri(o,p,x) {
++        const c = this[core], id = nameOf(c,o,WebGLSampler);
++        if (id > 0) es(c,ES_SAMPLER_I,[id,p,x]);
++    }
++    samplerParameterf(o,p,x) {
++        const c = this[core], id = nameOf(c,o,WebGLSampler);
++        if (id > 0) es(c,ES_SAMPLER_F,[id,p,new Int32Array(new Float32Array([x]).buffer)[0]]);
++    }
++    getSamplerParameter(o,p) {
++        const c = this[core], id = nameOf(c,o,WebGLSampler);
++        return id > 0 ? +es(c,ES_SAMPLER_GET,[id,p]) : null;
++    }
++    createTransformFeedback() { return makeObject(this[core],8); }
++    deleteTransformFeedback(o) { deleteObject(this[core],8,o); }
++    isTransformFeedback(o) { return isObject(this[core],8,o); }
++    bindTransformFeedback(target,o) {
++        const c = this[core], id = nameOf(c,o,WebGLTransformFeedback);
++        if (id >= 0) es(c,ES_TF_BIND,[target,id]);
++    }
++    transformFeedbackVaryings(p,names,mode) {
++        const c = this[core], id = nameOf(c,p,WebGLProgram), list = Array.from(names,String);
++        if (list.length > 8 || list.some(s => !s.length || /[\n\0]/.test(s))) return wrong(c,INVALID_VALUE);
++        if (id > 0) es(c,ES_TF_VARYINGS,[id,list.length,mode],list.join("\n"));
++    }
++    getTransformFeedbackVarying(p,index) {
++        const c = this[core], id = nameOf(c,p,WebGLProgram);
++        const answer = id > 0 ? es(c,ES_TF_GET,[id,index]) : null;
++        if (!answer) return null;
++        const [size,type,name] = answer.split(" ");
++        return new WebGLActiveInfo(+size,+type,name);
++    }
++    beginTransformFeedback(mode) { es(this[core],ES_TF_START,[mode]); }
++    endTransformFeedback() { es(this[core],ES_TF_END); }
++    pauseTransformFeedback() { es(this[core],ES_TF_PAUSE); }
++    resumeTransformFeedback() { es(this[core],ES_TF_RESUME); }
++}
++for (let k = 1; k <= 4; ++k) {
++    const proto2 = WebGL2RenderingContext.prototype;
++    proto2[`uniform${k}ui`] = function (l,...v) {
++        while (v.length < k) v.push(0);
++        uniform(this[core],l,10+k,v.slice(0,k));
++    };
++    for (const [suffix,kind] of [["uiv",10+k],["iv",4+k],["fv",k]]) {
++        proto2[`uniform${k}${suffix}`] = function (l,v,first,length) {
++            const values = subset(this[core],v,first,length);
++            if (values) uniform(this[core],l,kind,values);
++        };
++    }
++}
++const ES_CONSTANTS = `TEXTURE_3D 806F TEXTURE_2D_ARRAY 8C1A TEXTURE_BINDING_3D 806A TEXTURE_BINDING_2D_ARRAY 8C1D MAX_3D_TEXTURE_SIZE 8073
++MAX_ARRAY_TEXTURE_LAYERS 88FF TEXTURE_WRAP_R 8072 RGB8 8051 TEXTURE_IMMUTABLE_FORMAT 912F TEXTURE_IMMUTABLE_LEVELS 82DF
++SAMPLER_BINDING 8919 SAMPLER_3D 8B5F SAMPLER_2D_ARRAY 8DC1 DRAW_BUFFER0 8825 DRAW_BUFFER1 8826 DRAW_BUFFER2 8827 DRAW_BUFFER3
++8828 COLOR_ATTACHMENT1 8CE1 COLOR_ATTACHMENT2 8CE2 COLOR_ATTACHMENT3 8CE3 READ_BUFFER 0C02 MAX_DRAW_BUFFERS 8824
++MAX_COLOR_ATTACHMENTS 8CDF UNIFORM_BUFFER 8A11 UNIFORM_BUFFER_START 8A29 UNIFORM_BUFFER_SIZE 8A2A
++TRANSFORM_FEEDBACK_BUFFER_START 8C84 TRANSFORM_FEEDBACK_BUFFER_SIZE 8C85 TRANSFORM_FEEDBACK_VARYING_MAX_LENGTH 8C76
++MAX_VERTEX_UNIFORM_BLOCKS 8A2B MAX_FRAGMENT_UNIFORM_BLOCKS 8A2D MAX_COMBINED_UNIFORM_BLOCKS 8A2E MAX_UNIFORM_BLOCK_SIZE 8A30
++TRANSFORM_FEEDBACK_VARYINGS 8C83 TRANSFORM_FEEDBACK_BUFFER_MODE 8C7F UNIFORM_BUFFER_BINDING 8A28 MAX_UNIFORM_BUFFER_BINDINGS
++8A2F UNIFORM_BUFFER_OFFSET_ALIGNMENT 8A34 UNIFORM_TYPE 8A37 UNIFORM_SIZE 8A38 UNIFORM_NAME_LENGTH 8A39 UNIFORM_BLOCK_INDEX 8A3A
++UNIFORM_OFFSET 8A3B UNIFORM_ARRAY_STRIDE 8A3C UNIFORM_MATRIX_STRIDE 8A3D UNIFORM_IS_ROW_MAJOR 8A3E UNIFORM_BLOCK_BINDING 8A3F
++UNIFORM_BLOCK_DATA_SIZE 8A40 UNIFORM_BLOCK_NAME_LENGTH 8A41 UNIFORM_BLOCK_ACTIVE_UNIFORMS 8A42
++UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES 8A43 UNIFORM_BLOCK_REFERENCED_BY_VERTEX_SHADER 8A44
++UNIFORM_BLOCK_REFERENCED_BY_FRAGMENT_SHADER 8A46 ACTIVE_UNIFORM_BLOCK_MAX_NAME_LENGTH 8A35 ACTIVE_UNIFORM_BLOCKS 8A36
++INVALID_INDEX ffffffff UNSIGNED_INT_VEC2 8DC6 UNSIGNED_INT_VEC3 8DC7 UNSIGNED_INT_VEC4 8DC8 RASTERIZER_DISCARD 8C89
++TRANSFORM_FEEDBACK 8E22 TRANSFORM_FEEDBACK_BINDING 8E25 TRANSFORM_FEEDBACK_ACTIVE 8E24 TRANSFORM_FEEDBACK_PAUSED 8E23
++TRANSFORM_FEEDBACK_BUFFER 8C8E TRANSFORM_FEEDBACK_BUFFER_BINDING 8C8F MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS 8C8B
++MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS 8C80 MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS 8C8A INTERLEAVED_ATTRIBS 8C8C
++SEPARATE_ATTRIBS 8C8D RED 1903 RG 8227 R8 8229 RG8 822B R16F 822D R32F 822E RG16F 822F RG32F 8230 TEXTURE_MIN_LOD 813A
++TEXTURE_MAX_LOD 813B TEXTURE_BASE_LEVEL 813C TEXTURE_MAX_LEVEL 813D TEXTURE_COMPARE_MODE 884C TEXTURE_COMPARE_FUNC 884D
++COMPARE_REF_TO_TEXTURE 884E RGBA8 8058 HALF_FLOAT 140B RGB16F 881B RGBA16F 881A RGB32F 8815 RGBA32F 8814 VERTEX_ARRAY_BINDING
++85B5 VERTEX_ATTRIB_ARRAY_DIVISOR 88FE MIN 8007 MAX 8008 FRAGMENT_SHADER_DERIVATIVE_HINT 8B8B`.split(/\s+/);
++for (let i = 0; i < ES_CONSTANTS.length; i += 2)
++    for (const o of [WebGL2RenderingContext,WebGL2RenderingContext.prototype])
++        Object.defineProperty(o, ES_CONSTANTS[i], {value: parseInt(ES_CONSTANTS[i+1],16), enumerable:true});
++for (const C of [WebGLRenderingContext, WebGL2RenderingContext, WebGLVertexArrayObject, ...KINDS.map(k => k[1]), WebGLUniformLocation, WebGLActiveInfo, WebGLShaderPrecisionFormat]) define(C.name, C);
+ return {
+-    Context: WebGLRenderingContext,
++    Context: WebGLRenderingContext, Context2: WebGL2RenderingContext,
+     // Is there a V3D, and room for one more?
+     ready: () => host(NEW, 0, 0, 0, "1 1") >= 0,
+     flushAll() { for (const c of [...waiting]) finish(c); },
+diff --git a/tests/integration/test_web.py b/tests/integration/test_web.py
+--- a/tests/integration/test_web.py
++++ b/tests/integration/test_web.py
+@@ -865,3 +865,14 @@
+         check(last < first + 2048, f"heap grows: {first} -> {last} KB")
+         check(not b.g.faulted(), f"fault: {b.g.faulted()}")
+     return f"heap {first} -> {last} KB"
++
++
++@test("webgl2", "web")
++def web_webgl2(ctx):
++    _scripts(ctx)
++    with _Browser(ctx, "web-webgl2") as b:
++        m0 = b.g.mark()
++        m = b.open("/webgl2.html", r"webgl2: (PASS|FAIL)|scripts end", 60)
++        check(m.group(1) == "PASS", b.g.since(m0)[-1800:])
++        b.shot("webgl2")
++        return "WebGL 2, GLSL ES 300, uint, UBO, feedback, volume, MRT readback"
+diff --git a/tests/host/web/site/webgl2.html b/tests/host/web/site/webgl2.html
+new file mode 100644
+--- /dev/null
++++ b/tests/host/web/site/webgl2.html
+@@ -0,0 +1,83 @@
++<!doctype html>
++<title>WebGL 2</title>
++<canvas id="view" width="64" height="64"></canvas><p id="status">running</p>
++<script>
++try {
++    const canvas = document.getElementById("view");
++    const gl = canvas.getContext("webgl2", {preserveDrawingBuffer:true});
++    function check(v, label) {
++        if (!v) throw new Error(label);
++        const err = gl.getError();
++        if (err) throw new Error(label + " error " + err);
++    }
++    check(gl && gl instanceof WebGL2RenderingContext && !canvas.getContext("webgl"), "context");
++    const program = gl.createProgram();
++    function shader(type, code) {
++        const s = gl.createShader(type);
++        gl.shaderSource(s, "#version 300 es\n" + code);
++        gl.compileShader(s);
++        check(gl.getShaderParameter(s, gl.COMPILE_STATUS), "compile " + gl.getShaderInfoLog(s));
++        gl.attachShader(program, s);
++    }
++    shader(gl.VERTEX_SHADER, "layout(location=0) in vec2 p;out vec2 uv;void main(){uv=p;gl_Position=vec4(p,0.,1.);}");
++    shader(gl.FRAGMENT_SHADER, "precision highp float; precision highp int;uniform uint word;layout(std140) uniform Palette{vec4 tint;};layout(location=0) out vec4 red;layout(location=1) out vec4 green;void main(){red=tint;green=vec4(0.,float((word+1u)==0u),0.,1.);}");
++    gl.transformFeedbackVaryings(program, ["uv"], gl.INTERLEAVED_ATTRIBS);
++    gl.linkProgram(program);
++    check(gl.getProgramParameter(program,gl.LINK_STATUS), "link " + gl.getProgramInfoLog(program));
++    gl.useProgram(program);
++    gl.uniform1ui(gl.getUniformLocation(program,"word"),4294967295);
++    const block = gl.getUniformBlockIndex(program,"Palette");
++    check(block === 0, "block " + block);
++    gl.uniformBlockBinding(program,block,0);
++    check(gl.getActiveUniformBlockName(program,block) === "Palette", "block name");
++    check(gl.getActiveUniformBlockParameter(program,block,gl.UNIFORM_BLOCK_DATA_SIZE) === 16,"block bytes");
++    const members = gl.getUniformIndices(program, ["Palette.tint"]);
++    check(gl.getActiveUniforms(program,members,gl.UNIFORM_OFFSET)[0] === 0,"offset");
++    function buffer(target, data) {
++        const b = gl.createBuffer();
++        gl.bindBuffer(target,b);
++        gl.bufferData(target,data,gl.STATIC_DRAW);
++        return b;
++    }
++    gl.bindBufferBase(gl.UNIFORM_BUFFER,0,buffer(gl.UNIFORM_BUFFER,new Float32Array([1,0,0,1])));
++    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER,0,buffer(gl.TRANSFORM_FEEDBACK_BUFFER,24));
++    check(true,"buffers");
++    gl.bindVertexArray(gl.createVertexArray());
++    buffer(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1]));
++    gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
++    gl.enableVertexAttribArray(0);
++    check(true,"vao");
++    gl.bindTexture(gl.TEXTURE_3D,gl.createTexture());
++    gl.texStorage3D(gl.TEXTURE_3D,1,gl.RGBA8,2,2,2);
++    gl.texSubImage3D(gl.TEXTURE_3D,0,0,0,0,2,2,2,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(32));
++    gl.bindSampler(0,gl.createSampler());
++    check(true,"volume");
++    gl.bindFramebuffer(gl.FRAMEBUFFER,gl.createFramebuffer());
++    for (let i=0;i<2;i++) {
++        const tex = gl.createTexture();
++        gl.bindTexture(gl.TEXTURE_2D,tex);
++        gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,64,64);
++        gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0+i,gl.TEXTURE_2D,tex,0);
++    }
++    gl.drawBuffers([gl.COLOR_ATTACHMENT0,gl.COLOR_ATTACHMENT1]);
++    check(gl.checkFramebufferStatus(gl.FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE,"framebuffer");
++    gl.beginTransformFeedback(gl.TRIANGLES);
++    gl.drawArrays(gl.TRIANGLES,0,3);
++    gl.endTransformFeedback();
++    check(true,"draw");
++    const capture = new Float32Array(6);
++    gl.getBufferSubData(gl.TRANSFORM_FEEDBACK_BUFFER,0,capture);
++    check(String(capture) === "-1,-1,1,-1,-1,1","capture " + capture);
++    for (let i=0;i<2;i++) {
++        gl.readBuffer(gl.COLOR_ATTACHMENT0+i);
++        const rgba = new Uint8Array(4);
++        gl.readPixels(8,8,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
++        check(rgba[i]===255 && rgba[1-i]===0,"output " + i + " " + rgba);
++    }
++    gl.bindFramebuffer(gl.FRAMEBUFFER,null);
++    gl.clearColor(0,0.6,0.3,1);
++    gl.clear(gl.COLOR_BUFFER_BIT);
++    document.getElementById("status").textContent="WebGL 2 OK";
++    console.log("webgl2: PASS");
++} catch(e) { console.log("webgl2: FAIL " + e); }
++</script>
+diff --git a/tests/host/web/site/js/webgl.js b/tests/host/web/site/js/webgl.js
+--- a/tests/host/web/site/js/webgl.js
++++ b/tests/host/web/site/js/webgl.js
+@@ -309,7 +309,8 @@
+         [...gl.getVertexAttrib(5, gl.CURRENT_VERTEX_ATTRIB)], gl.getVertexAttribOffset(0, gl.VERTEX_ATTRIB_ARRAY_POINTER)], [8, gl.STATIC_DRAW, true, true, true, 2, true, [0, 0, 0, 1], 0]);
+     is("a wrong question", [gl.getBufferParameter(gl.ARRAY_BUFFER, 1), gl.getError(), gl.getError()], [null, gl.INVALID_ENUM, 0]);
+     // four of one square, moved and coloured by attributes of their own
+-    is("extensions", [gl.getSupportedExtensions().length, gl.getExtension("no"), gl.getExtension("angle_INSTANCED_arrays") === gl.getExtension("ANGLE_instanced_arrays")], [5, null, true]);
++    is("extensions", [["ANGLE_instanced_arrays", "WEBGL_debug_renderer_info", "EXT_blend_minmax", "OES_element_index_uint", "OES_vertex_array_object",
++        "OES_standard_derivatives", "OES_texture_float", "OES_texture_half_float"].every(k => gl.getSupportedExtensions().includes(k) && gl.getExtension(k)), gl.getExtension("no"), gl.getExtension("angle_INSTANCED_arrays") === gl.getExtension("ANGLE_instanced_arrays")], [true, null, true]);
+     is("the names of the renderer", gl.getParameter(gl.getExtension("WEBGL_debug_renderer_info").UNMASKED_RENDERER_WEBGL), gl.getParameter(gl.RENDERER));
+     const many = gl.getExtension("ANGLE_instanced_arrays"), sets = gl.getExtension("OES_vertex_array_object");
+     const q = program(gl, "attribute vec2 pos; attribute vec2 at; attribute vec3 color; varying vec3 c; void main() { c = color; gl_Position = vec4(pos * 0.25 + at, 0.0, 1.0); }",

@@ -741,6 +741,10 @@ static const char *sg_link(sg_program *p, sg_binary *b)
 
 void glLinkProgram(unsigned id)
 {
+    if (g_ctx) for (unsigned i = 0; i <= ARR_VAOS; ++i) {
+        const gl_feedback_t *tf = &g_ctx->arrays.feedback[i];
+        if (tf->active && tf->program == id) return gl_error(GL_INVALID_OPERATION);
+    }
     sg_program *p = sg_prog(id);
     if (!p) return;
     if (g_ctx->shader.current == id && !gl_sync()) return;
@@ -753,7 +757,8 @@ void glLinkProgram(unsigned id)
     if (!p->linked) { sg_free_binary(b); return; }
 #ifndef CZ_USER_LIB
     /* A missed optimization must leave a valid CPU executable. */
-    if (b->fs.stage && b->vs.stage->program->uniforms <= SL_MAX_UNIFORMS &&
+    if (b->fs.stage && !b->vs.stage->layout.integer_ops && !b->fs.stage->layout.integer_ops &&
+        b->vs.stage->program->uniforms <= SL_MAX_UNIFORMS &&
         !cz_is_emulated() && b->vs.stage->layout.attr_slots <= 8 &&
         b->vs.stage->layout.vary_slots <= 8 && !b->fs.stage->layout.point_coord) {
         sl_native_t *n = cz_calloc(1, sizeof(*n));
@@ -761,7 +766,8 @@ void glLinkProgram(unsigned id)
         else cz_free(n);
     }
 #else
-    if (b->fs.stage && b->vs.stage->program->uniforms <= SL_MAX_UNIFORMS &&
+    if (b->fs.stage && !b->vs.stage->layout.integer_ops && !b->fs.stage->layout.integer_ops &&
+        b->vs.stage->program->uniforms <= SL_MAX_UNIFORMS &&
         !cz_is_emulated() && b->vs.stage->layout.attr_slots <= 8 &&
         b->vs.stage->layout.vary_slots <= 8 && !b->fs.stage->layout.nsampler &&
         !b->fs.stage->layout.point_coord) {
@@ -797,6 +803,8 @@ void glDeleteProgram(unsigned id)
 void glUseProgram(unsigned id)
 {
     if (!sg_ready()) return;
+    const gl_feedback_t *tf = &g_ctx->arrays.feedback[g_ctx->arrays.tf_name];
+    if (tf->active && !tf->paused) return gl_error(GL_INVALID_OPERATION);
     if (id) {
         sg_program *p = sg_prog(id);
         if (!p) return;
@@ -884,8 +892,18 @@ void glGetProgramiv(unsigned id, int pname, int *out)
     case GL_INFO_LOG_LENGTH: *out = sg_length(p->log); break;
     case GL_ATTACHED_SHADERS: *out = !!p->attached[0] + !!p->attached[1] + !!p->attached[2]; break;
     case GL_ACTIVE_ATTRIBUTES: *out = p->linked ? p->exe->attrs : 0; break;
+    case GL_TRANSFORM_FEEDBACK_VARYING_MAX_LENGTH:
+        *out = 0;
+        if (p->linked) for (int i = 0; i < p->exe->tf.count; ++i)
+            *out = CZ_MAX(*out, (int)strlen(p->exe->tf.name[i])+1);
+        break;
     case GL_TRANSFORM_FEEDBACK_VARYINGS: *out = p->linked ? p->exe->tf.count : 0; break;
     case GL_TRANSFORM_FEEDBACK_BUFFER_MODE: *out = p->linked ? p->exe->tf.mode : 0; break;
+    case GL_ACTIVE_UNIFORM_BLOCK_MAX_NAME_LENGTH:
+        *out = 0;
+        if (p->linked) for (unsigned i = 0; i < p->exe->nblock; ++i)
+            *out = CZ_MAX(*out, (int)strlen(p->exe->block[i].decl->name)+1);
+        break;
     case GL_ACTIVE_UNIFORM_BLOCKS: *out = p->linked ? (int)p->exe->nblock : 0; break;
     case GL_ACTIVE_UNIFORMS: *out = p->linked ? p->exe->count : 0; break;
     case GL_COMPUTE_WORK_GROUP_SIZE:
@@ -1101,12 +1119,13 @@ static void sg_set(int loc, int type, int count, const void *value)
             memcpy(dst, value, sizeof(u32) * width * count);
             continue;
         }
-        /* The shared IR represents int expressions numerically as floats.
-         * Convert once on upload for both the CPU and the QPU evaluators. */
+        /* Signed ints use numeric floats in the original IR. Unsigned
+         * uniforms retain their complete bit pattern through evaluation. */
         int *raw = b->integers[k] + start;
         memcpy(raw, value, sizeof(int) * width * count);
         for (int i = 0; i < width * count; ++i) {
-            float x = sg_unsigned(type) ? (float)(u32)raw[i] : (float)raw[i];
+            if (sg_unsigned(type)) { dst[i] = (u32)raw[i]; continue; }
+            float x = (float)raw[i];
             memcpy(dst + i, &x, sizeof x);
         }
     }
@@ -1214,8 +1233,8 @@ static bool sg_upload_blocks(sg_binary *b)
                         u32 x;
                         memcpy(&x, src + r*sizeof(u32), sizeof x);
                         if (type == SG_BOOL) x = x ? ~0u : 0;
-                        else if (sg_integer(type)) {
-                            float v = sg_unsigned(type) ? (float)x : (float)(i32)x;
+                        else if (sg_integer(type) && !sg_unsigned(type)) {
+                            float v = (float)(i32)x;
                             memcpy(&x, &v, sizeof x);
                         }
                         *dst++ = x;

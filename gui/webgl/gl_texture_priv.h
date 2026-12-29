@@ -13,7 +13,11 @@ typedef struct {
     u16 *dma;       /* Top row first, allocated for color attachments only. */
 } gl_image_t;
 
-typedef struct { int min, mag, wrap_s, wrap_t, wrap_r; } gl_sampler_t;
+typedef struct {
+    int min, mag, wrap_s, wrap_t, wrap_r;
+    float min_lod, max_lod;
+    int compare_mode, compare_func;
+} gl_sampler_t;
 typedef struct {
     gl_image_t image[TEX_LEVELS]; /* 2D or cube positive X */
     gl_image_t (*extra)[TEX_LEVELS]; /* remaining five faces, only for cubes */
@@ -21,14 +25,23 @@ typedef struct {
         gl_sampler_t sampler;
         struct { int min, mag, wrap_s, wrap_t, wrap_r; };
     };
-    int target, immutable;
+    int target, immutable, base_level, max_level;
     cz_v3d_dirty_t dirty; /* partial updates for 2D base level */
 } gl_texobj_t;
 
+enum { GL_COLOR_SLOTS = 4 };
 typedef struct {
-    unsigned tex, color, depth, stencil;
+    unsigned tex, color;
     int level, face;
-    bool draw_none;
+} gl_attachment_t;
+typedef struct {
+    union {
+        gl_attachment_t slot[GL_COLOR_SLOTS];
+        struct { unsigned tex, color; int level, face; };
+    };
+    unsigned depth, stencil;
+    unsigned draw_xor; /* zero-initialized FBO enables output 0 only */
+    int read;          /* -1 disables reads */
 } gl_fbo_t;
 
 typedef struct {
@@ -48,6 +61,8 @@ typedef struct {
     bool texture_live[TEX_COUNT + 1], fb_live[FBO_COUNT + 1], rb_live[RBO_COUNT + 1];
     gl_texobj_t obj[TEX_COUNT + 1];
     gl_fbo_t fb[FBO_COUNT + 1];
+    unsigned fragment_mask;
+    float fragment[4*GL_COLOR_SLOTS];
     gl_image_t rb[RBO_COUNT + 1];
     unsigned read_framebuffer; /* framebuffer is the draw binding */
 } gl_texture_t;
@@ -59,6 +74,8 @@ static inline const gl_sampler_t *tex_sampler(const gl_texture_t *t, unsigned un
     return name ? &t->sampler[name] : &obj->sampler;
 }
 static int shader_volume(unsigned index);
+static gl_image_t *tex_slot(gl_texture_t *t, unsigned binding, unsigned i);
+static unsigned tex_draw_mask(const gl_texture_t *t);
 static bool es_draw_none(cz_gl_ctx_t *c);
 static void texture_init(cz_gl_ctx_t *c);
 static void texture_destroy(cz_gl_ctx_t *c);
@@ -83,7 +100,7 @@ static inline void tex_unpack_low(u8 *dst, u8 low)
 static void texture_commit(cz_gl_ctx_t *c);
 static bool shader_cube(unsigned index);
 static gl_image_t *texture_cube_image(gl_texture_t *t, unsigned unit, int face, int level);
-static void texture_sample_cube(cz_gl_ctx_t *c, unsigned unit, float x, float y, float z, float rgba[4]);
+static void texture_sample_cube(cz_gl_ctx_t *c, unsigned unit, float x, float y, float z, float lod, float rgba[4]);
 static void texture_sample_unit(cz_gl_ctx_t *c, unsigned unit, float s, float t, float rgba[4]);
 static void texture_sample(cz_gl_ctx_t *c, float s, float t, float rgba[4]);
 static void texture_color(cz_gl_ctx_t *c, float s, float t, float rgba[4]);

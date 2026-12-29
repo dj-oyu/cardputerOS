@@ -17,6 +17,8 @@ typedef struct sl_eval {
     u32 size[SL_STAGE_UNITS][2];    /* sampler dimensions, default 1 x 1 */
     void (*sample)(void *ctx, unsigned sampler, float s, float t, float rgba[4]);
     void (*cube)(void *ctx, unsigned sampler, float x, float y, float z, float rgba[4]);
+    u32 depth[SL_STAGE_UNITS];
+    void (*sample_lod)(void *ctx, unsigned sampler, float x, float y, float z, float lod, float rgba[4]);
     void *ctx;
 } sl_eval_t;
 

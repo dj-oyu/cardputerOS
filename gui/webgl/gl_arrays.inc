@@ -141,11 +141,15 @@ static bool arrays_get(int pname, int *out)
     case GL_UNIFORM_BUFFER_BINDING: b = a->uniform; break;
     case GL_TRANSFORM_FEEDBACK_BUFFER_BINDING: b = a->tf_buffer; break;
     case GL_TRANSFORM_FEEDBACK_BINDING: *out = a->tf_name; return true;
-    case GL_TRANSFORM_FEEDBACK_ACTIVE: *out = a->tf_active; return true;
-    case GL_TRANSFORM_FEEDBACK_PAUSED: *out = a->tf_paused; return true;
+    case GL_TRANSFORM_FEEDBACK_ACTIVE: *out = a->feedback[a->tf_name].active; return true;
+    case GL_TRANSFORM_FEEDBACK_PAUSED: *out = a->feedback[a->tf_name].paused; return true;
     case GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS: *out = TF_OUTPUTS; return true;
     case GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS: *out = 4; return true;
     case GL_MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS: *out = TF_OUTPUTS*4; return true;
+    case GL_MAX_VERTEX_UNIFORM_BLOCKS:
+    case GL_MAX_FRAGMENT_UNIFORM_BLOCKS:
+    case GL_MAX_COMBINED_UNIFORM_BLOCKS: *out = 8; return true;
+    case GL_MAX_UNIFORM_BLOCK_SIZE: *out = 256; return true;
     case GL_MAX_UNIFORM_BUFFER_BINDINGS: *out = ARR_SSBO; return true;
     case GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT: *out = 16; return true;
     case GL_ARRAY_BUFFER_BINDING: b = a->vertex; break;
@@ -648,8 +652,8 @@ static void arrays_draw(int mode, unsigned first, unsigned count,
     cz_gl_ctx_t *c = g_ctx;
     gl_arrays_t *a = &c->arrays;
     bool shader = shader_active();
-    if (a->tf_active && !a->tf_paused) {
-        if (!shader || indices || mode != a->tf_mode || a->tf_program != c->shader.current)
+    if (a->feedback[a->tf_name].active && !a->feedback[a->tf_name].paused) {
+        if (!shader || indices || mode != a->feedback[a->tf_name].mode || a->feedback[a->tf_name].program != c->shader.current)
             return gl_error(GL_INVALID_OPERATION);
         unsigned primitive = mode == GL_POINTS ? 1 : mode == GL_LINES ? 2 : 3;
         count -= count % primitive;
@@ -690,7 +694,7 @@ static void arrays_draw(int mode, unsigned first, unsigned count,
         glBegin(mode);
         if (!gl_inside()) break;
         bool ok = true;
-        if (!(shader && !a->tf_active && !a->discard && (mode == GL_TRIANGLES || mode == GL_POINTS) &&
+        if (!(shader && !a->feedback[a->tf_name].active && !a->discard && (mode == GL_TRIANGLES || mode == GL_POINTS) &&
               native_draw(first, count, indices, width))) {
             for (unsigned i = 0; i < count; ++i) {
                 unsigned element = indices ? arrays_index(indices, width, i) : first + i;

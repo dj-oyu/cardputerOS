@@ -10,6 +10,7 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
     sg_binary *b = sg_current();
     if (!b || !b->linked_sources || b->unsupported || indices || c->mode != GL_TRIANGLES ||
         !count || count % 3 || count > 65535 || c->failure || c->nverts || c->rgba_default ||
+        b->fs.stage->layout.color_mask > 1 || c->texture.fb[0].draw_xor ||
         c->texture.framebuffer || c->msaa4 || c->blend || c->stencil ||
         c->depth_test || c->offset || write_bits(c) != 65535 || c->range[0] != 0 ||
         c->range[1] != 1 || c->viewport[0] || c->viewport[1] ||

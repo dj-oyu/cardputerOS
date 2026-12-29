@@ -30,6 +30,18 @@ u32 sl_alu(u32 op, u32 x, u32 y)
     case SL_FTOI: r.i = to_int(a.f); break;
     case SL_ITOF: r.f = (float)a.i; break;
     case SL_IADD: r.u = x + y; break;
+    case SL_UTOF: r.f = (float)x; break;
+    case SL_USUB: r.u = x - y; break;
+    case SL_UMUL: r.u = x * y; break;
+    /* GLSL leaves zero divisors and oversized shifts undefined. Give
+     * them a deterministic value even when evaluating masked branches. */
+    case SL_UDIV: r.u = y ? x / y : 0; break;
+    case SL_UMOD: r.u = y ? x % y : 0; break;
+    case SL_USHL: r.u = x << (y & 31); break;
+    case SL_USHR: r.u = x >> (y & 31); break;
+    case SL_ULT: r.u = x < y ? ~0u : 0; break;
+    case SL_UMIN: r.u = x < y ? x : y; break;
+    case SL_UMAX: r.u = x > y ? x : y; break;
     case SL_AND: r.u = x & y; break;
     case SL_OR: r.u = x | y; break;
     case SL_XOR: r.u = x ^ y; break;
@@ -133,6 +145,27 @@ bool sl_eval_stage(const sl_prog_t *p, const sl_stage_t *stage, const sl_eval_t 
             continue;
         default: break;
         }
+        /* LOD is shared across the helper lanes of an implicit 3D lookup.
+         * Array layer selection is discrete and contributes no gradient. */
+        float implicit = 0;
+        bool explicit_lod = pc && p->raw[pc-1].op == SL_LOD;
+        bool volume = s->op == SL_CUBE && s->cc < SL_STAGE_UNITS &&
+                      ((stage->volume_mask | stage->array_mask) & (1u << s->cc));
+        if (volume && !explicit_lod && lanes > 1) {
+            float rho2 = 0;
+            for (unsigned axis = 0; axis < 2; ++axis) {
+                const u32 *helper = args->neighbors[axis].scratch;
+                float sum = 0;
+                for (unsigned k = 0; k < 3; ++k) {
+                    i32 id = k == 0 ? s->a : k == 1 ? s->b : s->c;
+                    float scale = k < 2 ? args->size[s->cc][k] : args->depth[s->cc];
+                    float delta = (stage_value(p, helper, id).f - stage_value(p, v, id).f) * scale;
+                    sum += delta * delta;
+                }
+                if (sum > rho2) rho2 = sum;
+            }
+            implicit = rho2 > 0 ? .5f * log2f(rho2) : -1000;
+        }
         for (unsigned j = 0; j < lanes; ++j) {
             const sl_eval_t *lane = j ? args->neighbors + j-1 : args;
             u32 *v = lane->scratch;
@@ -172,11 +205,19 @@ bool sl_eval_stage(const sl_prog_t *p, const sl_stage_t *stage, const sl_eval_t 
             case SL_SEL:
                 r = stage_value(p, v, sl_cond(s->cc, stage_value(p, v, s->a).u) ? s->b : s->c);
                 break;
+            case SL_LOD:
+                r = stage_value(p, v, s->a);
+                break;
             case SL_CUBE: case SL_TEX: {
                 if (s->cc >= stage->nsampler) return false;
                 sampled = s->d;
                 float x = stage_value(p, v, s->a).f, y = stage_value(p, v, s->b).f;
-                if (s->op == SL_CUBE) {
+                if (explicit_lod || volume) {
+                    if (!lane->sample_lod) return false;
+                    float lod = explicit_lod ? stage_value(p, v, p->raw[pc-1].b).f : implicit;
+                    float z = s->op == SL_CUBE ? stage_value(p, v, s->c).f : 0;
+                    lane->sample_lod(lane->ctx, s->cc, x, y, z, lod, rgba);
+                } else if (s->op == SL_CUBE) {
                     if (!lane->cube) return false;
                     lane->cube(lane->ctx, s->cc, x, y, stage_value(p, v, s->c).f, rgba);
                 } else {
@@ -191,7 +232,7 @@ bool sl_eval_stage(const sl_prog_t *p, const sl_stage_t *stage, const sl_eval_t 
                 r.f = rgba[s->cc];
                 break;
             default: {
-                const bool one = s->op == SL_MOV || s->op == SL_FTOI || s->op == SL_ITOF ||
+                const bool one = s->op == SL_MOV || s->op == SL_FTOI || s->op == SL_ITOF || s->op == SL_UTOF ||
                                  (s->op >= SL_RCP && s->op <= SL_LOG2);
                 r.u = sl_alu(s->op, stage_value(p, v, s->a).u, one ? 0 : stage_value(p, v, s->b).u);
                 break;
@@ -204,6 +245,10 @@ bool sl_eval_stage(const sl_prog_t *p, const sl_stage_t *stage, const sl_eval_t 
     if (stage->vertex && vary_out)
         for (u32 i = 0; i < stage->vary_slots; i++)
             vary_out[i] = stage_value(p, v, stage->outputs[i]).f;
+    if (!stage->vertex && vary_out)
+        for (u32 i = 1; i < 4; ++i) if (stage->color_mask & (1u << i))
+            for (u32 j = 0; j < 4; ++j)
+                vary_out[4*i+j] = stage_value(p, v, stage->outputs[4*i+j]).f;
     if (stage->vertex && args->point_size)
         *args->point_size = stage_value(p, v, stage->point_size).f;
     if (discard) *discard = !stage->vertex && stage_value(p, v, stage->discard).u != 0;
@@ -282,7 +327,7 @@ static void run16(const sl_prog_t *p, lanes_t *v, const lanes_t *k, const u32 *i
         TWO(SL_FMAX, d->f[l] = fmaxf(a->f[l], b->f[l]))
         TWO(SL_AND, d->u[l] = a->u[l] & b->u[l])
         default: {
-            const bool one = s->op == SL_MOV || s->op == SL_FTOI || s->op == SL_ITOF || (s->op >= SL_RCP && s->op <= SL_LOG2);
+            const bool one = s->op == SL_MOV || s->op == SL_FTOI || s->op == SL_ITOF || s->op == SL_UTOF || (s->op >= SL_RCP && s->op <= SL_LOG2);
             const lanes_t *a = SRC(s->a), *b = one ? a : SRC(s->b);
             EACH d->u[l] = sl_alu(s->op, a->u[l], b->u[l]);
         }

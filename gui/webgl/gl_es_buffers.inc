@@ -7,7 +7,7 @@ static void es_indexed_bind(int target, unsigned index, unsigned name, size_t of
     if (!uniform && target != GL_TRANSFORM_FEEDBACK_BUFFER) return gl_error(GL_INVALID_ENUM);
     if (index >= (uniform ? ARR_SSBO : TF_OUTPUTS) || offset % (uniform ? 16 : 4) ||
         (!uniform && size % 4)) return gl_error(GL_INVALID_VALUE);
-    if (!uniform && a->tf_active) return gl_error(GL_INVALID_OPERATION);
+    if (!uniform && a->feedback[a->tf_name].active) return gl_error(GL_INVALID_OPERATION);
     gl_buffer_t *b = name ? arrays_find(name) : NULL;
     if (name && !b) return gl_error(GL_INVALID_OPERATION);
     if (b && !b->bound) {
@@ -98,8 +98,8 @@ void glDeleteTransformFeedbacks(int n, const unsigned *names)
     for (int i = 0; i < n; ++i) {
         unsigned id = names[i];
         if (!id || id > ARR_VAOS) continue;
+        if (a->feedback[id].active) return gl_error(GL_INVALID_OPERATION);
         if (id == a->tf_name) {
-            if (a->tf_active) return gl_error(GL_INVALID_OPERATION);
             a->tf_name = 0;
         }
         a->feedback[id] = (gl_feedback_t){0};
@@ -116,7 +116,7 @@ void glBindTransformFeedback(int target, unsigned id)
     if (!outside()) return;
     gl_arrays_t *a = &g_ctx->arrays;
     if (target != GL_TRANSFORM_FEEDBACK) return gl_error(GL_INVALID_ENUM);
-    if (a->tf_active || id > ARR_VAOS || (id && !a->feedback[id].live))
+    if ((a->feedback[a->tf_name].active && !a->feedback[a->tf_name].paused) || id > ARR_VAOS || (id && !a->feedback[id].live))
         return gl_error(GL_INVALID_OPERATION);
     a->tf_name = id;
     a->feedback[id].bound = true;
@@ -126,22 +126,22 @@ void glEndTransformFeedback(void)
 {
     if (!outside()) return;
     gl_arrays_t *a = &g_ctx->arrays;
-    if (!a->tf_active) return gl_error(GL_INVALID_OPERATION);
-    a->tf_active = a->tf_paused = false;
+    if (!a->feedback[a->tf_name].active) return gl_error(GL_INVALID_OPERATION);
+    a->feedback[a->tf_name].active = a->feedback[a->tf_name].paused = false;
 }
 
 void glPauseTransformFeedback(void)
 {
     if (!outside()) return;
     gl_arrays_t *a = &g_ctx->arrays;
-    if (!a->tf_active || a->tf_paused) return gl_error(GL_INVALID_OPERATION);
-    a->tf_paused = true;
+    if (!a->feedback[a->tf_name].active || a->feedback[a->tf_name].paused) return gl_error(GL_INVALID_OPERATION);
+    a->feedback[a->tf_name].paused = true;
 }
 
 void glResumeTransformFeedback(void)
 {
     if (!outside()) return;
     gl_arrays_t *a = &g_ctx->arrays;
-    if (!a->tf_paused || a->tf_program != g_ctx->shader.current) return gl_error(GL_INVALID_OPERATION);
-    a->tf_paused = false;
+    if (!a->feedback[a->tf_name].paused || a->feedback[a->tf_name].program != g_ctx->shader.current) return gl_error(GL_INVALID_OPERATION);
+    a->feedback[a->tf_name].paused = false;
 }

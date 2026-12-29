@@ -7,15 +7,25 @@ static void stage_sample(void *ctx, unsigned index, float u, float v, float rgba
     texture_sample_unit(c, unit, u, v, rgba);
 }
 
-static void stage_cube(void *ctx, unsigned index, float x, float y, float z, float rgba[4])
+static void stage_sample_lod(void *ctx, unsigned index, float x, float y, float z, float lod, float rgba[4])
 {
     sg_binary *b = ctx;
     const sl_stage_t *s = &b->fs.stage->layout;
     if ((s->volume_mask | s->array_mask) & (1u << index)) {
-        texture_sample_volume(g_ctx, b->units[index], !!(s->array_mask & (1u << index)), x, y, z, rgba);
-        return;
+        texture_sample_volume(g_ctx, b->units[index], !!(s->array_mask & (1u << index)), x, y, z, lod, rgba);
+    } else if (s->cube_mask & (1u << index)) {
+        texture_sample_cube(g_ctx, b->units[index], x, y, z, lod, rgba);
+    } else {
+        unsigned u = b->units[index];
+        texture_lod(g_ctx, u, 0, 0, 0, 0);
+        g_ctx->texture.lod = lod;
+        texture_sample_unit(g_ctx, u, x, y, rgba);
     }
-    texture_sample_cube(g_ctx, b->units[index], x, y, z, rgba);
+}
+
+static void stage_cube(void *ctx, unsigned index, float x, float y, float z, float rgba[4])
+{
+    stage_sample_lod(ctx, index, x, y, z, 0, rgba);
 }
 
 static bool stage_inputs(sg_binary *b, float *attr, unsigned element)
@@ -63,7 +73,7 @@ static bool shader_fragment(cz_gl_ctx_t *c, unsigned first, float k[3], float su
         v[i] = (c->vary_queue[first][i]*k[0] + c->vary_queue[first+1][i]*k[1] +
                 c->vary_queue[first+2][i]*k[2]) / sum;
     sl_eval_t a = {.input=v, .uniforms=b->values[1], .scratch=b->scratch,
-        .x=x+.5f, .y=h-y-.5f, .z=z, .w=sum, .width=w, .height=h, .sample=stage_sample, .cube=stage_cube, .ctx=b};
+        .x=x+.5f, .y=h-y-.5f, .z=z, .w=sum, .width=w, .height=h, .sample=stage_sample, .cube=stage_cube, .sample_lod=stage_sample_lod, .ctx=b};
     if (fs->layout.point_coord) {
         const screen_vertex *q = c->queue + first;
         a.point_coord[0] = (q[0].u*k[0] + q[1].u*k[1] + q[2].u*k[2]) / sum;
@@ -73,7 +83,10 @@ static bool shader_fragment(cz_gl_ctx_t *c, unsigned first, float k[3], float su
         unsigned *bound = fs->layout.cube_mask & (1u << i) ? c->texture.cube_bound : c->texture.bound;
         if (fs->layout.volume_mask & (1u << i)) bound = c->texture.volume_bound;
         if (fs->layout.array_mask & (1u << i)) bound = c->texture.array_bound;
-        gl_image_t *im = &c->texture.obj[bound[b->units[i]]].image[0];
+        gl_texobj_t *obj = &c->texture.obj[bound[b->units[i]]];
+        if (obj->base_level > tex_last(obj)) continue;
+        gl_image_t *im = &obj->image[obj->base_level];
+        if (fs->layout.volume_mask & (1u << i)) a.depth[i] = im->depth;
         a.size[i][0] = im->w;
         a.size[i][1] = im->h;
     }
@@ -112,7 +125,9 @@ static bool shader_fragment(cz_gl_ctx_t *c, unsigned first, float k[3], float su
         a.neighbors = helper;
     }
     bool discard = false;
-    if (!sl_eval_stage(fs->program, &fs->layout, &a, rgba, NULL, &discard)) {
+    c->texture.fragment_mask = fs->layout.color_mask;
+    float *extra = fs->layout.color_mask > 1 ? c->texture.fragment : NULL;
+    if (!sl_eval_stage(fs->program, &fs->layout, &a, rgba, extra, &discard)) {
         gl_error(GL_INVALID_OPERATION);
         c->failure = -CZ_EPROTO;
         return false;

@@ -15,6 +15,7 @@ static bool fs_inputs(const sl_prog_t *p, const sl_stage_t *s, const u8 *from,
         ins[j] = (sl_ins_t){.op = SL_VARY, .a = (i32)j, .d = -1};
     for (u32 i = 0; i < p->nraw; i++) {
         sl_ins_t op = p->raw[i];
+        if (op.op == SL_LOD) return false;
         if (op.op == SL_VARY) {
             if ((u32)op.a < 4) coord[op.a] = op.d;
             else if (op.a == SL_POINT_COORD || op.a == SL_POINT_COORD + 1) {
@@ -58,7 +59,7 @@ bool sl_native_fragment(const sl_prog_t *p, const sl_stage_t *s, const u8 *from,
 {
     sl_native_code_t *fs = &out->fs;
     fs->words = fs->count = 0;
-    if (s->vertex || s->derivatives || s->volume_mask || s->array_mask || out->vary > 8 || s->vary_slots > out->vary || s->nsampler > SL_NATIVE_TEXTURES ||
+    if (s->vertex || s->integer_ops || s->derivatives || s->volume_mask || s->array_mask || out->vary > 8 || s->vary_slots > out->vary || s->nsampler > SL_NATIVE_TEXTURES ||
         p->nraw < 2 || p->nraw > SL_NATIVE_WORDS + 16 ||
         p->raw[p->nraw - 2].op != SL_ALPHA || p->raw[p->nraw - 1].op != SL_COLOR) return false;
 
