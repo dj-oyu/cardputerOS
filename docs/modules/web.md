@@ -26,6 +26,7 @@ adds about 7 MB to the kernel image, 4 MB of it dictionaries and tables.
 |---|---|
 | `blood/session.blood` | `czweb_session()`: the page, its styles, boxes and fonts live on its stack; it asks the `Host` functions for work |
 | `blood/dom.blood` | the operations scripts ask for, and the new layout after them |
+| `blood/again.blood` | layout after a change: the lightest of three ways |
 | `blood/canvas.blood` | canvas 2D: draws the list of commands of `canvas.js`; paths, inks, text, pictures |
 | `blood/sheets.blood` | style sheets with their imports, in cascade order |
 | `blood/pictures.blood` | `data:`, SVG files, pictures of styles, sprites, limits |
@@ -130,6 +131,14 @@ leaves it out), the order of `@import`, `CSSImportRule.styleSheet`, sheets in sh
 
 **Rarely used APIs.** `intl.js`, `ranges.js`, `window.js`, `sheets.js` and node's streams are in the kernel as source and compiled when a page first uses one of their names, not when it only
 asks for `typeof`.
+
+**Layout after a change.** `freshen()` computes the styles of what changed, then `lay_out()` (`again.blood`) takes the first way that will do: exchange the numbers of styles that no box depends
+on (a colour); lay out from the changed boxes outwards, new and removed ones included, until nothing outside can tell; lay out everything. Style sheets that changed, and changes the log does
+not have, always mean everything. A page with scripts keeps its style engine and the inputs of its first layout for this, one without gives them back. After the second way the numbers of
+the boxes are no longer in document order and boxes without a node are left over: walk with `boxes_of(tree)`, never `0..tree.boxes.len()`.
+On a PC (600 sections, `x86_64`, script operation until the page is drawn): first change 7.9 -> 1.7 ms, a colour 3.4 -> 1.4, text 4.4 -> 3.5; a size asked for in between: colour 1.4 -> 0.1, text 2.5 -> 1.6. On the device the layouts at the end of turns took 5.3 -> 3.0 s in all on an article of the English Wikipedia (2026-12-30).
+Three patches in `PATCHES` belong to this: two for cases in which the engine's partial layout missed a change (a closed `<details>`, hidden parts of a `<select>`), one to paint in tree order.
+`tests/host/web/again.h` makes random pages, changes them at random and compares every box, now and then also the pixels and links, with a whole layout (operation 178, `check_layout`).
 
 **Canvas 2D.** `canvas.js` keeps the state that scripts can ask for and turns drawing into a list of numbers (`Float32Array`) and texts for each canvas.
 The list goes to the renderer in one operation (`DOM_PAINT`): at the end of a turn, when it has 16384 numbers, or before a script reads something back.

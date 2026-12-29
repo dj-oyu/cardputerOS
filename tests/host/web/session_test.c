@@ -158,6 +158,7 @@ int32_t czweb_link(uint32_t id, uint32_t info, int32_t x, int32_t y, int32_t w, 
     return 0;
 }
 
+static void again_drawn(const char *how, const unsigned char *px);
 int32_t czweb_pixels(const uint8_t *px, size_t n)
 {
     if (n == sizeof g_px[0]) memcpy(g_px[g_draws % 4], px, n);
@@ -165,6 +166,7 @@ int32_t czweb_pixels(const uint8_t *px, size_t n)
     for (size_t i = 0; i < n; i++) sum = (sum ^ px[i]) * 16777619u;
     if (g_draws < 16) g_sum[g_draws] = sum;
     const char *shot = g_steps[g_at - 1].shot;
+    if (shot && *shot == '@') { again_drawn(shot, px); return g_draws++, 0; }
     if (g_out && shot) {
         char path[512];
         snprintf(path, sizeof path, "%s%s.ppm", g_out, shot);
@@ -216,6 +218,7 @@ static int to_file(void *arg, const void *p, size_t n)
     return 0;
 }
 
+static void again_answer(const uint8_t *text, size_t n);
 int32_t czweb_answer(int32_t rc, const uint8_t *text, size_t n)
 {
     int at = (int)g_steps[g_at - 1].arg;
@@ -225,6 +228,7 @@ int32_t czweb_answer(int32_t rc, const uint8_t *text, size_t n)
         if ((size_t)n <= sizeof g_strip) memcpy(g_strip, text, g_nstrip = (size_t)n);
         return 0;
     }
+    if (d->n[0] == 178) { again_answer(text, n); return 0; }
     char got[65536];
     snprintf(got, sizeof got, "%.*s", (int)n, (const char *)text);
     if (d->n[0] == 14 && d->to == 7) snprintf(g_html, sizeof g_html, "<!doctype html>%s", got);
@@ -251,6 +255,11 @@ static int run(const step_t *steps)
     g_at = g_draws = g_missing = 0;
     return czweb_session(W, H, 1.0f);
 }
+
+#ifndef AGAIN_SEEDS
+#define AGAIN_SEEDS 3
+#endif
+#include "again.h"
 
 int main(int argc, char **argv)
 {
@@ -558,6 +567,8 @@ int main(int argc, char **argv)
     g_nslid = 0;
     check(run(rtl) == 1 && g_wide == 320 && g_slides == 1, "a page that hides what is beside it");
     check(!g_slid[0] && g_slid[1] && g_slid[2], "a box that runs to the left");
+
+    again_tests();
 
     static const step_t trap[] = { { 1, 0, "index.html", NULL, NULL }, { 99, 0, NULL, NULL, NULL }, { 0 } };
     int r = run(trap);

@@ -149,6 +149,14 @@ PATCHES = [
     ("paint/grid_fit.blood", "    if std.os.target() is .MacOs { return false }\n    for name in info.families {\n"
      "        if name.contains(\"Noto Sans CJK JP\") || name.contains(\"Noto Serif CJK JP\") { return true }\n    }\n    false\n",
      "    for name in info.families { if name == \"Built-in Japanese\" { return false } }\n    true\n"),
+    # What a closed <details> hides must not get boxes because the element got a ::before or ::after (homeward() knows that already).
+    ("layout/resume.blood", "    if key.1 is .Before | .After && closed(t,k,n) {", "    if key.1 is .Before | .After && !d.is_element(n,base.atom.DETAILS) && closed(t,k,n) {"),
+    # A layout done in part leaves new boxes at the end of the list: in the order of the tree instead of their numbers.
+    ("paint/scene.blood", "    for b in 0u32..tree.boxes.len().to_u32() {\n        for l in tree.boxes[b].lines_from",
+     "    for at in 0..sc.order.len() {\n        let b = sc.order[at]\n        for l in tree.boxes[b].lines_from"),
+    # A <select> is as wide as its options, hidden ones too: what changes in it counts whatever its styles say.
+    ("layout/resume.blood", "    if x.at.ix < was.len() && d.is_connected(x.at) && stays_hidden(d,s,was,x.at) { return true }",
+     "    if x.at.ix < was.len() && d.is_connected(x.at) && stays_hidden(d,s,was,x.at) && !(enclosing(t,d,x.at) is .Control) { return true }"),
 ]
 HEAP = ["malloc", "calloc", "realloc", "free", "posix_memalign"]
 

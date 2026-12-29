@@ -196,5 +196,5 @@ priv fn load_faces(mut p: Page, mut db: fonts.FontDb, s: Screen) needs { Host } 
         }
         if done { any = true } else { db.fail_web(id) }
     }
-    if any { p.tree = layout.run(p.doc, p.styles, mut db, p.sizes, page_options(p, s, !p.engine.is_empty())) }
+    if any { laid_anew(mut p, mut db, s) }
 }

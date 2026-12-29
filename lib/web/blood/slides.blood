@@ -16,8 +16,8 @@ priv fn unslide(mut p: Page) {
 /// After every layout, before `settle` looks at what floats.
 priv fn find_slides(mut p: Page) {
     p.slides.clear()
-    for i in 1..p.tree.boxes.len() {
-        let b = i.to_u32()
+    for b in boxes_of(p.tree) {
+        if b == 0 { continue }
         if p.tree.boxes[b].node == base.NO_NODE || p.tree.boxes[b].kind is .Text | .Inline || slide_room(p, b) < 2.0 { continue }
         let n = p.tree.boxes[b].node
         if !(p.styles.pool[p.tree.boxes[b].style].overflow_x is .Auto | .Scroll) || p.tree.of_node[n.ix] != b { continue }
@@ -74,10 +74,9 @@ priv fn slide_seen(mut p: Page, view: base.Rect, way: f32, chosen: base.NodeId) 
 /// Brings the first piece of link or control `n` into sight in every box around it.
 priv fn slide_to(mut p: Page, n: base.NodeId) {
     if n.ix.to_u64() >= p.tree.of_node.len() || p.tree.of_node[n.ix] == layout.NONE { return }
-    let found: Map<u32, Vec<base.Rect>> = Map.new()
-    collect(p, mut found)
+    let found = collect(p)
     let r = p.tree.page_rect(p.tree.of_node[n.ix])
-    if (try found.get(n.ix)).ok() is .Some(list) { r = list[0] }
+    if found.head[n.ix] != layout.NONE { r = found.rects[found.head[n.ix]] }
     let at = p.tree.boxes[p.tree.of_node[n.ix]].parent
     while at != layout.NONE {
         if p.slides.contains(at) {

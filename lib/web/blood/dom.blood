@@ -26,6 +26,7 @@ const DOM_STYLE: u32 = 19    // the computed value of property s
 const DOM_MARK: u32 = 20     // a has a handler for clicks: b = 1, or not any more
 const DOM_AT: u32 = 21       // the element at b, c (pixels of the page)
 const DOM_INSIDE: u32 = 22   // whether b is a or in it
+const DOM_CHECK: u32 = 178    // for tests: how layouts were done, "|", and what a whole one has different; b = 1: do a whole one first
 const DOM_RESOLVE: u32 = 23  // the address s, as one seen from t
 // canvas.blood; a is a <canvas>
 const DOM_PAINT: u32 = 24    // commands s (numbers) with the texts t; 1: the page looks different
@@ -84,12 +85,12 @@ priv fn touches_sheets(d: dom.Document, n: base.NodeId) -> bool {
 /// The last box in page order that has the point; pieces of text go before boxes.
 priv fn element_at(p: Page, x: f32, y: f32) -> base.NodeId {
     let hit = base.NO_NODE
-    for b in 0..p.tree.boxes.len() {
-        let r = p.tree.page_rect(b.to_u32())
+    for b in boxes_of(p.tree) {
+        let r = p.tree.page_rect(b)
         let n = p.tree.boxes[b].node
         if n.is_some() && p.doc.at(n).kind is .Element && x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h { hit = n }
         if p.tree.boxes[b].lines_to <= p.tree.boxes[b].lines_from { continue }
-        r = lines_from(p, b.to_u32())
+        r = lines_from(p, b)
         for l in p.tree.boxes[b].lines_from..p.tree.boxes[b].lines_to {
             for i in p.tree.lines[l].from..p.tree.lines[l].to {
                 let f = p.tree.frags[i]
@@ -116,7 +117,7 @@ priv fn dom_call(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, arg: Vec
     let made = p.doc.nodes.len()
     let a = base.NodeId { ix: arg[1] }
     if a.ix.to_u64() >= made { answer(REFUSED, ""); return }
-    if op >= API_CSS { api_call(mut p, mut db, mut have_cjk, arg, s, t, scr); return }
+    if op >= API_CSS && op != DOM_CHECK { api_call(mut p, mut db, mut have_cjk, arg, s, t, scr); return }
     let element = p.doc.at(a).kind is .Element
     let b = base.NodeId { ix: arg[2] }
     let c = base.NodeId { ix: arg[3] }
@@ -250,6 +251,10 @@ priv fn dom_call(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, arg: Vec
             .Ok(u) => answer(0, u.text)
             .Err(_) => answer(REFUSED, "")
         }
+    } else if op == DOM_CHECK {
+        let _ = freshen(mut p, mut db, mut have_cjk, scr)
+        if arg[2] == 1 { from_scratch(mut p, mut db, scr) }
+        answer(0, check_layout(mut p, db, scr))
     } else {
         answer(REFUSED, "")
     }
@@ -259,10 +264,8 @@ priv fn dom_call(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, arg: Vec
 priv fn freshen(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, s: Screen) -> bool needs { Host } {
     if p.doc.version == p.styles.version && !p.new_sheets {
         if !p.new_sizes { return false }
-        p.new_sizes = false
-        p.same_sizes = false
-        p.tree = layout.run(p.doc, p.styles, mut db, p.sizes, page_options(p, s, !p.engine.is_empty()))
-        settle(mut p, s)
+        let none: Vec<layout.Touched> = []
+        lay_out(mut p, mut db, s, true, false, p.styles.of_node.clone(), p.styles.pseudos.clone(), none)
         return true
     }
     if p.wants_cjk && !have_cjk {
@@ -281,6 +284,11 @@ priv fn freshen(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, s: Screen
         p.sheet_elements = sheet_elements(p.doc)
     }
     p.new_sheets = false
+    let known = !first && p.doc.log_mutations && p.doc.changes.len() == p.doc.version.wrapping_sub(p.styles.version)
+    let was = p.styles.of_node.clone()
+    let pseudos = p.styles.pseudos.clone()
+    let quiet = known && styles_only(p.doc)
+    let touched = if known && !quiet { touched_by(p.doc) } else { [] }
     p.elements = p.doc.elements
     p.style_edits = p.doc.style_edits
     for e in mut p.engine {
@@ -293,14 +301,7 @@ priv fn freshen(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, s: Screen
     }
     p.doc.log_restyle()
     if data_pictures(mut p) { p.new_sizes = true }
-    if p.new_sizes || p.same_sizes { p.tree = layout.run(p.doc, p.styles, mut db, p.sizes, page_options(p, s, true)) }
-    else {
-        unsettle(mut p)
-        p.tree.relayout(p.doc, p.styles, mut db, p.sizes, page_options(p, s, true))
-    }
-    settle(mut p, s)
-    p.new_sizes = false
-    p.same_sizes = false
+    lay_out(mut p, mut db, s, known, quiet, was, pseudos, touched)
     true
 }
 

@@ -265,14 +265,14 @@ priv fn near_pictures(mut p: Page, top: f32, s: Screen) -> i32 needs { Host } {
             waiting[i] = !list.is_empty()
         }
     }
-    for b in 0..p.tree.boxes.len() {
+    for b in boxes_of(p.tree) {
         let bx = p.tree.boxes[b]
         if bx.kind is .Text | .Viewport { continue }
         let image = bx.node != base.NO_NODE && bx.pseudo is .None && p.doc.is_element(bx.node, base.atom.IMG) &&
             p.images.by_node.lookup(bx.node.ix).is_none() && !p.lost.contains(bx.node.ix)
         let styled = bx.style.to_u64() < waiting.len() && waiting[bx.style]
         if !image && !styled { continue }
-        let r = p.tree.page_rect(block_of(p, b.to_u32()))
+        let r = p.tree.page_rect(block_of(p, b))
         if r.y >= end || r.y + r.h < top { continue }
         if styled { names_of(p, bx.style.to_u64(), r.w > 0.0 && r.h > 0.0, bx.kind is .Marker, mut seen, mut named) }
         if image {

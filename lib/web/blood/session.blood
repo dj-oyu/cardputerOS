@@ -82,7 +82,7 @@ priv struct Page {
     tree: layout.Tree
     images: paint.Images
     sizes: Map<u32, layout.Replaced>
-    /// None or one: made when a script first changes the page, as it takes several times the size of the sheets.
+    /// None or one: it takes several times the size of the sheets.  Kept where scripts will run, else made with the first change.
     engine: Vec<css.Engine> = []
     /// Linked sheets by address, as text.
     sheets: Map<str, str> = Map.new()
@@ -108,6 +108,13 @@ priv struct Page {
     new_sizes: bool = false
     /// The same, but it takes the room that was kept for it: enough for the next layout to know.
     same_sizes: bool = false
+    /// Addresses of links as they are written and as they are, seen from `urls_from`.
+    urls: Map<str, str> = Map.new()
+    urls_from: str = ""
+    /// Of the last layout, and how they were done (again.blood).
+    tree_fonts: u64 = 0
+    tree_epoch: u64 = 0
+    ways: Ways = Ways {}
     /// SVG files as a canvas takes them, by their place in `images`.
     svg_pixels: Map<u32, raster.Bitmap> = Map.new()
     /// Pictures as they were last painted, by their place in `images`; whoever changes one there takes it out here.
@@ -276,7 +283,11 @@ priv fn open(bytes: Vec<u8>, mut db: fonts.FontDb, mut have_cjk: bool, s: Screen
         sheets: move sheets, own_sheets: move own_sheets, live, elements, style_edits, faces: move faces
     }
     let _ = data_pictures(mut p)
-    p.tree = layout.run(p.doc, p.styles, mut db, p.sizes, page_options(p, s, false))
+    if live {
+        p.engine.push(move engine)
+        p.sheet_elements = sheet_elements(p.doc)
+    }
+    laid_anew(mut p, mut db, s)
     move p
 }
 
@@ -309,7 +320,7 @@ priv fn add_images(mut p: Page, mut db: fonts.FontDb, s: Screen) -> bool needs {
     count += fetch_style_pictures(mut p, MAX_IMAGES - count)
     count += fetch_sprites(mut p, MAX_IMAGES - count)
     if count == 0 { return false }
-    p.tree = layout.run(p.doc, p.styles, mut db, p.sizes, page_options(p, s, !p.engine.is_empty()))
+    laid_anew(mut p, mut db, s)
     true
 }
 
@@ -327,55 +338,79 @@ priv fn takes_clicks(p: Page, n: base.NodeId) -> bool {
 }
 
 /// The link, or inline element that takes clicks, around box `b`, or `NO_NODE`.
-priv fn anchor_of(p: Page, b: u32) -> base.NodeId {
+/// `known` has the answers so far, by box: what is in a box without an answer of its own has that of the box.
+priv fn anchor_of(p: Page, b: u32, mut known: Vec<u32>) -> base.NodeId {
+    let out = base.NO_NODE
     let at = b
     while at != layout.NONE {
+        if known[at] != NOT_ASKED { out = base.NodeId { ix: known[at] }; break }
         let n = p.tree.boxes[at].node
         if n != base.NO_NODE {
-            if is_link(p.doc, n) { return n }
-            if takes_clicks(p, n) { return if p.tree.boxes[at].kind is .Inline | .Text { n } else { base.NO_NODE } }
+            if is_link(p.doc, n) { out = n; break }
+            if takes_clicks(p, n) { if p.tree.boxes[at].kind is .Inline | .Text { out = n }; break }
         }
         at = p.tree.boxes[at].parent
     }
-    base.NO_NODE
+    let end = at
+    at = b
+    while at != layout.NONE {
+        known[at] = out.ix
+        if at == end { break }
+        at = p.tree.boxes[at].parent
+    }
+    out
 }
+
+const NOT_ASKED: u32 = 0xFFFF_FFFE
 
 priv fn px(v: f32, s: Screen) -> i32 { (v * s.scale).to_i32() }
 
+/// Rectangles by node: the first and last of each, and the one after each.
+priv struct Found { head: Vec<u32>, last: Vec<u32>, next: Vec<u32> = [], rects: Vec<base.Rect> = [] }
+
 /// One rectangle for every line of every link, and those of other things to click, in document order.
-priv fn report_links(p: Page, s: Screen) needs { Host } {
-    let found: Map<u32, Vec<base.Rect>> = Map.new()
-    collect(p, mut found)
-    if found.is_empty() { return }
+priv fn report_links(mut p: Page, s: Screen) needs { Host } {
+    let found = collect(p)
+    if found.rects.is_empty() { return }
+    let from: view str = if p.doc.base_url.is_empty() { p.doc.url } else { p.doc.base_url }
+    if from != p.urls_from || p.urls.len() > 4096 { p.urls_from = base.own(from); p.urls.clear() }
     let n = p.doc.root
     while n != base.NO_NODE {
-        if (try found.get(n.ix)).ok() is .Some(rects) { for r in rects { tell_link(p, n, r, s) } }
+        let i = found.head[n.ix]
+        while i != layout.NONE {
+            tell_link(mut p, n, found.rects[i], s)
+            i = found.next[i]
+        }
         n = p.doc.next_in(n, p.doc.root)
     }
 }
 
-priv fn note(mut found: Map<u32, Vec<base.Rect>>, n: base.NodeId, r: base.Rect) {
+priv fn note(mut found: Found, n: base.NodeId, r: base.Rect) {
     if n == base.NO_NODE || r.w <= 0.0 || r.h <= 0.0 || r.y < FAR / 2.0 { return }
-    let list = found.remove(n.ix) ?? []
-    list.push(r)
-    found.insert(n.ix, move list)
+    let at = found.rects.len().to_u32()
+    if found.head[n.ix] == layout.NONE { found.head[n.ix] = at } else { found.next[found.last[n.ix]] = at }
+    found.last[n.ix] = at
+    found.next.push(layout.NONE)
+    found.rects.push(r)
 }
 
-priv fn collect(p: Page, mut found: Map<u32, Vec<base.Rect>>) {
-    for b in 0..p.tree.boxes.len() {
+priv fn collect(p: Page) -> Found {
+    let known: Vec<u32> = Vec.filled(p.tree.boxes.len(), NOT_ASKED)
+    let found = Found { head: Vec.filled(p.doc.nodes.len(), layout.NONE), last: Vec.filled(p.doc.nodes.len(), layout.NONE) }
+    for b in boxes_of(p.tree) {
         let bx = p.tree.boxes[b]
         if bx.node != base.NO_NODE && !(bx.kind is .Inline | .Text) && takes_clicks(p, bx.node) &&
-            p.tree.of_node[bx.node.ix] == b.to_u32() { note(mut found, bx.node, p.tree.page_rect(b.to_u32())) }
-        else if frame_shown(p, b) { note(mut found, bx.node, p.tree.page_rect(b.to_u32())) }
+            p.tree.of_node[bx.node.ix] == b { note(mut found, bx.node, p.tree.page_rect(b)) }
+        else if frame_shown(p, b.to_u64()) { note(mut found, bx.node, p.tree.page_rect(b)) }
         if bx.lines_to <= bx.lines_from { continue }
-        let at = lines_from(p, b.to_u32())
+        let at = lines_from(p, b)
         for l in bx.lines_from..bx.lines_to {
             let line = p.tree.lines[l]
             let open = base.NO_NODE
             let r = base.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
             for i in line.from..line.to {
                 let f = p.tree.frags[i]
-                let n = anchor_of(p, f.box)
+                let n = anchor_of(p, f.box, mut known)
                 if n != open {
                     note(mut found, open, r)
                     open = n
@@ -391,17 +426,22 @@ priv fn collect(p: Page, mut found: Map<u32, Vec<base.Rect>>) {
             note(mut found, open, r)
         }
     }
+    move found
 }
 
-priv fn tell_link(p: Page, n: base.NodeId, whole: base.Rect, s: Screen) needs { Host } {
+priv fn tell_link(mut p: Page, n: base.NodeId, whole: base.Rect, s: Screen) needs { Host } {
     let r = seen_part(p, n, whole)
     let info = info_of(p, n)
     if p.doc.is_element(n, base.atom.IFRAME) {
         let _ = Host.link(n.ix, K_FRAME, px(r.x, s), px(r.y, s), px(r.w, s), px(r.h, s), std.bytes.of_str(frame_url(p, n)))
     } else if !is_link(p.doc, n) {
         let _ = Host.link(n.ix, info, px(r.x, s), px(r.y, s), px(r.w, s), px(r.h, s), [])
-    } else if resolve(p.doc, attr(p.doc, n, base.atom.HREF)) is .Some(url) {
-        let _ = Host.link(n.ix, info, px(r.x, s), px(r.y, s), px(r.w, s), px(r.h, s), std.bytes.of_str(url))
+    } else {
+        let href = attr(p.doc, n, base.atom.HREF)
+        if !p.urls.contains(href) { p.urls.insert(href.clone(), resolve(p.doc, href) ?? "") }
+        if p.urls.get_view(href) is .Some(url) {
+            if !url.is_empty() { let _ = Host.link(n.ix, info, px(r.x, s), px(r.y, s), px(r.w, s), px(r.h, s), std.bytes.of_str(url)) }
+        }
     }
 }
 
@@ -436,7 +476,7 @@ priv fn report(mut p: Page, s: Screen) needs { Host } {
     settle(mut p, s)
     let t = p.doc.find(p.doc.root, base.atom.TITLE)
     let title = if t == base.NO_NODE { "" } else { p.doc.text_content(t).trim() }
-    report_links(p, s)
+    report_links(mut p, s)
     let _ = Host.wide(px(page_width(p), s), p.slides.len().to_i32())
     let _ = Host.page(px(p.tree.page.h + p.dock, s), place_of(p, about(ABOUT_FRAGMENT), s), std.bytes.of_str(title))
 }
