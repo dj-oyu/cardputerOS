@@ -25,7 +25,7 @@
 
 extern u8 __stack_bottom[];
 static u32 lock_word;
-#if defined(CZ_RIG_SHARED) || defined(CZ_RIG_AUTO) || defined(CZ_OXIDE_WORKERS) || defined(CZ_WEB)
+#if defined(CZ_RIG_SHARED) || defined(CZ_RIG_AUTO) || defined(CZ_OXIDE_WORKERS) || defined(CZ_WEB) || defined(CZ_SELFTEST)
 #define FIRST_LEND 1
 #else
 #define FIRST_LEND LEND_CORE
@@ -59,6 +59,18 @@ static void ring(int core)
     CZ_DSB();
     mmio_write32(MBOX_SET(core), core ? MSG_LEND : MSG_LENT);
 }
+
+#ifdef CZ_SELFTEST
+/* What was given to whom, for formal/side/Replay.lean (selftest.c prints it). */
+u32 cz__res_trace[2048], cz__res_ntrace;
+static void note(u32 what)               /* under the lock */
+{
+    if (cz__res_ntrace < CZ_ARRAY_SIZE(cz__res_trace))
+        cz__res_trace[cz__res_ntrace++] = what;
+}
+#else
+static inline void note(u32 what) { (void)what; }
+#endif
 
 bool cz_res_on_worker(void) { return (cz_read_mpidr() & 3) != 0; }
 
@@ -110,7 +122,7 @@ bool cz_res_checkpoint(cz_resident_t *r, bool report)
 
 bool cz_res_park(cz_resident_t *r, u64 deadline_us) { return checkpoint(r, false, true, deadline_us); }
 
-#if defined(CZ_RIG_AUTO) || defined(CZ_OXIDE_WORKERS)
+#if defined(CZ_RIG_AUTO) || defined(CZ_OXIDE_WORKERS) || defined(CZ_WEB)
 // The worker has IRQs masked. A pending timer or cancellation mailbox ends
 // WFI. Don't notify the owner at every frame boundary.
 bool cz_res_sleep_until(cz_resident_t *r,u64 deadline)
@@ -149,7 +161,7 @@ void cz__smp_lent(int core, u32 msg)
     loan_t *l=&loans[core];
     cz_resident_t *r = l->pending ? l->cur : NULL;        /* else a late doorbell */
     l->pending = false;
-#if defined(CZ_RIG_AUTO) || defined(CZ_OXIDE_WORKERS)
+#if defined(CZ_RIG_AUTO) || defined(CZ_OXIDE_WORKERS) || defined(CZ_WEB)
     u64 start=cz_time_us();
 #endif
     unlock(f);
@@ -160,11 +172,14 @@ void cz__smp_lent(int core, u32 msg)
         cz_panic("stack overflow in resident %p", (void *)r->run);
     f = lock();
     r->status.result = result;
-#if defined(CZ_RIG_AUTO) || defined(CZ_OXIDE_WORKERS)
+#if defined(CZ_RIG_AUTO) || defined(CZ_OXIDE_WORKERS) || defined(CZ_WEB)
     r->status.run_us=cz_time_us()-start-r->status.wait_us;
 #endif
     l->cur = NULL;                             /* work rung from now on waits in the mailbox */
     l->owner = NULL;
+    if (r->group)
+        r->group->used--;
+    note((u32)core);
     publish(r, CZ_RES_EXITED);              /* r may be gone after the unlock */
     unlock(f);
 }
@@ -198,9 +213,33 @@ void cz__smp_lent_busy(u64 *us)
     unlock(f);
 }
 
+u64 cz_res_busy_us(void)
+{
+    u64 us[CZ_MAX_CORES] = { 0 }, all = 0;
+    cz__smp_lent_busy(us);
+    for (int i = FIRST_LEND; i <= LEND_CORE; i++)
+        all += us[i];
+    return all;
+}
+
+int cz_group_room(const cz_group_t *g)
+{
+    cz_smp_stats_t st;
+    cz_smp_stats(&st);
+    int room = CZ_MIN(st.limit - 1, LEND_CORE - FIRST_LEND + 1);
+    cz_irqflags_t f = lock();
+    for (int i = FIRST_LEND; i <= LEND_CORE; i++)
+        room -= loans[i].cur != NULL;
+    room = CZ_MIN(room, g->quota - g->used);
+    unlock(f);
+    return CZ_MAX(room, 0);
+}
+
 static void nothing(void *arg, int i, int core) {}
 
-int cz_res_start(cz_resident_t *r, int (*run)(void *), void *arg)
+int cz_res_start(cz_resident_t *r, int (*run)(void *), void *arg) { return cz_res_start_in(NULL, r, run, arg); }
+
+int cz_res_start_in(cz_group_t *g, cz_resident_t *r, int (*run)(void *), void *arg)
 {
     if (!r || !run)
         return -CZ_EINVAL;
@@ -227,12 +266,15 @@ int cz_res_start(cz_resident_t *r, int (*run)(void *), void *arg)
         if(loans[i].cur) available--;
         else core=i;
     }
-    if(!core || available<=0) {unlock(f);return -CZ_EBUSY;}
-    *r=(cz_resident_t){.run=run,.arg=arg,
+    if(!core || available<=0 || (g && g->used>=g->quota)) {unlock(f);return -CZ_EBUSY;}
+    *r=(cz_resident_t){.run=run,.arg=arg,.group=g,
         .status={.state=CZ_RES_STARTING,.sequence=1,.core=core}};
     loans[core].cur=r;
     loans[core].owner=cz_proc_self();
     loans[core].pending=true;
+    if (g)
+        g->used++;
+    note(0x80000000u | (g ? 1u + ((u32)(uintptr_t)g >> 2) % 1000003u : 0) << 8 | (u32)core << 4 | (u32)(st.limit - 1));
     ring(core);
     unlock(f);
     return 0;
@@ -248,7 +290,7 @@ int cz_res_signal(cz_resident_t *r, cz_res_cmd_t cmd)
             r->cancel = true;
         else
             r->waiting = false;
-#if defined(CZ_RIG_AUTO) || defined(CZ_OXIDE_WORKERS)
+#if defined(CZ_RIG_AUTO) || defined(CZ_OXIDE_WORKERS) || defined(CZ_WEB)
         if(cmd==CZ_RES_WAKE)r->status.wake_requests++;
 #endif
         ring(core);

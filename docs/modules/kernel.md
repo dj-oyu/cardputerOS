@@ -109,6 +109,10 @@ empty without the flag.
 * The rules for items hold. It asks core 0 for something by `cz_res_park()`: its thread waits in `cz_res_wait()`.
 * `cz_res_signal(CANCEL)`, or a signal to the process that started it, is seen at the next `cz_res_checkpoint()`. The
   process ends only after `CZ_RES_EXITED`. Code that reaches no checkpoint cannot be stopped; the 10 s limit of items does not apply to it.
+* **Groups** (`cz_group_t`, `cz_res_start_in()`): residents that belong together have at most `quota` cores at a time, so that a program with much to compute
+  leaves some for others. `cz_group_room()` says how many more could start now. Model and proofs: `formal/side`; `boot.selftest` replays its steps on it.
+* **Fibers** (`include/cz/fiber.h`): a computation with a stack of its own that can pause anywhere and go on on another core, or on a thread of core 0. The Web app's scripts are one.
+* `cz_res_busy_us()` counts as load for the CPU governor (docs/modules/power.md).
 * Faults and panics take the way of the other workers. The stack is checked when it ends.
 * Tests: `tests/integration/tamago.py --resident` (`schedprobe`, `goprobe`). Not run on the device in this form.
 

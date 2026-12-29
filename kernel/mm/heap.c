@@ -43,7 +43,7 @@
 #define FL_MAX       31                       /* blocks < 2 GiB */
 #define FL_COUNT     (FL_MAX - FL_SHIFT + 1)  /* 22 */
 #define MAX_ALLOC    ((size_t)1 << 30)
-#define MAX_POOLS    3
+#define MAX_POOLS    24          /* 3 are the kernel's; a private heap grows by pools */
 
 typedef struct blk {
     struct blk *prev_phys;
@@ -375,7 +375,7 @@ static void heap_add_pool(heap_t *h, uintptr_t start, uintptr_t end)
     h->total += bsize(first);
 }
 
-#if defined(CZ_OXIDE_WORKERS) || defined(CZ_WEB)
+#if defined(CZ_OXIDE_WORKERS) || defined(CZ_WEB) || defined(CZ_SELFTEST)
 // A single owner, allocated and released as one block by the parent.
 void *cz_private_heap_init(void *base,size_t bytes)
 {
@@ -397,6 +397,30 @@ void *cz_private_resize(void *heap,void *p,size_t n)
     return q;
 }
 size_t cz_private_peak(void *heap) { return ((heap_t *)heap)->peak; }
+size_t cz_private_used(void *heap) { return ((heap_t *)heap)->used; }
+size_t cz_private_total(void *heap) { return ((heap_t *)heap)->total; }
+// More room, a block of its own.  False: it has too many already.
+bool cz_private_add(void *heap,void *base,size_t bytes)
+{
+    heap_t *h=heap;
+    int n=h->npools;
+    heap_add_pool(h,(uintptr_t)base,(uintptr_t)base+bytes);
+    return h->npools>n;
+}
+// A block that cz_private_add() was given and that is empty: it is no longer part of the heap.  NULL: there is none.
+void *cz_private_release(void *heap)
+{
+    heap_t *h=heap;
+    for (int i=h->npools-1; i>0; i--) {
+        blk_t *b=(blk_t *)h->pools[i].start;
+        if (!bfree(b) || bnext(b)!=(blk_t *)(h->pools[i].end-HDR)) continue;
+        remove_free(h,b);
+        h->total-=bsize(b);
+        h->pools[i]=h->pools[--h->npools];
+        return b;
+    }
+    return NULL;
+}
 // Gives up the free block at the end. Returns how many bytes from base are still in use.
 size_t cz_private_trim(void *heap)
 {

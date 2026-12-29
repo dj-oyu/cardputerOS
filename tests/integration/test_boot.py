@@ -81,7 +81,7 @@ def selftest(ctx):
     Module self tests (CZ_SELFTEST_<MODULE>) need their own fixtures/environments (and some power
     off or panic on purpose); their owners run them via tests/host/<module>/run.sh (make hosttest)."""
     bdir = ctx.build_dir.rstrip("/") + "-selftest"
-    cmd = [sys.executable, os.path.join(ROOT, "tools", "build.py"), "-B", bdir, "-j4", "-D", "CZ_SELFTEST"]
+    cmd = [sys.executable, os.path.join(ROOT, "tools", "build.py"), "-B", bdir, "-j4", "-D", "CZ_SELFTEST", "-D", "CZ_POOL_RESIDENT"]
     r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=ROOT)
     check(os.path.exists(os.path.join(bdir, "kernel8.img")) and "OK " in r.stdout,
           "selftest build failed: " + r.stdout[-800:])
@@ -98,7 +98,21 @@ def selftest(ctx):
     if m.group(1) != "PASSED" or fails:
         raise Fail("; ".join(f.strip()[:160] for f in fails[:6]) or "SELFTEST FAILED")
     m2 = re.search(r"SELFTEST PASSED[^\n]*", log)
-    return m2.group(0).strip() if m2 else "SELFTEST PASSED"
+    return (m2.group(0).strip() if m2 else "SELFTEST PASSED") + "; groups: " + _replay_groups(ctx, log)
+
+
+def _replay_groups(ctx, log):
+    """The cores that the self test lent to groups, step by step on the proved model (formal/side)."""
+    steps = re.findall(r"groups: ((?:group|start|exit) [\d ]+)", log)
+    check(len(steps) > 400, f"only {len(steps)} steps of groups in the log")
+    trace = ctx.artifact("groups.txt")
+    with open(trace, "w", newline="\n") as f:
+        f.write("\n".join(steps) + "\n")
+    r = subprocess.run(["sh", os.path.join(ROOT, "formal", "side", "check.sh"), "groups", trace], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if r.returncode == 77:
+        return "not replayed, no lean here"
+    check(r.returncode == 0, "groups: " + r.stdout[-300:])
+    return r.stdout.strip().splitlines()[-1]
 
 
 @test("panic-restart", "boot")

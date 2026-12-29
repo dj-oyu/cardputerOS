@@ -45,6 +45,7 @@ adds about 7 MB to the kernel image, 4 MB of it dictionaries and tables.
 | `cache.c`, `cachefile.c` | HTTP cache: rules (portable), and its files on the card |
 | `imports.c` | finds the static imports of a module; portable |
 | `cookies.c` | cookie jar, sites and referrers; portable |
+| `beside.c`, `side.c` | the scripts on a core of their own; the queue between them and core 0 |
 | `prof.c` | setting `web.profile`: where the time of scripts goes |
 | `state.c`, `state.js` | cookies and storage on the card, pages visited; requests, `history`, `location`, `Storage` for scripts |
 | `apis.js`, `blood/apis.blood` | document methods, `matchMedia`, `CSS`, observers, and the parts below when they are first used |
@@ -165,11 +166,27 @@ connections (`cz_http_cancel`), but those with `keepalive`. The log says for eac
 21 files of 100 ms took 3.8 s before, 1.9 s with two to a server, 1.4 s with three and with four, 1.2 s with six (QEMU). A request takes 140 KB of heap, 180 KB with TLS.
 
 **Parsing on other cores.** The front end of the engine's compiler (text to tree) is about 70 % of the time to compile and touches nothing of the engine. `lib/oxide/ahead.inc` gives every script or
-module of 1 KB and more that has arrived and is not in use yet to a worker core (`cz_res_start()`, two at once, one core is left for drawing), with a heap of its own in one block. A
+module of 1 KB and more that has arrived and is not in use yet to a worker core (`cz_res_start_in()`, two at once, one of them the scripts themselves if they compute; one core is left for drawing), with a heap of its own in one block. A
 thread on core 0 (`webparse`) looks after each worker and has its stack, none while there is nothing to parse. When the page gets to the script, `page.rs` asks for the tree (`web_ahead_take()`: the same kind, name and
 bytes), makes the code from it on core 0, and the block goes. The page's thread parses itself what nobody has begun, inline scripts, texts that are not UTF-8, scripts with an error (so errors are the same) and
 those for which the block was too small: a panic on the worker only gives up that block. The block is generous (1 MB, 170 bytes for each byte of the text up to 96 KB, 40 after that) and shrinks to what the
 tree takes; 128 MB or half of the free heap for all together. The log says for each page: `scripts: 57 (2700 KB) parsed on other cores, 0 ms waited for 0, 10 (60 KB) here`. Test: `web.ahead`.
+
+**Scripts on a core of their own** (`beside.c`, `side.c`; setting `web.script_core`, default 1). The engine runs as a fiber (`cz/fiber.h`) with its own stack and heap. A worker core has it
+while it computes; everything it needs of the system core 0 does on the thread `webjs`, so `js.c`, `load.c`, `state.c` and `gl.c` keep their state on core 0 without locks.
+* **Posted**: operations whose answer nobody looks at (`no_answer()` in `js.c`: set and remove attributes, remove nodes, log lines, WebGL commands and data) go into a queue of 256 places, and the script goes on
+  while core 0 does them. Texts are copied; more than 1 MB on its way makes a call.
+* **Called**: everything else. The call goes into the same queue, so it finds all done that came before; the fiber leaves the core and continues with the answer on whatever core is free. Answers are copied
+  (`J.answer`), because the app may use the renderer meanwhile.
+* **Chatter stays on core 0.** A call from a worker costs two messages and two switches more. After two visits of less than 150 us the scripts stay on core 0 until they have computed for 300 us without a call.
+  They are there too when no core is to be had (`power.cores`, heat, battery) or with `web.script_core=0`. There, a call or a post is a plain function call (`web_side_enter()`).
+  Against scripts that only knew core 0, `web.speed` in QEMU: pages of small operations take 0-15 % longer, building and walking the tree 25-30 %.
+* **Cores**: the scripts and those who parse for them are one group (`web_cores`, at most two workers), so one is left for drawing.
+* **Memory**: a private heap that grows by blocks (4 MB, later half of what it has) which core 0 gets; empty ones go back while the page rests. All of it goes with the page.
+* **Time**: `web.script_seconds` does not count waiting for core 0 of more than 20 ms.
+* The log says for each page `scripts ran 126 times on a core of their own, 1 times on core 0`.
+* The queue and the groups have a model with proofs, `formal/side`. Tests: `web.beside`, `tests/host/side/run.sh`, `boot.selftest`. New operations: add them to `no_answer()` only if `page.js` never uses
+  what `host()` answers. Not run on the device yet; the two times above are guesses for it.
 
 **The source of functions.** `String(f)` gives a page's function as it was written (`DebugInfoMode::SharedSource` in the engine). All functions of a file share one copy of its text, which lives as long as one of
 them. MediaWiki keeps its modules in `localStorage` this way and evaluates them at the next visit; `[native code]` instead was a syntax error there. The built-in scripts still have no source. Test: `web.spec_basics`.

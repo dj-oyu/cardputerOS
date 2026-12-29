@@ -51,12 +51,65 @@ static void small_end(small_t *s)
     }
     for (void *p = s->slabs, *next; p; p = next) {
         next = *(void **)p;
-        cz_free(p);
+        if (s->heap)
+            cz_private_resize(s->heap, p, 0);
+        else
+            cz_free(p);
     }
     memset(s, 0, sizeof *s);
 }
 
 #include "ahead.inc"
+
+/* ---- the heap of a page's scripts: theirs alone, on whatever core they are.  It grows by blocks that core 0 gets. */
+#define PAGE_FIRST (4u << 20)
+extern bool cz_private_add(void *, void *, size_t);
+extern void *cz_private_release(void *);
+extern size_t cz_private_used(void *), cz_private_total(void *);
+
+typedef struct { launch_t *r; size_t n; bool ok; } grow_t;
+static void page_grow_here(void *arg)
+{
+    grow_t *g = arg;
+    void *h = g->r->small.heap;
+    const size_t need = g->n + g->n / 16 + 4096, more = CZ_MAX(need, CZ_MAX((size_t)PAGE_FIRST, cz_private_total(h) / 2));
+    size_t n = more;
+    u8 *p = cz_malloc(n);
+    if (!p && more > need)
+        p = cz_malloc(n = need);
+    for (int i = 0; p && i < PAGE_BLOCKS; i++)
+        if (!g->r->block[i] && cz_private_add(h, p, n)) {
+            g->r->block[i] = p;
+            g->ok = true;
+            return;
+        }
+    cz_free(p);
+}
+static bool page_grow(launch_t *r, size_t n)
+{
+    grow_t g = { r, n, false };
+    web_side_call(page_grow_here, &g);
+    return g.ok;
+}
+static void *page_resize(launch_t *r, void *p, size_t n)
+{
+    void *q = cz_private_resize(r->small.heap, p, n);
+    return q || !n || !page_grow(r, n) ? q : cz_private_resize(r->small.heap, p, n);
+}
+/* side.c: a copy of something for core 0 */
+void *side_block(void *p, size_t n) { return page_resize(current_vm(), p, n); }
+
+/* Core 0, while they rest: blocks that are empty now go back. */
+void oxide_page_spare(void)
+{
+    launch_t *r = current_vm();
+    for (void *p; (p = cz_private_release(r->small.heap)) != NULL; ) {
+        for (int i = 0; i < PAGE_BLOCKS; i++)
+            if (r->block[i] == p)
+                r->block[i] = NULL;
+        cz_free(p);
+    }
+}
 
 /* For lib.rs, which knows the size of a block (and its old size when it grows). */
 void *oxide_take(size_t n)
@@ -67,13 +120,11 @@ void *oxide_take(size_t n)
     launch_t *r = page_vm();
     if (!r || n > SMALL)
         return take(n);
-    if (++r->allocations == 0 && cz_should_yield())
+    if (++r->allocations == 0 && !cz_res_on_worker() && cz_should_yield())
         web_js_yield();
-    size_t had = r->small.bytes;
     void *p = small_take(&r->small, n);
-    r->live += r->small.bytes - had;
-    if (r->live > r->peak)
-        r->peak = r->live;
+    if (!p && page_grow(r, SLAB))
+        p = small_take(&r->small, n);
     return p;
 }
 

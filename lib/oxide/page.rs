@@ -18,15 +18,22 @@ unsafe extern "C" {
     fn web_js_body(n: *mut usize) -> *const u8;
     fn web_js_body_done();
     fn web_js_idle(ms: i32, event: *mut i32) -> i32;
+    #[link_name = "web_js_ahead"]
     fn web_ahead_take(module: i32, name: *const u8, nn: usize, s: *const u8, sn: usize) -> *mut u8;
+    #[link_name = "web_js_ahead_done"]
     fn web_ahead_done();
     fn oxide_memory(field: i32) -> usize;
     fn cz_time_us() -> u64;
     fn cz_wallclock() -> i64;
+    #[link_name = "web_js_random"] // these: core 0 does it, wherever we are (lib/web/beside.c)
     fn cz_random_bytes(p: *mut u8, n: usize);
+    #[link_name = "web_js_setting"]
     fn cz_setting_get_int(key: *const core::ffi::c_char, default: i32) -> i32;
+    #[link_name = "web_js_hash_new"]
     fn oxide_hash_new(bits: i32, key: *const u8, n: usize) -> *mut u8;
+    #[link_name = "web_js_hash_run"]
     fn oxide_hash_run(d: *mut u8, p: *const u8, n: usize, out: *mut u8) -> i32;
+    #[link_name = "web_js_hash_drop"]
     fn oxide_hash_drop(d: *mut u8);
     fn web_prof_begin() -> u64;
     fn web_prof_end(what: i32, t0: u64);

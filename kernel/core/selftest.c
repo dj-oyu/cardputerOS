@@ -1113,6 +1113,150 @@ static void test_smp(void)
         CHECK(b.wakes[c] == a.wakes[c]);    /* asleep while there is nothing to do */
 }
 
+#ifdef CZ_POOL_RESIDENT
+#include <cz/fiber.h>
+#include "../arch/arch.h"
+#include <cz/resident.h>
+/* Cores lent to groups: no group has more than its share, what one holds another cannot have, and a share comes back. */
+extern u32 cz__res_trace[], cz__res_ntrace;
+extern void *cz_private_heap_init(void *, size_t), *cz_private_resize(void *, void *, size_t), *cz_private_release(void *);
+extern bool cz_private_add(void *, void *, size_t);
+extern size_t cz_private_used(void *);
+static cz_group_t pair = { .quota = 2 }, one = { .quota = 1 };
+static int group_park(void *arg) { return cz_res_park(arg, 0) ? 1 : 0; }
+static int group_brief(void *arg) { __atomic_fetch_add((int *)arg, 1, __ATOMIC_RELAXED); return 0; }
+static void group_end(cz_resident_t *r)
+{
+    cz_res_status_t s = { 0 };
+    while (s.state != CZ_RES_EXITED)
+        cz_res_wait(r, &s, -1);
+}
+static void test_groups(void)
+{
+    static cz_resident_t r[4];
+    CHECK(cz_group_room(&pair) == 2 && cz_group_room(&one) == 1);
+    CHECK(cz_res_start_in(&pair, &r[0], group_park, &r[0]) == 0);
+    CHECK(cz_res_start_in(&pair, &r[1], group_park, &r[1]) == 0);
+    CHECK(cz_group_room(&pair) == 0 && cz_group_room(&one) == 1);
+    CHECK(cz_res_start_in(&pair, &r[2], group_park, &r[2]) == -CZ_EBUSY);       /* there is a core, but not for them */
+    CHECK(cz_res_start_in(&one, &r[2], group_park, &r[2]) == 0);
+    CHECK(cz_group_room(&one) == 0 && cz_res_start(&r[3], group_park, &r[3]) == -CZ_EBUSY);
+    for (cz_res_status_t s = { 0 }; s.state != CZ_RES_WAITING; )
+        cz_res_wait(&r[1], &s, -1);
+    cz_res_signal(&r[1], CZ_RES_WAKE);
+    group_end(&r[1]);
+    CHECK(cz_group_room(&pair) == 1);
+    CHECK(cz_res_start_in(&pair, &r[3], group_park, &r[3]) == 0);
+    for (int i = 0; i < 4; i++)
+        if (i != 1) {
+            cz_res_signal(&r[i], CZ_RES_CANCEL);
+            group_end(&r[i]);
+        }
+    CHECK(pair.used == 0 && one.used == 0);
+    int ran = 0, started = 0;
+    for (int i = 0; i < 300; i++) {                     /* in any order, also with fewer cores */
+        if (i == 200)
+            cz_smp_set_limit(2);
+        int k = i % 4;
+        if (r[k].status.state != CZ_RES_EXITED)
+            group_end(&r[k]);
+        if (!cz_res_start_in(k == 3 ? NULL : k == 2 ? &one : &pair, &r[k], group_brief, &ran))
+            started++;
+        else
+            r[k].status.state = CZ_RES_EXITED;
+    }
+    for (int k = 0; k < 4; k++)
+        if (r[k].status.state != CZ_RES_EXITED)
+            group_end(&r[k]);
+    cz_smp_set_limit(CZ_MAX_CORES);
+    CHECK(ran == started && started > 100 && pair.used == 0 && one.used == 0);
+    /* task, group (1 pair, 2 one, 0 none), core, workers allowed */
+    const u32 p = 1 + ((u32)(uintptr_t)&pair >> 2) % 1000003u;
+    LOG("groups: group 1 2");
+    LOG("groups: group 2 1");
+    for (u32 i = 0, t = 0; i < cz__res_ntrace; i++) {
+        const u32 v = cz__res_trace[i], g = (v & 0x7fffffff) >> 8;
+        if (v >> 31)
+            LOG("groups: start %u %u %u %u", t++, g == p ? 1 : g ? 2 : 0, (v >> 4) & 15, v & 15);
+        else
+            LOG("groups: exit %u", v);
+        if (i % 16 == 0)
+            cz_sleep_ms(1);
+    }
+}
+
+/* A fiber that walks from core to core: its registers, its stack and its floats come along. */
+typedef struct { cz_fiber_t f; int cores, at; double x; bool good; } walk_t;
+static void walk_down(walk_t *w, int depth, double x)
+{
+    volatile u32 mark = 0x1234u + (u32)depth;
+    register double y = x * 1.5;
+    if (depth) {
+        walk_down(w, depth - 1, x + 1);
+    } else {
+        for (int i = 0; i < 400; i++) {
+            w->at = (int)(cz_read_mpidr() & 3);
+            w->cores |= 1 << w->at;
+            cz_fiber_pause(&w->f);
+            y += 0.25;
+        }
+    }
+    w->good &= mark == 0x1234u + (u32)depth && y == x * 1.5 + (depth ? 0 : 100);
+}
+static void walk(void *arg)
+{
+    walk_t *w = arg;
+    walk_down(w, 20, 1);
+}
+static int walk_on(void *arg)
+{
+    cz_fiber_run(arg);
+    return 0;
+}
+static void test_fiber(void)
+{
+    static walk_t w = { .good = true };
+    static cz_resident_t r, park;
+    void *stack = cz_memalign(16, 16384);
+    cz_fiber_init(&w.f, stack, 16384, walk, &w);
+    int steps = 0;
+    for (; !w.f.done && steps < 1000; steps++) {
+        const bool other = steps % 5 == 1 && !cz_res_start(&park, group_park, &park);       /* takes the first core */
+        if (steps % 3 && !cz_res_start(&r, walk_on, &w.f))
+            group_end(&r);
+        else
+            cz_fiber_run(&w.f);
+        if (other) {
+            cz_res_signal(&park, CZ_RES_CANCEL);
+            group_end(&park);
+        }
+    }
+    LOG("fiber: %d steps on cores %x", steps, w.cores);
+    CHECK(w.f.done && w.good && steps == 401 && (w.cores & 1) && __builtin_popcount((u32)w.cores) >= 3);
+    cz_free(stack);
+}
+
+/* A heap that grows by blocks and gives the empty ones back. */
+static void test_private_heap(void)
+{
+    enum { N = 65536 };
+    void *a = cz_malloc(N), *b = cz_malloc(N), *c = cz_malloc(N), *h = cz_private_heap_init(a, N), *p[3];
+    CHECK((p[0] = cz_private_resize(h, NULL, 40000)) && !cz_private_resize(h, NULL, 40000));
+    CHECK(cz_private_add(h, b, N) && cz_private_add(h, c, N));
+    CHECK((p[1] = cz_private_resize(h, NULL, 40000)) && (p[2] = cz_private_resize(h, NULL, 40000)));
+    CHECK(!cz_private_release(h));
+    cz_private_resize(h, p[1], 0);
+    void *back = cz_private_release(h);
+    CHECK((back == b || back == c) && !cz_private_release(h));
+    CHECK(!cz_private_resize(h, NULL, 40000));          /* really gone */
+    cz_private_resize(h, p[2], 0);
+    CHECK(cz_private_release(h) == (back == b ? c : b));
+    cz_private_resize(h, p[0], 0);
+    CHECK(cz_private_used(h) == 0 && !cz_private_release(h));       /* the first one stays */
+    cz_free(a), cz_free(b), cz_free(c);
+}
+#endif
+
 /* Battery: measure what happens while this thread sleeps 1 s.  With nothing
  * else scheduled the CPU must stay in WFI with a single timer wakeup (plus
  * the 10 ms PV poll in the emulator and whatever other modules schedule). */
@@ -1220,6 +1364,11 @@ static void selftest_thread(void *arg)
     test_heap_bench();
     test_stats();
     test_smp();
+#ifdef CZ_POOL_RESIDENT
+    test_private_heap();
+    test_groups();
+    test_fiber();
+#endif
     test_idle();
 
     cz_thread_info_t ti[24];

@@ -11,6 +11,7 @@
 #include <setjmp.h>
 #include "../../kernel/arch/arch.h"
 #include "../web/load.h"
+#include "../web/beside.h"
 
 #define AHEAD_CORES  2                   /* of 3: one is left for drawing, or for somebody else's resident */
 #define AHEAD_MIN    1024u               /* a shorter file is parsed in 2 ms */
@@ -177,11 +178,11 @@ static void ahead_thread(void *arg)
 {
     (void)arg;
     u8 *stack = cz_memalign(16, AHEAD_STACK);
-    for (ahead_t *a; stack && (a = ahead_next()) != NULL; ) {
+    for (ahead_t *a; stack && cz_group_room(&web_cores) > 0 && (a = ahead_next()) != NULL; ) {
         a->stack = stack;
         a->floor = (size_t)stack + AHEAD_STACK - AHEAD_ROOM;
         ahead_kick();                    /* the next one, if there is more to do */
-        bool ran = !cz_res_start(&a->res, ahead_run, a);
+        bool ran = !cz_res_start_in(&web_cores, &a->res, ahead_run, a);
         if (ran) {
             cz_res_status_t st = { 0 };
             while (st.state != CZ_RES_EXITED)
@@ -209,7 +210,7 @@ static void ahead_thread(void *arg)
 }
 static void ahead_kick(void)
 {
-    if (ahead.threads == AHEAD_CORES || !web_load_arrived(NULL, AHEAD_MIN, SIZE_MAX))
+    if (ahead.threads == AHEAD_CORES || cz_group_room(&web_cores) <= 0 || !web_load_arrived(NULL, AHEAD_MIN, SIZE_MAX))
         return;
     ahead.threads++;
     if (!cz_thread_create("webparse", ahead_thread, NULL, 16u << 10, CZ_PRIO_LOW))

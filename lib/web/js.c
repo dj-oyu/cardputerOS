@@ -5,20 +5,24 @@
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <cz/hal.h>
+#include <cz/crypto.h>
 #include <cz/power_pm.h>
 #include <cz/services.h>
 #include <cz/ui.h>
 #include <stdio.h>
 #include <string.h>
 #include "load.h"
+#include "beside.h"
 
 #ifdef CZ_OXIDE_SHELL
-#define STACK_SIZE (1u << 20)
+#define STACK_SIZE (384u << 10)          /* what page.rs leaves to a call: GL compiles its shaders on it */
 #define EVENTS     32
 #define KEYS       8
 #define LOG_LINES  60            /* of one page */
 
 int oxide_page_run(size_t budget);        /* lib/oxide/shell.c */
+void oxide_page_spare(void);
+void web_ahead_done(void);
 const u8 *web_js_body(size_t *n);         /* for page.rs */
 void web_js_body_done(void);
 
@@ -57,7 +61,48 @@ static struct {
     u32  edits;                  /* counts what may move elements: changes, loaded pictures, scrolling */
     bool watch, moved;           /* the page wants to know (apis.js); it has to look */
     u64  ops_us;
+    int  tz;                     /* time.tz_offset_min, as of this turn */
+    char *answer;                /* the last text for the scripts, if they are not on core 0 */
+    size_t nanswer;
 } J;
+
+/* The state above is core 0's.  The scripts, who may be on another core (beside.c), touch of it: `stop` and `halt` to see
+ * whether they have to end; `t0`, `woke`, `limit_us`, `body` and the texts of an answer, which core 0 leaves alone while they run. */
+static bool ending(void) { return __atomic_load_n(&J.stop, __ATOMIC_ACQUIRE) || __atomic_load_n(&J.halt, __ATOMIC_ACQUIRE); }
+
+/* Core 0: not their time.  While they run, `t0` is theirs. */
+static void spare(u64 us)
+{
+    if (!web_side_away())
+        J.t0 = CZ_MIN(J.t0 + us, cz_time_us());
+}
+
+typedef struct { void (*fn)(void *); void *arg; u64 us; } served_t;
+static void timed(void *arg)
+{
+    served_t *s = arg;
+    const u64 t = cz_time_us();
+    s->fn(s->arg);
+    s->us = cz_time_us() - t;
+}
+
+/* fn(arg) on core 0.  That core 0 was busy with something else is not the scripts' fault. */
+static void on_home(void (*fn)(void *), void *arg)
+{
+    const bool home = web_side_enter();
+    if (home || !web_side_scripts()) {
+        fn(arg);
+        if (home)
+            web_side_leave();
+        return;
+    }
+    served_t s = { fn, arg, 0 };
+    const u64 t = cz_time_us();
+    web_side_call(timed, &s);
+    const u64 now = cz_time_us(), waited = now - t - s.us;
+    if (waited > 20000)
+        J.t0 = CZ_MIN(J.t0 + waited, now);
+}
 
 const u8 *web_js_body(size_t *n)
 {
@@ -65,16 +110,18 @@ const u8 *web_js_body(size_t *n)
     return J.body;
 }
 
-void web_js_body_done(void)
+static void body_free(void *arg)
 {
+    (void)arg;
     cz_free(J.body);
     J.body = NULL;
     J.nbody = 0;
 }
+void web_js_body_done(void) { on_home(body_free, NULL); }
 
 void web_js_give(u8 *body, size_t n)
 {
-    web_js_body_done();
+    body_free(NULL);
     J.body = body;
     J.nbody = n;
 }
@@ -88,7 +135,7 @@ void web_js_wake(void)
 static void give_up(int why)
 {
     J.why = why;
-    J.halt = true;
+    __atomic_store_n(&J.halt, true, __ATOMIC_RELEASE);
 }
 
 static void work(void *arg)
@@ -98,6 +145,7 @@ static void work(void *arg)
     J.t0 = cz_time_us();
     u64 t = J.t0;
     web_prof_start();
+    J.tz = cz_setting_get_int("time.tz_offset_min", 0);
     int rc = oxide_page_run(mb << 20);
     web_gl_end();
     web_prof_say("end", 3);
@@ -108,8 +156,10 @@ static void work(void *arg)
             (unsigned)J.ops, J.ops ? (unsigned)(J.ops_us * 1000 / J.ops) : 0, (unsigned)((cz_time_us() - t) / 1000));
     cz_free(J.text);
     cz_free(J.typed);
-    J.text = J.typed = NULL;
-    web_js_body_done();
+    cz_free(J.answer);
+    J.text = J.typed = J.answer = NULL;
+    J.nanswer = 0;
+    body_free(NULL);
     J.changed |= J.dirty;                /* also what a stopped script had done */
     J.running = false;
     web_tell();
@@ -135,7 +185,7 @@ void web_js_start(void)
     J.want_top = -1;
     J.limit_us = (u32)CZ_MAX(1, CZ_MIN(cz_setting_get_int("web.script_seconds", 10), 60)) * 1000000u;
     J.running = true;
-    if (!cz_thread_create("webjs", work, NULL, STACK_SIZE, CZ_PRIO_LOW))
+    if (!cz_thread_create("webjs", work, NULL, STACK_SIZE, CZ_PRIO_LOW))   /* the scripts have a stack of their own */
         J.running = false;
 }
 
@@ -143,7 +193,7 @@ void web_js_stop(void)
 {
     if (!J.gone.count && !J.running)
         return;
-    J.stop = true;
+    __atomic_store_n(&J.stop, true, __ATOMIC_RELEASE);
     web_load_wake();
     cz_sem_post(&J.wake);
     cz_sem_wait(&J.gone, -1);
@@ -253,38 +303,50 @@ void web_js_look(web_js_news_t *n, int top)
     }
 }
 
-/* ---- called by page.rs, on the scripts' thread ---- */
+/* ---- called by page.rs: the scripts, on any core ---- */
 /* The others have the CPU: that is not the scripts' time. */
 void web_js_yield(void)
 {
     u64 t = cz_time_us();
     cz_yield();
     t = cz_time_us() - t;
-    J.t0 += t;
-    web_prof_pause(t);
+    if (!web_side_away()) {
+        J.t0 += t;
+        web_prof_pause(t);
+    }
 }
 
+static void work_starts(void *arg) { (void)arg; cz_pm_work_starts(); }
+static void too_slow(void *arg) { (void)arg; give_up(WEB_JS_SLOW); }
+
+/* Also core 0 comes here, from long work: for the scripts, who wait, or for the app while they go on. */
 int web_js_poll(void)
 {
-    if (J.stop || J.halt)
+    if (ending())
         return 1;
-    if (cz_should_yield())
-        web_js_yield();
+    if (!cz_res_on_worker()) {
+        if (cz_should_yield())
+            web_js_yield();
+        if (web_side_away())
+            return ending();
+        if (web_side_scripts())
+            web_side_move();
+    }
     const u64 now = cz_time_us(), ran = now - J.t0;
     if (ran > 5000 && now - J.woke > 300000) {     /* the governor may look once a second only */
         J.woke = now;
-        cz_pm_work_starts();
+        on_home(work_starts, NULL);
     }
     if (ran > J.limit_us)
-        give_up(WEB_JS_SLOW);
-    return J.stop || J.halt;
+        on_home(too_slow, NULL);
+    return ending();
 }
 
 bool web_js_rest(void) { return J.running && web_js_poll(); }
 
 /* The end of a turn.  0: a timer is due, or look again; 1: *ev is an event; -1: the end.
  * Timers wait until the app has drawn what the last turn did and while the display is off. */
-int web_js_idle(i32 ms, i32 *ev)
+static int idle(i32 ms, i32 *ev)
 {
     web_prof_at(WEB_AT_TURN_END);
     if (J.dirty) {
@@ -294,6 +356,8 @@ int web_js_idle(i32 ms, i32 *ev)
     }
     u64 due = cz_time_us() + (u64)CZ_MAX(ms, 0) * 1000;
     int rc = 0;
+    if (ms < 0 || ms > 200)
+        oxide_page_spare();
     for (;;) {
         if (J.stop || J.halt) {
             rc = -1;
@@ -333,9 +397,63 @@ int web_js_idle(i32 ms, i32 *ev)
         J.resting = false;
     }
     J.t0 = cz_time_us();
+    J.tz = cz_setting_get_int("time.tz_offset_min", 0);
     web_prof_at(WEB_AT_TURN);
     return rc;
 }
+
+typedef struct { i32 ms, *ev; int rc; } idle_t;
+static void idle_here(void *arg)
+{
+    idle_t *q = arg;
+    q->rc = idle(q->ms, q->ev);
+}
+int web_js_idle(i32 ms, i32 *ev)
+{
+    idle_t q = { ms, ev, 0 };
+    on_home(idle_here, &q);
+    return q.rc;
+}
+
+/* What page.rs needs of the kernel besides. */
+i32 web_js_setting(const char *key, i32 fallback) { (void)key; (void)fallback; return J.tz; }       /* it asks for the time zone only, and often */
+
+typedef struct { void *p; size_t n; } bytes_t;
+static void random_here(void *arg) { bytes_t *b = arg; cz_random_bytes(b->p, b->n); }
+void web_js_random(u8 *p, size_t n) { on_home(random_here, &(bytes_t){ p, n }); }
+
+typedef struct { int bits, len; void *d; const u8 *key, *p; size_t n; u8 *out; } hash_t;
+void *oxide_hash_new(int bits, const u8 *key, size_t n);       /* lib/node/digest.c */
+int  oxide_hash_run(void *d, const u8 *p, size_t n, u8 *out);
+void oxide_hash_drop(void *d);
+static void hash_new(void *arg) { hash_t *h = arg; h->d = oxide_hash_new(h->bits, h->key, h->n); }
+static void hash_run(void *arg) { hash_t *h = arg; h->len = oxide_hash_run(h->d, h->p, h->n, h->out); }
+static void hash_drop(void *arg) { oxide_hash_drop(arg); }
+void *web_js_hash_new(int bits, const u8 *key, size_t n)
+{
+    hash_t h = { .bits = bits, .key = key, .n = n };
+    on_home(hash_new, &h);
+    return h.d;
+}
+int web_js_hash_run(void *d, const u8 *p, size_t n, u8 *out)
+{
+    hash_t h = { .d = d, .p = p, .n = n, .out = out };
+    on_home(hash_run, &h);
+    return h.len;
+}
+void web_js_hash_drop(void *d) { on_home(hash_drop, d); }
+
+typedef struct { int module; const char *name; size_t nname; const u8 *src; size_t n; void *tree; } tree_t;
+void *web_ahead_take(int module, const char *name, size_t nname, const u8 *src, size_t n);       /* ahead.inc */
+static void tree_take(void *arg) { tree_t *t = arg; t->tree = web_ahead_take(t->module, t->name, t->nname, t->src, t->n); }
+static void tree_done(void *arg) { (void)arg; web_ahead_done(); }
+void *web_js_ahead(int module, const char *name, size_t nname, const u8 *src, size_t n)
+{
+    tree_t t = { module, name, nname, src, n, NULL };
+    on_home(tree_take, &t);
+    return t.tree;
+}
+void web_js_ahead_done(void) { on_home(tree_done, NULL); }
 
 static void set_text(reply_t *out, const char *text, size_t n)
 {
@@ -370,7 +488,7 @@ static void load_script(int kind, const char *url, size_t n, reply_t *out)
     size_t len;
     u64 t = cz_time_us();
     u8 *data = web_engine_script(u, kind == 2 ? WEB_LOAD_JSON : kind ? WEB_LOAD_MODULE : WEB_LOAD_SCRIPT, &J.stop, &len, J.from);
-    J.t0 += cz_time_us() - t;
+    spare(cz_time_us() - t);
     if (data) {
         J.text = (char *)data;
         set_text(out, J.text, len);
@@ -390,7 +508,7 @@ static void load_picture(u32 n, const char *url, size_t un, reply_t *out)
     const char *text;
     u64 t = cz_time_us();
     u8 *data = web_engine_script(u, WEB_LOAD_IMAGE, &J.stop, &len, J.from);
-    J.t0 += cz_time_us() - t;
+    spare(cz_time_us() - t);
     if (!data)
         return;
     bool own = web_same_site(web_engine_url(), u) && web_same_site(web_engine_url(), J.from);
@@ -438,7 +556,7 @@ static void api_call(i32 op, const i32 *a, const char *s, size_t sn, const char 
     int rc = web_engine_dom((u32)op, (u32)a[0], (u32)a[1], (u32)a[2], s, sn, t, tn, &text, &n);
     u64 us = cz_time_us() - t0;
     if (us > 20000)
-        J.t0 += us;                      /* as in web_js_host */
+        spare(us);                       /* as in serve() */
     if (rc == WEB_DOM_LOST) {
         give_up(WEB_JS_PAGE);
         return;
@@ -517,7 +635,7 @@ static void serve(i32 op, const i32 *a, const char *s, size_t sn, const char *t,
     J.ops++;
     J.ops_us += us;
     if (us > 20000 && op != WEB_DOM_PAINT)
-        J.t0 += us;                       /* the app was drawing, or layout: not the script's fault */
+        spare(us);                        /* the app was drawing, or layout: not the script's fault */
     if (rc == WEB_DOM_LOST) {
         give_up(WEB_JS_PAGE);
         return;
@@ -537,10 +655,64 @@ static void serve(i32 op, const i32 *a, const char *s, size_t sn, const char *t,
     }
 }
 
+void web_js_posted(i32 op, const i32 *a, const char *s, size_t sn, const char *t, size_t tn)
+{
+    reply_t none;
+    serve(op, a, s, sn, t, tn, &none);
+}
+
+/* Operations whose answer nobody looks at (page.js, webgl.js): the scripts do not wait for them. */
+static bool no_answer(i32 op, const i32 *a)
+{
+    switch (op) {
+    case 3: case 4: case 10: case 20:    /* SET, UNSET, REMOVE, MARK */
+    case 100: case WEB_GL_RUN: case WEB_GL_DATA:
+        return true;
+    case WEB_GL_SHOW:
+        return a[2] == 0;
+    }
+    return false;
+}
+
+typedef struct { i32 op; const i32 *a; const char *s, *t; size_t sn, tn; reply_t *out; } ask_t;
+static void answer(void *arg)
+{
+    const ask_t *q = arg;
+    reply_t *o = q->out;
+    serve(q->op, q->a, q->s, q->sn, q->t, q->tn, o);
+    if (o->kind != TEXT || !o->len || o->text == J.text)      /* only a load changes J.text */
+        return;
+    if (o->len > J.nanswer || (J.nanswer > 65536 && o->len < J.nanswer / 4)) {      /* the app may ask the renderer next, whose text this is */
+        cz_free(J.answer);
+        J.answer = cz_malloc(J.nanswer = CZ_ALIGN_UP(o->len, (size_t)4096));
+        if (!J.answer) {
+            J.nanswer = 0;
+            o->kind = NOTHING;
+            return;
+        }
+    }
+    memcpy(J.answer, o->text, o->len);
+    o->text = J.answer;
+}
+
 void web_js_host(i32 op, const i32 *a, const char *s, size_t sn, const char *t, size_t tn, reply_t *out)
 {
+    const bool home = web_side_enter();
+    if (home || !web_side_scripts()) {   /* on core 0; or gl.c, for them */
+        u64 t0 = web_prof_begin();
+        serve(op, a, s, sn, t, tn, out);
+        web_prof_end(op, t0);
+        if (home)
+            web_side_leave();
+        return;
+    }
     u64 t0 = web_prof_begin();
-    serve(op, a, s, sn, t, tn, out);
+    out->kind = NUMBER;
+    out->number = 0;
+    if (op == 101)
+        out->number = (double)cz_time_us() / 1000;
+    else if (!no_answer(op, a) || !web_side_post(op, a, s, sn, t, tn))
+        on_home(answer, &(ask_t){ op, a, s, t, sn, tn, out });
     web_prof_end(op, t0);
 }
 
