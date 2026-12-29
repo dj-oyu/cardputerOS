@@ -25,7 +25,8 @@ struct layer_compact {
     layer_projection projection;
     unsigned epoch;
     bool matched, valid;
-    u16 indices[16384];
+    unsigned limit;
+    u16 indices[];
 };
 #endif
 
@@ -316,7 +317,7 @@ static inline bool projected_outside(const struct projected_ref v[3])
 static bool append_projected(cz_gl_ctx_t *c, const u8 *indices)
 {
     struct layer_compact *p = c->compact;
-    if (c->batch_count + 3 > CZ_ARRAY_SIZE(p->indices) ||
+    if (c->batch_count + 3 > p->limit ||
         p->vertices + 3 > c->layer_capacity) return false;
     const gl_array_source_t *attr = &c->arrays.attrib[0];
     const u8 *src = (const u8 *)attr->pointer;
@@ -388,7 +389,7 @@ static bool append_projected(cz_gl_ctx_t *c, const u8 *indices)
 static bool compact_append(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
 {
     struct layer_compact *p = c->compact;
-    if (c->batch_count + count > CZ_ARRAY_SIZE(p->indices) ||
+    if (c->batch_count + count > p->limit ||
         (p->vertices + count) * 6 > c->layer_capacity * LAYER_WORDS) return false;
     unsigned run = c->runs ? c->runs->n : 0;
     if (run != p->run) {
@@ -446,12 +447,26 @@ static bool compact_append(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
     return true;
 }
 
+/* Grow only between submissions. No cached ID survives compact_begin. */
+static bool compact_reserve(cz_gl_ctx_t *c)
+{
+    if (c->compact) return true;
+    unsigned limit = c->layer_capacity > LAYER_CAPACITY ? 32768 : 16384;
+    for (;;) {
+        c->compact = cz_malloc(sizeof(*c->compact) + limit * sizeof(u16));
+        if (c->compact) {
+            c->compact->vertices = 0;
+            c->compact->limit = limit;
+            return true;
+        }
+        if (limit == 16384) return false;
+        limit = 16384;
+    }
+}
+
 static bool compact_begin(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
 {
-    if (!c->compact) {
-        c->compact = cz_malloc(sizeof(*c->compact));
-        if (!c->compact) return false;
-    }
+    if (!compact_reserve(c)) return false;
     c->compact->matched = layer_projection_match(c, sg_current());
     if (c->compact->matched) {
         c->projection_dirty = true;
@@ -459,7 +474,7 @@ static bool compact_begin(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
     }
     c->compact->vertices = c->compact->run = c->compact->base = c->batch_calls = 0;
     c->batch_projected = count == 3 && c->compact->matched &&
-        layer_project_direct_ok(c, sg_current()) && append_projected(c, indices);
+        layer_rgb_ok(c, sg_current(), false) && append_projected(c, indices);
     if (!c->batch_projected) {
         if (c->arrays.attrib[0].buffer) return false;
         memset(c->compact->hit, 0, sizeof(c->compact->hit));
@@ -610,6 +625,37 @@ static bool stream_eligible(cz_gl_ctx_t *c, const sg_binary *b, unsigned count)
 
     return true;
 }
+
+#ifndef CZ_USER_LIB
+/* Snapped pixels and projected XYZ share a private XY/RGB stream. Keep
+ * the prefix in place and convert only its implicit indices. No shader
+ * state from the old program may be needed after the switch. */
+static bool layer_continue_pixels(cz_gl_ctx_t *c, sg_binary *next)
+{
+    unsigned n = c->batch_count;
+    if (!n || !c->batch_pixels || c->batch_stride != 5 * sizeof(float) ||
+        !c->batch_first || c->batch_indexed || c->batch_projected || c->draining ||
+        c->lost || c->layer_count || (c->runs && c->runs->n) ||
+        n + 3 > c->layer_capacity || !stream_eligible(c, next, 3) ||
+        !elf_position_layout(next, 3) || !layer_projection_match(c, next) ||
+        !layer_rgb_ok(c, next, false) || !layer_rgb_ok(c, sg_current(), true) ||
+        !compact_reserve(c) || n + 3 > c->compact->limit) return false;
+
+    struct layer_compact *p = c->compact;
+    for (unsigned i = 0; i < n; ++i) p->indices[i] = i;
+    p->vertices = p->base = n;
+    p->run = 0;
+    p->hit[0] = (struct layer_hit){0};
+    p->matched = true;
+    p->epoch = 65535;
+    c->projection_dirty = true;
+    c->batch_stride = 6 * sizeof(float);
+    c->batch_pixels = c->batch_xyz = c->layer_ready = false;
+    c->batch_int_xy = NULL;
+    c->batch_projected = true;
+    return true;
+}
+#endif
 
 static bool stream_gather(cz_gl_ctx_t *c, sg_binary *b, unsigned first, unsigned count,
                           const u8 *indices, size_t width)

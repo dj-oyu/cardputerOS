@@ -1,14 +1,14 @@
-/* Called after stream_eligible, xyz_client, elf_position_layout and
- * layer_projection_match. The layer program has two-sided coverage and
+/* Called after stream and position checks for projected or pixel layers.
+ * The layer program has two-sided coverage and
  * no observable shader outputs other than opaque, unmodified RGB. */
-static bool layer_project_direct_ok(cz_gl_ctx_t *c, sg_binary *b)
+static bool layer_rgb_ok(cz_gl_ctx_t *c, sg_binary *b, bool pixels)
 {
     const sg_binary *layer = c->layer_private;
     if (!layer || !layer->native || c->cull_back || c->scissor || c->arrays.discard ||
         c->arrays.feedback[c->arrays.tf_name].active || es_draw_none(c) ||
         c->sample_coverage || c->alpha_coverage || b->nblock) return false;
 
-    /* The position matcher proves that operands 10..12 read attribute 1.
+    /* The XYZ matcher proves IDs 10..12. For XY check the inputs below.
      * Follow those values through both stages and the linker's slot map.
      * Matching the names or even the two vec3 types would allow swizzles. */
     const sl_stage_t *v = &b->vs.stage->layout, *f = &b->fs.stage->layout;
@@ -18,9 +18,13 @@ static bool layer_project_direct_ok(cz_gl_ctx_t *c, sg_binary *b)
         !p || !p->raw || p->uniforms || p->nraw != 9 || p->nk < 2 ||
         f->discard != -1 || p->k[0] != 0 || f->position[3] != -2 ||
         p->k[1] != 0x3f800000u) return false;
-    for (int i = 0; i < 3; ++i)
-        if (v->outputs[i] != 10 + i || b->from[i] != i || f->position[i] != 4 + i)
-            return false;
+    for (int i = 0; i < 3; ++i) {
+        if (b->from[i] != i || f->position[i] != 4 + i) return false;
+        if (pixels) {
+            const sl_ins_t *src = damage_def(b->vs.stage->program, v->outputs[i]);
+            if (!src || src->op != SL_VARY || src->a != 6 + i) return false;
+        } else if (v->outputs[i] != 10 + i) return false;
+    }
 
     /* Four gl_FragCoord inputs, three varying inputs, alpha and colour.
      * No other definitions, conditional updates or discard predicate. */

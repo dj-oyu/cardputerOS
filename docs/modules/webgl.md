@@ -659,9 +659,11 @@ represent opaque ink on this surface. Use a regular surface for opaque black.
 
 On hardware, compatible panel-sized layers with width divisible by eight use
 a private linked shader and an initial 6,144-vertex stream (120 KiB).
-The first overflow drains the stream and attempts a single growth to 12,288
-vertices (240 KiB). Both allocations must fit at once. On failure the layer
-keeps its original capacity. No old vertices are copied. ELF returns the old
+The first overflow drains the stream. Kernel layers with an indexed
+workspace try 18,432 vertices (360 KiB) first. Other layers and the
+smaller fallback use 12,288 vertices (240 KiB). The old and new allocations
+must fit at once. If neither fits, the layer keeps its original capacity.
+No old vertices are copied. ELF returns the old
 block to the process-local reuse pool, where the kernel still counts it
 against the process GPU quota until exit.
 Integer vertical origins are supported. With only a client GL_VERTEX_ARRAY
@@ -805,8 +807,9 @@ before reusing a packed vertex. A new uniform range starts a disjoint
 interval of indices. Neither a reused client pointer nor an equal index
 alone proves the transformed vertex is reusable.
 
-The driver allocates the index list (16,384 entries) and lookup on demand
-against the context budget. It falls back to expanded geometry if the
+The driver allocates the index list and lookup on demand against the
+context budget. The initial list holds 16,384 u16 entries. A grown
+stream tries 32,768 entries and can retain the shorter list if needed. It falls back to expanded geometry if the
 allocation fails. Software replay walks the saved indices in draw order.
 No cached transformed output is shared across submissions or contexts.
 The grid case in `webgltest matrix` overwrites client data, changes colours
@@ -853,6 +856,18 @@ vertex and shares the index list. Its only uniform is viewport scale.
 Coordinates outside the checked range or unsupported uniforms end the
 projected batch before the original program processes the next draw.
 The opening triangle is retained to establish the batch.
+
+On a program switch, a kernel layer may keep its snapped XY/RGB prefix
+when the next program matches the projected XYZ path. Both shaders must
+pass the opaque RGB checks, with vertex input slots checked separately.
+The prefix stays in place and receives sequential indices before any
+new geometry is appended. This preserves draw order even if the next
+draw forces an immediate flush. Other switches drain as usual.
+The projected triangle counter includes the prefix when submitted together.
+
+The hardware matrix test alternates colours across 5,500 triangles to
+force growth. It checks the final pixel and requires one submission on
+the second frame.
 
 The projection test in `webgltest matrix` checks the submitted count,
 rejections, direct projections and a fractional translation between two

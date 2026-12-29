@@ -400,6 +400,29 @@ static int matrix_projection_case(cz_tty_t *tty, cz_gl_ctx_t *ctx)
     out = cz_gl_output(ctx);
     if (!out || out[53*320+120] != 0xf800 || out[53*320+160] != 0x07e0 ||
         out[53*320+200] != 0x001f) return 9;
+    /* Alternating colours prevent vertex sharing. Cross both the original
+     * 6144-vertex slab and the 16384-index limit. The first frame grows
+     * after draining, the second must fit without changing draw order. */
+    if (!cz_is_emulated()) {
+        i16 small[] = {-24,-24,0, 24,-24,0, 0,24,0};
+        for (int pass = 0; pass < 2; ++pass) {
+            cz_gl_begin_frame(ctx);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glUniform4f(offset, 0,0,0,0);
+            glVertexAttribPointer(0, 3, GL_SHORT, false, 6, small);
+            start = cz_webgl_probe_native(ctx, false);
+            for (unsigned i = 0; i < 5500; ++i) {
+                glVertexAttrib4Nub(1, (i & 1) ? 0 : 255, (i & 1) ? 255 : 0, 0, 255);
+                glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, idx);
+            }
+            if (cz_gl_end_frame(ctx, NULL) < 0 || glGetError()) return 20;
+            end = cz_webgl_probe_native(ctx, false);
+            out = cz_gl_output(ctx);
+            if (!out || out[53*320+160] != 0x07e0 || end.scalar_draws != start.scalar_draws ||
+                end.projected_triangles - start.projected_triangles != 5500 ||
+                (pass && end.submits - start.submits != 1)) return 21;
+        }
+    }
     return matrix_projection_storage(ctx, offset);
 }
 

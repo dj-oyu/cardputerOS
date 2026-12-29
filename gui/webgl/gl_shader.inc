@@ -809,6 +809,10 @@ void glDeleteProgram(unsigned id)
     sg_collect();
 }
 
+#ifndef CZ_USER_LIB
+static bool layer_continue_pixels(cz_gl_ctx_t *, sg_binary *);
+#endif
+
 void glUseProgram(unsigned id)
 {
     if (!sg_ready()) return;
@@ -820,7 +824,16 @@ void glUseProgram(unsigned id)
         if (!p->linked) { gl_error(GL_INVALID_OPERATION); return; }
     }
     unsigned old = g_ctx->shader.current;
-    if (old != id && !gl_sync()) return;
+    if (old != id) {
+#ifndef CZ_USER_LIB
+        if (old && id && !sg_lookup(old)->deleted &&
+            layer_continue_pixels(g_ctx, sg_lookup(id)->exe)) {
+            g_ctx->shader.current = id;
+            return;
+        }
+#endif
+        if (!gl_sync()) return;
+    }
     g_ctx->shader.current = id;
     if (old && old != id && sg_lookup(old)->deleted) glDeleteProgram(old);
 }

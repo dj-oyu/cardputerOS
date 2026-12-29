@@ -69,11 +69,30 @@ static void layer_make_room(cz_gl_ctx_t *c)
     if (c->failure || c->lost || c->layer_growth_tried) return;
     c->layer_growth_tried = true;
     unsigned capacity = 2 * LAYER_CAPACITY;
-    float *larger = layer_allocate(c, capacity);
+    float *larger = NULL;
+#ifndef CZ_USER_LIB
+    /* Projected indexed layers often exhaust both streams. Try a larger
+     * slab once, keeping the ordinary growth step for tighter budgets. */
+    if (c->compact) {
+        larger = layer_allocate(c, 3 * LAYER_CAPACITY);
+        if (larger) capacity = 3 * LAYER_CAPACITY;
+    }
+#endif
+    if (!larger) larger = layer_allocate(c, capacity);
     if (!larger) return;
     layer_free_stream(c);
     c->layer_stream = larger;
     c->layer_capacity = capacity;
+#ifndef CZ_USER_LIB
+    if (c->compact) {
+        struct layer_compact *old = c->compact;
+        old->vertices = 0;
+        c->compact = NULL;
+        /* compact_reserve uses GL-charged storage, unlike layer_allocate. */
+        if (compact_reserve(c)) gl_release(old, false);
+        else c->compact = old;
+    }
+#endif
 }
 
 static void layer_release(cz_gl_ctx_t *c)
