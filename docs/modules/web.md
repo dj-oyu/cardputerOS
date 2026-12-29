@@ -136,7 +136,7 @@ a script asks for an answer. The finished picture goes onto the canvas like `put
 * Fast (V3D from the vertex to the pixel): the first draw of triangles or points after a full clear, with the whole canvas as viewport; [webgl.md](webgl.md) lists the conditions. A second draw with a depth
   test in one frame goes to one pass for each triangle and is much slower. `gl.c` cuts triangles into draws of 3072 vertices, so that scripts can be stopped, unless there is a depth test and all
   attributes come from one buffer in one step: then up to 65535 go in one draw.
-* All of WebGL 1 but this: compressed textures, `antialias`, and `dither`, which changes nothing. Extensions: `ANGLE_instanced_arrays`, `EXT_blend_minmax`, `OES_element_index_uint`, `OES_vertex_array_object`.
+* All of WebGL 1 but this: compressed textures, `antialias`, and `dither`, which changes nothing. Extensions: `ANGLE_instanced_arrays`, `EXT_blend_minmax`, `OES_element_index_uint`, `OES_vertex_array_object`, `WEBGL_debug_renderer_info`.
 * `copyTexImage2D` and `readPixels` of a canvas that is drawn smaller go through a picture of the size the script asked for.
 * Limits: 16 contexts a page, 8 MiB of textures and buffers each (the C API has no more; a cube map of 512x512 with mipmaps does not fit, and the log says `webgl: no memory`), no matrix attributes, 64 KiB a shader, 8 attributes, 8 textures in a draw, 65535 vertices of a strip, fan or line, 2^20 vertices of all instances of a draw.
 
@@ -309,7 +309,7 @@ the time limit; the pages stay. With `web.script_seconds=60` those of blood-lang
 look exactly like the same page parsed anew. `run_all.py -k web` with a `--web` build:
 `browse`, `frames`, `floats`, `faces` (from a page with fonts of its own to the next one), `answers` (redirects, 404, gzip, Shift_JIS, refusals, Esc), `heavy`, `limit` (traps), `card`; with `--oxide` too: `scripts` (a button that changes text, timers, and
 `site/js/api.js`, which checks the document from inside), `modules` and `fetch` (`site/modules.html`, `site/fetch.html`, with a second
-server as the other site), `canvas` (`site/canvas.html` reads back what it draws, then a page that asks for minutes of drawing), `webgl` (`site/webgl.html`: 94 checks of its own pixels and answers, then 40 frames of a cube), `modlimits` and `runaway` (endless loops, memory, recursion and nodes, broken scripts, a page that its scripts empty). They use a server of their own, not the internet.
+server as the other site), `canvas` (`site/canvas.html` reads back what it draws, then a page that asks for minutes of drawing), `webgl` (`site/webgl.html`: 95 checks of its own pixels and answers, then 40 frames of a cube), `modlimits` and `runaway` (endless loops, memory, recursion and nodes, broken scripts, a page that its scripts empty). They use a server of their own, not the internet.
 
 `plain_test.c` and `csp_test.c` run with the host tests; `web.spec_csp` has the pages for `eval()` under a policy. `web.read` covers `web read`; `python3 tests/integration/zclaw_web.py -B build/<task> ask` (and `agent`, `keep`) runs key A and the agent's tool against an inference server on the host, in a kernel with ZClaw.
 
