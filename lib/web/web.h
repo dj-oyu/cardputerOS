@@ -85,7 +85,10 @@ void web_engine_stop(void);
 void web_engine_run(int op, u32 top, const char *url);
 bool web_engine_wait(int timeout_ms);     /* true once the command is done */
 void web_engine_cancel(void);             /* the command ends early, if it is loading */
-void web_engine_yield(void);              /* posix.c: let others run in a long computation */
+/* For the code of the renderer, on any core (cz/away.h). */
+void web_engine_look(void);               /* now and then: let others run, or change the core */
+void web_engine_home(void (*fn)(void *), void *arg);     /* fn(arg) on core 0 */
+void web_engine_say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));    /* a line for the log */
 /* One operation of blood/dom.blood, from any thread but the engine's; waits for a command that
  * runs.  *text stays until the next one.  WEB_DOM_LOST: there is no page any more. */
 int  web_engine_dom(u32 op, u32 a, u32 b, u32 c, const char *s, size_t sn, const char *t, size_t tn,
@@ -136,8 +139,6 @@ void web_engine_rename(const char *url);  /* the page shown has another address 
 bool web_engine_reset(void);              /* the library as new, its memory freed; false: out of memory */
 size_t web_engine_mapped(void);           /* bytes the renderer holds */
 void web_engine_limit(size_t bytes);      /* how many it may */
-u32  web_engine_longest_us(void);         /* the longest it kept the CPU since the last call */
-void web_engine_ran(void);                /* the thread starts to compute */
 
 /* ---- gl.c: getContext("webgl") of the page's canvases, on the scripts' thread ---- */
 typedef struct web_reply { const char *text; size_t len; double number; i32 kind; } web_reply_t;    /* as in page.rs */

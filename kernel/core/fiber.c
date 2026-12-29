@@ -140,6 +140,8 @@ void cz_fiber_run(cz_fiber_t *f)
     if (core) {
         visitor[core] = f;
         ticks(core, true);
+    } else if (f->wanted && f->wanted(f)) {  /* already, so no interrupt will come to say so */
+        cz_timer_hw_set_deadline(cz_time_us() + AGAIN_US);
     }
     cz__fiber_switch(&f->back, f->sp);
     if (core)

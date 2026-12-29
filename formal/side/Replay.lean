@@ -1,7 +1,7 @@
 import Join
 import DomCounter
 import Wait
-import Sched
+import SchedNow
 import Std.Data.HashMap
 /-!
 Replays what the C code did (tests/host/side, and the group trace of the kernel self test) on the proved models.
@@ -118,7 +118,7 @@ def groupLine (g : G) (l : List String) : R G := do
   | _ => throw s!"unknown: {l}"
 
 /-- `submit TASK KIND GRACE T` (0 a page's work, 1 `Worker`, 2 a compile), `start TASK CORE T`, `exit CORE T`, `cancel TASK T`,
-    `limit N T`.  After every line but `start`, the jobs that the model has begun because of it have to follow as `start`s:
+    `limit N T`, `want TASK T` (a page was told to give its core back).  After every line but `start`, the jobs that the model has begun because of it have to follow as `start`s:
     a core that the code forgot to give, or gave to somebody else, is found at the next line. -/
 structure Q where
   kinds : Array Wait.Kind := #[]
@@ -173,6 +173,9 @@ def queueLine (q : Q) (l : List String) : R Q := do
       let gone := q.s.core c
       let q ← q.act (.finish c) "exit"
       pure { q with sure := q.sure.filter (some · ≠ gone) }
+    | ["want", t, at'] =>
+      let q ← q.at (← num at')
+      if Wait.asked q.cfg q.s then pure q else throw s!"task {t} was asked for its core, and nobody needs one"
     | ["cancel", t, at'] => (← q.at (← num at')).act (.cancel (← num t)) "cancel"
     | ["limit", n, at'] => (← q.at (← num at')).act (.setLimit (← num n)) "limit"
     | _ => throw s!"unknown: {l}"
@@ -216,6 +219,36 @@ def S.why (x : S) (s : Sched.State) (a : Sched.Action) : String :=
   | .exit, [] => "ends with a mutex"
   | _, [] => if s.said ≠ [] then s!"the priority of {who (s.said.map (·.1))} should have changed" else "the model does not allow it"
 
+/-- The real state of the code (runq.h, look_...), between two steps: a line each for what it has in its queues and threads. -/
+def S.look (x : S) (l : List String) : R S := do
+  let num (w : String) : R Nat := match w.toNat? with | some n => .ok n | none => .error s!"not a number: {w}"
+  let some s := x.s | throw "before boot"
+  let thread (w : String) : R Nat := match x.threads[w]? with | some t => .ok t | none => .error s!"the model does not know {w}"
+  let queue (w : String) : R Nat := match x.queues[w]? with | some q => .ok q | none => .error s!"the model does not know {w}"
+  let same {α} [BEq α] [Repr α] (what : String) (code model : α) : R Unit :=
+    if code == model then .ok () else .error s!"in the code {what} is {reprStr code}, right is {reprStr model}"
+  let list (k : Nat) := if k = Sched.levels then s.slp else s.ready k
+  if s.owe ≠ [] ∨ s.said ≠ [] then throw "in the middle of a step"
+  match l with
+  | ["is", t, n] =>
+    let t ← thread t; let n ← num n
+    same "the place" (match n % 16 with | 0 => "ready" | 1 => "waiting" | 2 => "sleeping" | 9 => "running" | _ => "?") (Sched.at' (s.pl t))
+    same "the priority" (n / 16 % 16) (s.prio t); same "the base priority" (n / 256 % 16) (s.base t)
+    same "hog" (n / 4096 % 2 = 1 : Bool) (s.hog t); same "timed out" (n / 65536 % 2 = 1 : Bool) (s.tmo t)
+  | ["until", t, w] => same "the deadline" (some (← num w)) (s.wake (← thread t))
+  | ["in", t, i, q] => same "the place in the queue" (some (← thread t)) ((s.wait (← queue q))[← num i]?)
+  | ["for", t, m] =>
+    let t ← thread t
+    same "the wait for a mutex" (m != "-") (s.lock t)
+    if m ≠ "-" then same "in the queue" true ((s.wait (← queue m)).contains t)
+  | ["owns", t, d, m] => let m ← queue m; same "the owner" (some (← thread t)) (s.owner m); same "the depth" (← num d) (s.depth m)
+  | ["holds", t, n] => same "the number of mutexes" (← num n) (s.held (← thread t)).length
+  | ["threads", n] => same "the number of threads" (← num n) ((List.range x.threads.size).filter fun t => s.pl t ≠ .none ∧ s.pl t ≠ .dead).length
+  | ["queue", k, n] => same s!"the length of queue {k}" (← num n) (list (← num k)).length
+  | ["place", t, k, i] => same s!"queue {k} at {i}" (some (← thread t)) ((list (← num k))[← num i]?)
+  | _ => throw s!"unknown: {l}"
+  return x
+
 def schedLine (x : S) (l : List String) : R S := do
   let num (w : String) : R Nat := match w.toNat? with | some n => .ok n | none => .error s!"not a number: {w}"
   let date (w : String) : R (Option Nat) := if w = "-" then pure none else return some (← num w)
@@ -226,7 +259,7 @@ def schedLine (x : S) (l : List String) : R S := do
   let go (x : S) (a : Sched.Action) : R S :=
     match x.s with
     | none => .error "before boot"
-    | some s => match Sched.step s a with | some s' => .ok { x with s := some s' } | none => .error (x.why s a)
+    | some s => match Sched.step Sched.today s a with | some s' => .ok { x with s := some s' } | none => .error (x.why s a)
   match l with
   | ["boot", t, p] => let (x, _) := thread x t; pure { x with s := some (Sched.init (← num p)) }
   | ["new", t, p] => let (x, t) := thread x t; go x (.new t (← num p))
@@ -254,6 +287,7 @@ def schedLine (x : S) (l : List String) : R S := do
   | ["pick", n, t] => let (x, t) := thread x t; go x (.pick (← num n) (some t))
   | ["arm", d] => go x (.arm (← date d))
   | ["fired"] => go x .fired
+  | "is" :: _ | "until" :: _ | "in" :: _ | "for" :: _ | "owns" :: _ | "holds" :: _ | "threads" :: _ | "queue" :: _ | "place" :: _ => x.look l
   | _ => throw s!"unknown: {l}"
 
 def tidyS (x : S) : S :=

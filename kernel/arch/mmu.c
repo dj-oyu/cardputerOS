@@ -220,10 +220,7 @@ void cz_mmu_apply_layout(void)
 static u32 exec_blk[512];                       /* 2 MiB blocks (l2_low) */
 static u32 exec_pg[IMG_L3 * 512];               /* 4 KiB pages below 24 MiB (l3_img) */
 
-#if defined(CZ_OXIDE_WORKERS) || defined(CZ_WEB)
-// The parent and both worker VMs, and the scripts of a page, can publish code in the same 2 MiB block.
-static u32 exec_lock;
-#endif
+static u32 exec_lock;                           /* scripts on several cores can publish code in the same 2 MiB block */
 static void exec_change(const void *addr, size_t len, int d)
 {
     if (!len)
@@ -232,10 +229,7 @@ static void exec_change(const void *addr, size_t len, int d)
     if (p < (uintptr_t)__image_end || end < p || end > CZ_PERIPH_BASE)
         cz_panic("cz_exec: %p + %zu is not heap memory", addr, len);
     bool changed = false;
-    cz_irqflags_t f = cz_irq_save();
-#if defined(CZ_OXIDE_WORKERS) || defined(CZ_WEB)
-    while (__atomic_exchange_n(&exec_lock, 1, __ATOMIC_ACQUIRE)) {}
-#endif
+    cz_irqflags_t f = cz__spin_lock(&exec_lock);
     while (p < end) {
         bool pg = p < IMG_L3 * (1ul << 21);
         int shift = pg ? 12 : 21;
@@ -253,10 +247,7 @@ static void exec_change(const void *addr, size_t len, int d)
     }
     if (changed)
         __asm__ volatile("dsb ishst\n tlbi vmalle1is\n dsb ish\n isb" ::: "memory");
-#if defined(CZ_OXIDE_WORKERS) || defined(CZ_WEB)
-    __atomic_store_n(&exec_lock, 0, __ATOMIC_RELEASE);
-#endif
-    cz_irq_restore(f);
+    cz__spin_unlock(&exec_lock, f);
 }
 
 void cz_exec_add(const void *addr, size_t len) { exec_change(addr, len, 1); }

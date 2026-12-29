@@ -30,7 +30,7 @@ void cz_fiber_pause(cz_fiber_t *f);
  * interrupts and keeps nothing that belongs to a core, so no kernel code; elsewhere it is tried again soon.
  * wanted() is called with interrupts masked and may not block.  Core 0, while the fiber does not run.  False: too many (CZ_FIBERS_WATCHED).
  * cz_fiber_unwatch() before its memory goes. */
-#define CZ_FIBERS_WATCHED 4
+#define CZ_FIBERS_WATCHED 8
 bool cz_fiber_watch(cz_fiber_t *f, const void *from, const void *to, bool (*wanted)(cz_fiber_t *), void (*fn)(cz_fiber_t *));
 void cz_fiber_unwatch(cz_fiber_t *f);
 #endif

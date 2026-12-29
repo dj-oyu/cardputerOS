@@ -28,3 +28,6 @@ broken "unlocks a nested one at once"       's/^    if (--m->depth)$/    if (--m
 broken "forgets that it holds it already"   '/^static bool mutex_try/,/^}/s/^        m->depth++;$//'
 broken "a new base priority, not passed on" '/^static void set_base/,/^}/s/^    pi_update(t);$/    set_effective(t, pi_compute(t));/'
 broken "aborts the wait for a mutex"        '/^static bool wake_aborted/,/^}/s/^    if (t->blocked_on)$/    if (0)/'
+broken "says the priority, does not set it"  '/^static void set_effective/,/^}/s/^    t->prio = prio;$//'
+broken "says the depth, does not count"     '/^static void mutex_give/,/^}/s/^    if (--m->depth)$/    if (m->depth > 1)/'
+broken "a queue damaged backwards"          '/^static void queue_up/,/^}/s/^    cz_list_add_tail(&wq->waiters, &current->node);$/&\n    wq->waiters.prev = \&current->node; current->node.prev = \&wq->waiters;/'

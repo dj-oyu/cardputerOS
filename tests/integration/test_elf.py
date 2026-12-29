@@ -345,6 +345,8 @@ def elf_misbehave(ctx):
         g.boot(15)
         g.wait_quiet(1.0, 6)
         for how in ("home", "kill"):
+            if how == "kill":                       # one core for all
+                g.cmd("power policy powersave")
             m0 = g.mark()
             g.serial("app hang\n")
             check(g.wait(r"hang: spinning", 5, start=m0, allow_fault=True), "hang did not start")
@@ -355,8 +357,10 @@ def elf_misbehave(ctx):
             check("app:hang" in out and dt < 2, f"shell while it hangs: {dt:.1f} s, {out!r}")
             # its other thread waits for its turn: that must not lift the one that spins out of the lowest priority
             out = g.cmd("top -b -n 1 -d 1", timeout=8)
-            prio = re.search(r"^app:hang +\S+ +(\d+) ", out, re.M)
-            check(prio and prio.group(1) == "0", f"the app that hangs does not run at the lowest priority: {out!r}")
+            # (or it is on a worker core: then its thread waits, and the CPU time is still its own)
+            m = re.search(r"^app:hang +(\S+) +(\d+) +([\d.]+) ", out, re.M)
+            check(m and (m.group(2) == "0" or (m.group(1) == "block" and how == "home")) and float(m.group(3)) > 50,
+                  f"the app that hangs neither runs at the lowest priority nor on a worker core: {out!r}")
             if how == "home":
                 g.key("HOME")
             else:
@@ -368,6 +372,7 @@ def elf_misbehave(ctx):
             out = g.cmd("ps")
             check("app:hang" not in out and "hanghelp" not in out, f"{how}: its threads are left: {out!r}")
             check("FP STATE LOST" not in g.since(m0), "FP registers lost over a preemption")
+        g.cmd("power policy ondemand")
         for name in ("crash", "badptr"):
             m0 = g.mark()
             g.serial(f"app {name}\n")
@@ -395,12 +400,12 @@ FATAL = {1: "read the kernel's code", 2: "write its data", 3: "MMIO", 4: "mask i
 
 
 def _put_attacks(ctx, img, specs):
-    """specs: {app id: (CASE, perms expression)}"""
-    for name, (case, perms) in specs.items():
+    """specs: {app id: (CASE, perms expression, [more flags])}"""
+    for name, (case, perms, *more) in specs.items():
         out = ctx.artifact(f"{name}.elf")
         r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "mkelfapp.py"), "--no-check", "-o", out,
                             "-I", os.path.join(ROOT, "services", "elf"), "-I", os.path.join(ROOT, "lib", "libcz"),
-                            "-D", f"CASE={case}", "-D", f'NAME="{name}"', "-D", f"PERMS={perms}", "-D", "SEED=1", ATTACK],
+                            "-D", f"CASE={case}", "-D", f'NAME="{name}"', "-D", f"PERMS={perms}", "-D", "SEED=1", *more, ATTACK],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=ROOT)
         check(r.returncode == 0, "mkelfapp: " + r.stdout[-900:])
         r = subprocess.run(["mcopy", "-i", img + "@@1M", "-o", out, f"::/apps/{name}.elf"],
@@ -408,12 +413,31 @@ def _put_attacks(ctx, img, specs):
         check(r.returncode == 0, "mcopy: " + r.stdout)
 
 
+def _break_out(ctx, g, kind):
+    """Every one of FATAL ends its app and nothing else, and nothing is left of it."""
+    used0 = _heap_used(g.cmd("free"))
+    for n, what in FATAL.items():
+        m0 = g.mark()
+        g.serial(f"app {kind}{n}\n")
+        check(g.wait(rf"elf: /sd/apps/{kind}{n}\.elf: (crashed|stopped): ", 8, start=m0, allow_fault=True),
+              f"case {n} ({what}) was not stopped: {g.since(m0)[-800:]}")
+        check(g.wait(r"ui: app launcher started", 5, start=m0, allow_fault=True), f"case {n}: no launcher")
+        check("KERNEL PANIC" not in g.since(m0), f"case {n} ({what}): kernel panic")
+        if kind == "far":
+            check(re.search(r"was on a worker core [1-9]", g.since(m0)), f"case {n} did not leave core 0: {g.since(m0)[-400:]}")
+    time.sleep(0.5)
+    used1 = _heap_used(g.cmd("free"))
+    check(used1 <= used0 + 8, f"heap grew from {used0} to {used1} KiB over {len(FATAL)} crashes")
+    check(f"app:{kind}" not in g.cmd("ps"), "threads left")
+    return f"{len(FATAL)} break-outs ended the app alone, heap {used0} -> {used1} KiB"
+
+
 @test("elf_attack", "elf")
 def elf_attack(ctx):
     """Apps run at EL0 with permissions. Refused without harm, with and without permissions: files of the
     system in every spelling FAT knows, files that boot the device, scripts outside the app's folder, other
     settings, this device over the network, foreign pointers and handles, too many files / threads / bytes.
-    18 ways to break out (kernel memory, MMIO, system registers, code in data pages, ...) each end the app
+    The ways to break out (kernel memory, MMIO, system registers, code in data pages, ...) each end the app
     and nothing else, and no memory is left behind."""
     img = ctx.sd_image("elfattack")
     specs = {"attack": (0, "0"), "attackp": (0, "CZ_PERM_ALL")}
@@ -437,19 +461,20 @@ def elf_attack(ctx):
         g.cmd("elf reset attackp")
         left = g.cmd("cfg list")
         check("app.attackp/" not in left and "perm.attackp" not in left and "app.attack/" in left, "elf reset")
-        used0 = _heap_used(g.cmd("free"))
-        for n, what in FATAL.items():
-            m0 = g.mark()
-            g.serial(f"app evil{n}\n")
-            check(g.wait(rf"elf: /sd/apps/evil{n}\.elf: (crashed|stopped): ", 8, start=m0, allow_fault=True),
-                  f"case {n} ({what}) was not stopped: {g.since(m0)[-800:]}")
-            check(g.wait(r"ui: app launcher started", 5, start=m0, allow_fault=True), f"case {n}: no launcher")
-            check("KERNEL PANIC" not in g.since(m0), f"case {n} ({what}): kernel panic")
-        time.sleep(0.5)
-        used1 = _heap_used(g.cmd("free"))
-        check(used1 <= used0 + 8, f"heap grew from {used0} to {used1} KiB over {len(FATAL)} crashes")
-        check("app:evil" not in g.cmd("ps"), "threads left")
-    return f"{len(FATAL)} break-outs ended the app alone, all refusals right, heap {used0} -> {used1} KiB"
+        broke = _break_out(ctx, g, "evil")
+    return f"all refusals right, {broke}"
+
+
+@test("elf_attack_far", "elf")
+def elf_attack_far(ctx):
+    """The break-outs of elf_attack by apps that a worker core runs at that moment."""
+    img = ctx.sd_image("elfattackfar")
+    _put_attacks(ctx, img, {f"far{n}": (n, "0", "-D", "FAR") for n in FATAL})
+    with ctx.guest("elfattackfar", sd=img) as g:
+        g.boot(15)
+        g.wait_quiet(1.0, 6)
+        g.cmd("app far1", quiet_s=2)               # the first app of all: libcz is loaded, and stays
+        return _break_out(ctx, g, "far")
 
 
 @test("elf_fuzz", "elf", slow=True)
@@ -474,6 +499,78 @@ def elf_fuzz(ctx):
             time.sleep(1.0)
             check(f"app:{name}" not in g.cmd("ps"), "threads left")
     return ", ".join(res)
+
+
+CORES_SRC = r'''
+#include <cz/elfapp.h>
+#include <cz/kernel.h>
+#include <cz/vfs.h>
+#include <string.h>
+static volatile bool stop;
+static volatile u32 beats, wrong;
+static u8 mem[1 << 18];
+static u64 mix(int rounds, bool calls)
+{
+    u64 h = 14695981039346656037ull; double d = 1;
+    for (int r = 0; r < rounds; r++) {
+        for (unsigned i = 0; i < sizeof mem; i += 7) { h = (h ^ mem[i] ^ i) * 1099511628211ull; d = d * 0.999 + (double)(h & 255); }
+        if (calls) cz_yield();
+    }
+    return h ^ (u64)d;
+}
+/* waits in calls of the kernel with its own memory while the other one computes on another core */
+static void other(void *a)
+{
+    static char b[5000], c[5000];
+    for (int n = 0; !stop; n++) {
+        memset(b, n, sizeof b);
+        cz_file_t *f;
+        if (cz_open("t", CZ_O_RDWR | CZ_O_CREAT | CZ_O_TRUNC, &f) == 0) {
+            if (cz_write(f, b, sizeof b) != sizeof b || cz_seek(f, 0, CZ_SEEK_SET) || cz_read(f, c, sizeof c) != sizeof c || memcmp(b, c, sizeof b))
+                wrong++;
+            cz_close(f);
+        } else wrong++;
+        beats++;
+        cz_sleep_ms(3);
+    }
+    stop = false;
+}
+static void cores_main(void *arg)
+{
+    for (unsigned i = 0; i < sizeof mem; i++) mem[i] = (u8)(i * 31 >> 3);
+    cz_thread_create("other", other, 0, 0, CZ_PRIO_NORMAL);
+    u64 want = mix(4, false);
+    for (int i = 0; i < 60; i++) if (mix(4, i & 1) != want) wrong++;
+    stop = true;
+    while (stop) cz_sleep_ms(1);
+    cz_printk("cores: %u wrong, %u beats\\n", (unsigned)wrong, (unsigned)beats);
+}
+CZ_ELF_APP("cores", .title = "Cores", .main = cores_main);
+'''
+
+
+@test("elf_cores", "elf")
+def elf_cores(ctx):
+    """An app that computes goes to a worker core and comes home for its calls: right results, and its other
+    thread works with files meanwhile.  Alone, with cz_parallel_for() of the shell beside it, and with core 0 only."""
+    img = ctx.sd_image("elfcores")
+    _put_apps(ctx, img, {"cores": CORES_SRC.replace("\\\\n", "\\n")})
+    res = []
+    with ctx.guest("elfcores", sd=img) as g:
+        g.boot(15)
+        g.wait_quiet(1.0, 6)
+        for how in ("alone", "beside"):
+            m0 = g.mark()
+            g.serial("app cores\n")
+            if how == "beside":
+                time.sleep(0.3)
+                g.cmd("cores bench", timeout=60)
+            m = g.wait(r"cores: (\d+) wrong, (\d+) beats", 60, start=m0)
+            check(m and m.group(1) == "0" and int(m.group(2)) > 0, f"{how}: {g.since(m0)[-600:]}")
+            e = g.wait(r"elf: cores was on a worker core (\d+)", 5, start=m0)
+            check(e and int(e.group(1)) > 0, f"{how}: stayed on core 0: {g.since(m0)[-300:]}")
+            res.append(f"{how}: {e.group(1)} trips, {m.group(2)} file rounds")
+    return "; ".join(res)
 
 
 @test("elf_noquit", "elf")

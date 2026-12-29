@@ -201,7 +201,7 @@ typing. Details: [docs/USAGE.md](docs/USAGE.md) and [docs/modules/input.md](docs
   in WFI until the next timer (over 99 % idle). On the device, idle timer wakeups are about 0.2 per
   second.
 - **One core, usually:** the OS runs on one of the four cores. The other three help only during heavy computations
-  (camera pictures, shrinking the HDMI desktop) and sleep otherwise (`cores`, setting `power.cores`).
+  (drawing Web pages and their scripts, ELF apps that compute, camera pictures) and sleep otherwise (`cores`, setting `power.cores`).
 - **CPU clock:** 600 MHz when idle, 1 GHz only under load (ondemand governor, via the mailbox).
 - **Display:** dims after 20 s; after 60 s the backlight goes off and the ST7789 sleeps. Music keeps
   playing with the display off.

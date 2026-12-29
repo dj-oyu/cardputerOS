@@ -1,6 +1,7 @@
 /* The kernel's bitmap fonts as TrueType files for the page renderer: every glyph is the outline of its
  * pixels.  A text of 16 px shows the pixels of the bitmap; other sizes are scaled, with smoothed edges.
  * Portable: tests/host/web builds it too. */
+#include <cz/away.h>
 #include <cz/gfx.h>
 #include <cz/mem.h>
 #include <string.h>
@@ -175,7 +176,7 @@ static void put_names(buf_t *b, const char *family, const char *ps)
         put(b, (u8)ps[i], 2);
 }
 
-u8 *web_font(int which, size_t *len)
+static u8 *make(int which, size_t *len)
 {
     bool japanese = which == WEB_FONT_JAPANESE, bold = which == WEB_FONT_LATIN_BOLD;
     static const u8 box[] = { 0xFC, 0x84, 0x84, 0x84, 0x84, 0x84, 0x84, 0x84, 0xFC };    /* for what no font has */
@@ -187,6 +188,8 @@ u8 *web_font(int which, size_t *len)
     add_glyph(&f, s, &(cz_glyph_t){ .bits = box, .w = 7, .h = 9, .adv = 7 }, 9, U, 0);
     for (u32 cp = japanese ? SPLIT : 0x20; cp < (japanese ? 0x10000 : SPLIT); cp++) {
         cz_glyph_t g;
+        if (cp % 64 == 0)
+            cz_breathe();
         if (cz_font_lookup(&cz_font_8x16, cp, &g)) {
             if (g.bits)
                 add_glyph(&f, s, &g, cz_font_8x16.baseline - g.dy, U, cp);
@@ -255,4 +258,20 @@ u8 *web_font(int which, size_t *len)
     }
     *len = out.n;
     return out.p;
+}
+
+/* A third of a second of work: not on core 0, where sound would stop. */
+typedef struct { int which; size_t *len; u8 *font; } job_t;
+static int make_job(void *arg)
+{
+    job_t *j = arg;
+    j->font = make(j->which, j->len);
+    return 0;
+}
+
+u8 *web_font(int which, size_t *len)
+{
+    job_t j = { which, len, NULL };
+    cz_away(make_job, &j, 16384);
+    return j.font;
 }

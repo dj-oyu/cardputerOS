@@ -14,6 +14,10 @@ SECTIONS
         __engine_start = .;
         *libcz_source.a:*(.text .text.*)
         __engine_end = .;
+        /* the page renderer, for the same reason (lib/web/engine.c) */
+        __web_text = .;
+        *czweb.a:*(.text .text.*)
+        __web_text_end = .;
         *(.text .text.*)
     }
 

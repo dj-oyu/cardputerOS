@@ -4,6 +4,7 @@
  * it waits or yields.  The kernel lets one thread of an app run at a time and
  * changes over only in system calls that may block (services/elf/proc.c), so
  * the lists here need no lock. */
+#include <cz/away.h>
 #include <cz/kernel.h>
 #include <cz/board.h>
 #include <cz/crypto.h>
@@ -138,6 +139,17 @@ void cz_wallclock_set_us(i64 t) {}
 void cz_sleep_us(u64 us) { US(sleep, us); }
 void cz_sleep_ms(u32 ms) { US(sleep, (u64)ms * 1000); }
 void cz_yield(void) { US(yield, 0); }
+/* cz/away.h: an app has one thread at a time, and as a whole another core now and then */
+int cz_away(int (*fn)(void *), void *arg, size_t stack) { (void)stack; return fn(arg); }
+void cz_breathe(void)
+{
+    static u64 last;
+    const u64 now = cz_time_us();
+    if (now - last >= 4000) {
+        cz_yield();
+        last = cz_time_us();
+    }
+}
 void cz_delay_us(u32 us)
 {
     for (u64 end = cz_time_us() + us; cz_time_us() < end;)

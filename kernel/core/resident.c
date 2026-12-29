@@ -29,12 +29,7 @@
 #define CANARY     0x5AFEC0DE5AFEC0DEull
 
 extern u8 __stack_bottom[];
-static u32 lock_word;
-#if defined(CZ_RIG_SHARED) || defined(CZ_RIG_AUTO) || defined(CZ_OXIDE_WORKERS) || defined(CZ_WEB) || defined(CZ_SELFTEST)
 #define FIRST_LEND 1
-#else
-#define FIRST_LEND LEND_CORE
-#endif
 typedef struct {
     cz_resident_t *cur;
     cz_proc_t *owner;
@@ -50,23 +45,8 @@ static cz_timer_t due_timer;                /* for urgent ones */
 static cz_res_waits_t waits;                /* `cores` shows them */
 static cz_waitq_t wq = CZ_WAITQ_INIT(wq);
 
-/* Held for a few instructions on either side. */
-static cz_irqflags_t lock(void)
-{
-    cz_irqflags_t f = cz_irq_save();
-    while (__atomic_exchange_n(&lock_word, 1, __ATOMIC_ACQUIRE))
-        ;
-    return f;
-}
-
-static void unlock(cz_irqflags_t f)
-{
-    __atomic_store_n(&lock_word, 0, __ATOMIC_RELEASE);
-    cz_irq_restore(f);
-}
-
-cz_irqflags_t cz__smp_lend_lock(void) { return lock(); }
-void cz__smp_lend_unlock(cz_irqflags_t f) { unlock(f); }
+#define lock   cz__smp_lock              /* one for who has which core: smp.c's too */
+#define unlock cz__smp_unlock
 
 static void ring(int core)
 {
@@ -105,6 +85,9 @@ static int lent(void)
     return n;
 }
 
+bool cz__smp_lent_core(int core) { return core >= FIRST_LEND && loans[core].cur; }
+bool cz__smp_lent_pending(int core) { return core >= FIRST_LEND && __atomic_load_n(&loans[core].pending, __ATOMIC_RELAXED); }
+
 /* A guest had its core until now without a look. */
 static void held(cz_resident_t *r, u32 *longest, u64 now)
 {
@@ -118,9 +101,10 @@ static void held(cz_resident_t *r, u32 *longest, u64 now)
 
 static void place(cz_resident_t *r, u64 now)
 {
-    int core = LEND_CORE;                   /* cz_parallel_for() takes the lowest */
-    while (loans[core].cur)
-        core--;
+    int core = 0;                           /* cz_parallel_for() takes the lowest; one that computes for it comes after its item */
+    for (int i = FIRST_LEND; i <= LEND_CORE; i++)
+        if (!loans[i].cur && (!core || !cz__smp_ganged(i) || cz__smp_ganged(core)))
+            core = i;
     r->status.core = core;
     r->status.state = CZ_RES_STARTING;
     r->status.sequence++;
@@ -172,7 +156,19 @@ static void fill(u64 now)
     for (const cz_resident_t *r = queue; r && due == ~0ull; r = r->next)
         if (room_for(r))
             due = r->due;
+    if (lent() > allowed)                   /* the power manager wants one back: whoever can go does */
+        due = 0;
     __atomic_store_n(&want_due, due, __ATOMIC_RELAXED);
+}
+
+/* Now, for whoever is about to change something: first those get their core whose deadline has passed since, for the timer
+ * rings up to a millisecond late.  Under the lock; one that waited may have begun after this. */
+static u64 clock(void)
+{
+    const u64 now = cz_time_us();
+    if (queue)
+        fill(now);
+    return now;
 }
 
 /* One that waits ends without a run.  False: it does not wait. */
@@ -202,20 +198,25 @@ bool cz_res_wanted(cz_resident_t *r)
     if (t < __atomic_load_n(&want_due, __ATOMIC_RELAXED))
         return false;
     cz_irqflags_t f = lock();
-    const u64 now = cz_time_us();
+    const u64 now = clock();
     int need = 0;
     for (const cz_resident_t *q = queue; q && q->due <= now; q = q->next)
         need += room_for(q);
+    if (r && !(r->group && r->group->queue))
+        need = CZ_MAX(need, lent() - CZ_MIN(allowed, WORKERS));
     for (int i = FIRST_LEND; i <= LEND_CORE; i++)
         need -= loans[i].cur && loans[i].cur->leaving;
     const bool yes = need > 0 || (r && r->leaving);
-    if (r && yes)
+    if (r && yes) {
+        if (!r->leaving && !(r->group && r->group->queue))
+            step(now, 'w', TASK(r), 0, 0);
         r->leaving = true;
+    }
     unlock(f);
     return yes;
 }
 
-bool cz_res_on_worker(void) { return (cz_read_mpidr() & 3) != 0; }
+bool cz_res_on_worker(void) { return cz_on_worker(); }
 
 /* ---- on the worker ------------------------------------------------------------ */
 static void publish(cz_resident_t *r, cz_res_state_t state)
@@ -318,6 +319,7 @@ void cz__smp_lent(int core, u32 msg)
 #if defined(CZ_RIG_AUTO) || defined(CZ_OXIDE_WORKERS) || defined(CZ_WEB)
     r->status.run_us=cz_time_us()-start-r->status.wait_us;
 #endif
+    const u64 now = clock();
     l->cur = NULL;                             /* work rung from now on waits in the mailbox */
     l->owner = NULL;
     if (r->group) {
@@ -327,7 +329,6 @@ void cz__smp_lent(int core, u32 msg)
     }
     note((u32)core);
     publish(r, CZ_RES_EXITED);              /* r may be gone after the unlock */
-    const u64 now = cz_time_us();
     step(now, 'e', 0, core, 0);
     fill(now);
     unlock(f);
@@ -340,19 +341,10 @@ void cz__smp_lent_isr(u32 msg)
         cz_waitq_wake_all(&wq);
 }
 
-void cz__smp_lend_adjust(u32 *on, int *want, int limit)
-{
-    for(int i=FIRST_LEND;i<=LEND_CORE;i++) if(loans[i].cur) {
-        *on &= ~(1u << i);
-        limit--;
-    }
-    *want=CZ_MIN(*want,CZ_MAX(limit-1,0));
-}
-
 void cz__smp_lend_limit(int workers)
 {
     cz_irqflags_t f = lock();
-    const u64 now = cz_time_us();
+    const u64 now = clock();
     allowed = workers;
     step(now, 'l', 0, workers, 0);
     fill(now);
@@ -447,6 +439,7 @@ int cz_res_start_in(cz_group_t *g, cz_resident_t *r, int (*run)(void *), void *a
     if (cz_proc_stopping())
         return -CZ_ECANCELED;
     cz_irqflags_t f = lock();
+    const u64 now = clock();
     bool known = false;                     /* it runs or waits already */
     for (int i = FIRST_LEND; i <= LEND_CORE; i++)
         known |= loans[i].cur == r;
@@ -456,7 +449,6 @@ int cz_res_start_in(cz_group_t *g, cz_resident_t *r, int (*run)(void *), void *a
         unlock(f);
         return -CZ_EBUSY;
     }
-    const u64 now = cz_time_us();
     *r = (cz_resident_t){ .run = run, .arg = arg, .group = g, .owner = cz_proc_self(),
                           .status = { .state = CZ_RES_STARTING } };
 #ifdef CZ_SELFTEST
@@ -487,8 +479,9 @@ int cz_res_start_in(cz_group_t *g, cz_resident_t *r, int (*run)(void *), void *a
 int cz_res_signal(cz_resident_t *r, cz_res_cmd_t cmd)
 {
     cz_irqflags_t f = lock();
+    const u64 now = clock();
     if (r && r->status.state == CZ_RES_QUEUED) {
-        if (cmd == CZ_RES_CANCEL && unqueue(r, cz_time_us()))
+        if (cmd == CZ_RES_CANCEL && unqueue(r, now))
             cz_waitq_wake_all(&wq);
         unlock(f);
         return 0;                           /* WAKE: it does not sleep yet */
@@ -529,8 +522,9 @@ void cz_res_wait(cz_resident_t *r, cz_res_status_t *status, int ms)
 void cz__res_cancel_proc(cz_proc_t *p)
 {
     cz_irqflags_t f = lock();
+    const u64 now = clock();
     for (cz_resident_t *r = queue; r;)      /* first: this may give a core to another of its own */
-        r = r->owner == p && unqueue(r, cz_time_us()) ? queue : r->next;
+        r = r->owner == p && unqueue(r, now) ? queue : r->next;
     for(int i=FIRST_LEND;i<=LEND_CORE;i++) if(loans[i].cur && loans[i].owner==p) {
         loans[i].cur->cancel=true;
         ring(i);

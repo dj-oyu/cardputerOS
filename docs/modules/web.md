@@ -33,7 +33,7 @@ adds about 7 MB to the kernel image, 4 MB of it dictionaries and tables.
 | `blood/floats.blood` | where fixed and sticky boxes go, and key H |
 | `blood/webfonts.blood` | `@font-face`: which fonts a page wants, loading them |
 | `blood/surface.blood` | what a canvas is drawn on, and the only code that puts its pixels there |
-| `font.c` | the kernel's bitmap fonts as TrueType files for the renderer |
+| `font.c` | the kernel's bitmap fonts as TrueType files for the renderer (0.3 s of work at the first page, on a worker core: `cz_away()`) |
 | `page.js` | `window`, `document`, events and timers, in JavaScript |
 | `forms.js`, `forms.c`, `blood/forms.blood` | form controls: interfaces and events for scripts; keys, lists and the input method of the app; their state and the encodings |
 | `load.c`, `loads.js`, `blood/loading.blood` | several requests at once, `fetch()` as events; what a page will need |
@@ -166,7 +166,7 @@ connections (`cz_http_cancel`), but those with `keepalive`. The log says for eac
 21 files of 100 ms took 3.8 s before, 1.9 s with two to a server, 1.4 s with three and with four, 1.2 s with six (QEMU). A request takes 140 KB of heap, 180 KB with TLS.
 
 **Parsing on other cores.** The front end of the engine's compiler (text to tree) is about 70 % of the time to compile and touches nothing of the engine. `lib/oxide/ahead.inc` gives every script or
-module of 1 KB and more that has arrived and is not in use yet to a worker core (`cz_res_start_in()`, two at once, one of them the scripts themselves if they compute; one core is left for drawing), with a heap of its own in one block. A
+module of 1 KB and more that has arrived and is not in use yet to a worker core (`cz_res_start_in()`, two at once, one of them the scripts themselves if they compute; one core is left for everybody else), with a heap of its own in one block. A
 thread on core 0 (`webparse`) looks after each worker and has its stack, none while there is nothing to parse. When somebody waits for the core past the deadline, the parser stops where it is (a fiber,
 `cz_fiber_watch()`) and goes on when a core is free, or on core 0 once the page waits for the tree; if the page has gone, it is dropped. When the page gets to the script, `page.rs` asks for the tree (`web_ahead_take()`: the same kind, name and
 bytes), makes the code from it on core 0, and the block goes. The page's thread parses itself what nobody has begun, inline scripts, texts that are not UTF-8, scripts with an error (so errors are the same) and
@@ -188,13 +188,15 @@ while it computes; everything it needs of the system core 0 does on the thread `
 * **Chatter stays on core 0.** A call from a worker costs two messages and two switches more. After two visits of less than 150 us the scripts stay on core 0 until they have computed for 300 us without a call.
   They are there too when no core is to be had (`power.cores`, heat, battery) or with `web.script_core=0`. There, a call or a post is a plain function call (`web_side_enter()`).
   Against scripts that only knew core 0, `web.speed` in QEMU: pages of small operations take 0-15 % longer, building and walking the tree 25-30 %.
-* **Cores**: the scripts and those who parse for them are one group (`web_cores`, at most two workers), so one is left for drawing. The scripts give theirs back when a `Worker` or the compiler has waited for one
+* **Cores**: the scripts, those who parse for them and the renderer are one group (`web_cores`, at most two workers), so one is left for everybody else. The scripts give theirs back when a `Worker` or the compiler has waited for one
   past its deadline (`make_room()`, looked at every 1000 steps of the interpreter), go on at core 0, and take a core again when one is free (docs/modules/kernel.md, "Lending a core").
 * **Memory**: a private heap that grows by blocks (4 MB, later half of what it has) which core 0 gets; empty ones go back while the page rests. All of it goes with the page.
 * **Time**: `web.script_seconds` does not count waiting for core 0 of more than 20 ms.
 * A single call into the engine may take seconds (a sort, a regular expression). An interrupt stops the scripts in it (`cz_fiber_watch()`): on a worker if somebody waits for the core past the
   deadline, on core 0 if another thread is ready, so the app stays usable. `linker.ld` puts the engine's code between `__engine_start` and `__engine_end`; nothing there may take a lock that
   others share or keep something of its core. Test: `cores.native`.
+* **The renderer** travels the same way (`engine.c`, `cz_away_run()`; setting `web.render_core`): layout and drawing on a worker, everything it asks of the system on core 0. It is in the same
+  group, so a page has two cores at most and one is left for the rest. The log says `the renderer was 508 times on a core of its own, 126 times on core 0` when the app ends.
 * The log says for each page `scripts ran 126 times on a core of their own, 1 times on core 0`.
 * The queue and the groups have a model with proofs, `formal/side`. Tests: `web.beside`, `tests/host/side/run.sh`, `boot.selftest`. New operations: add them to `no_answer()` only if `page.js` never uses
   what `host()` answers. On the device (2026-12-29, docs/HW_BRINGUP.md) the parts of `web.speed` take the same time with `web.script_core` 0 and 1, within 3 %; the two times above are not tuned for it.

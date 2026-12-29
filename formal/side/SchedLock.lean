@@ -6,6 +6,7 @@ import SchedSafety
   ただし継承を 8 人より先までたどらないので、打ち切ったことがなければ (`deep = false`)
 -/
 namespace Sched
+variable {π : Policy}
 set_option linter.unusedSimpArgs false
 
 structure Mx (s : State) : Prop where
@@ -135,7 +136,7 @@ theorem mx_drop {s m t} (h : Mx s) (own : s.owner m = some t) (free : ∀ v q, s
   case self => intro v q a; simpa [upd, free v q a] using m4 v q a
   all_goals grind [upd]
 
-theorem mx_step {s s' a} (i : Inv s) (h : Mx s) (e : step s a = some s') : Mx s' := by
+theorem mx_step {s s' a} (i : Inv s) (h : Mx s) (e : step π s a = some s') : Mx s' := by
   have hw := i.wait
   have hs := i.slp
   have ht := i.timed
@@ -225,7 +226,7 @@ theorem mx_step {s s' a} (i : Inv s) (h : Mx s) (e : step s a = some s') : Mx s'
     · cases e; exact ⟨m1, m2, m3, m4, m5, m6, m7⟩
     · rename_i t heq c
       cases e
-      obtain ⟨p, m⟩ := choose_mem c.2.2
+      obtain ⟨p, m⟩ := π.waits c.2.2
       refine mv h rfl rfl rfl (np (by assumption)) m5 fun u => ?_
       by_cases c' : u = t
       · subst c'; right; refine ⟨not_locked h fun q e => ?_, by simp [upd], by simp [upd]⟩; rw [((i.ready u p).1 m).1] at e; cases e
@@ -459,7 +460,7 @@ theorem right_free {s l b} (i : Inv s) (h : Mx s) (r : Right s) (p : ∀ t ∈ l
   simp; intro d; rw [p u d] at this; cases this
 
 /-- 操作のたびに、全員の優先度は正しい -/
-theorem right_step {s s' a} (i : Inv s) (h : Mx s) (r : Right s) (e : step s a = some s') : Right s' := by
+theorem right_step {s s' a} (i : Inv s) (h : Mx s) (r : Right s) (e : step π s a = some s') : Right s' := by
   have np : ¬(s.owe ≠ [] ∨ s.said ≠ []) → s.pend = [] := by have := h.pend; grind
   cases a <;> simp only [step] at e
   case ready t since tmo =>
@@ -621,17 +622,17 @@ theorem right_step {s s' a} (i : Inv s) (h : Mx s) (r : Right s) (e : step s a =
         exact List.filter_eq_self.2 fun w c => by simp; intro x; subst x; exact this c
 
 /-- どんな順番でも: 継承を打ち切ったことがなければ、全員の優先度が正しい -/
-theorem reach_right {p s} (hp : p < levels) (r : Reach p s) : Inv s ∧ Mx s ∧ Right s := by
+theorem reach_right {p s} (hp : p < levels) (r : Reach π p s) : Inv s ∧ Mx s ∧ Right s := by
   induction r with
   | init => exact ⟨inv_init hp, mx_init, right_init⟩
   | step _ e ih => exact ⟨inv_step ih.1 e, mx_step ih.1 ih.2.1 e, right_step ih.1 ih.2.1 ih.2.2 e⟩
 
 /-- ミューテックスを待つ者には、いつも他の持ち主がいる -/
-theorem no_orphan {p s t} (hp : p < levels) (r : Reach p s) (l : s.lock t = true) :
+theorem no_orphan {p s t} (hp : p < levels) (r : Reach π p s) (l : s.lock t = true) :
     ∃ m u, s.pl t = .blocked m ∧ s.owner m = some u ∧ u ≠ t := ((reach_right hp r).2.1.lock t).1 l
 
 /-- 手放されたミューテックスは、待つ者の先頭のものになる -/
-theorem unlock_hands {s s' m u l} (w : s.wait m = u :: l) (d : s.depth m = 1) (e : step s (.unlock m) = some s') :
+theorem unlock_hands {s s' m u l} (w : s.wait m = u :: l) (d : s.depth m = 1) (e : step π s (.unlock m) = some s') :
     s'.owner m = some u ∧ s'.owe = [u] := by
   simp only [step] at e
   repeat' split at e

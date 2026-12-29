@@ -1,8 +1,8 @@
 /* Cores 1-3 as compute workers (cz/smp.h).
  *
  * The kernel's locking is "mask the IRQs of core 0", so nothing of it may run
- * elsewhere.  The workers therefore only ever run the items of a
- * cz_parallel_for(), and talk to core 0 through this file alone:
+ * elsewhere but the heap, which has a lock of its own.  The workers therefore
+ * only run items (cz_parallel_for(), cz_offload()) and residents (resident.c), and talk to core 0 through this file alone:
  *
  *   - They are started at the first use, not at boot: until then they sit in
  *     the firmware's WFE loop, and a system that never needs them boots and
@@ -11,9 +11,10 @@
  *     interrupt is its only wakeup source.  Core 0 rings that mailbox once per
  *     computation, and the last worker to finish rings core 0's, which wakes
  *     the caller.  Nobody polls.
- *   - One computation at a time.  Every worker that was rung reports back
- *     before cz_parallel_for() returns, so `job` is never reused under a
- *     worker that woke up late.
+ *   - Several computations at a time: their jobs are in a queue, and a free
+ *     worker joins the one with the fewest cores.  cz_parallel_for() returns
+ *     when no worker is in its job any more and none can join.
+ *     formal/side/Jobs.lean has the rules of joining, waking and counting.
  *   - A worker that faults or panics stores the message, tells core 0 and
  *     stops; core 0 panics with it (screen, record, restart as always).  An
  *     item that never ends panics after HANG_S, as the guard does for core 0. */
@@ -50,44 +51,138 @@ extern void cz__smp_entry(void);
 
 u64 cz__smp_regs[8] CZ_ALIGNED(64); /* read by the workers before their MMU is on */
 
-static struct {
+/* One computation, on the stack of the thread that waits for it. */
+typedef struct job {
+    int next CZ_ALIGNED(64);        /* atomic: the next item to take */
     cz_par_fn fn;
     void *arg;
     int n;
-    int next;                       /* atomic: the next item to take */
-    int out;                        /* atomic: workers that have not reported back */
-} job CZ_ALIGNED(64);
+    int out;                        /* workers in it; changes under the lock */
+    struct job *link;
+} job_t;
+static job_t *queue;                /* those that a worker may join; under the lock, like `ganged` and `mine` */
+static u32 ganged;                  /* bit per worker that is in a job */
 
 static struct worker {
+    job_t *mine;                    /* given to this core and no other (cz_offload) */
+    cz_par_fn fn;                   /* for the message of a panic */
     int  item;                      /* the one it is in, -1: none */
     u32  items, wakes;
     u64  busy_us;
 } CZ_ALIGNED(64) w[CZ_MAX_CORES];   /* a cache line each */
 
 static u32 online = 1;              /* atomic: bit per core that answered */
-static bool started, busy, stop;
+static bool started, stop;
 static int limit = CZ_MAX_CORES;
 static u32 jobs, solo;
 static cz_waitq_t done_wq = CZ_WAITQ_INIT(done_wq);
 static struct { int core; bool regs_ok; struct cz_regs regs; char msg[200]; } fault;
 static int fault_taken;
+static u32 pool_lock;                /* also resident.c's: who has which core */
 
 static inline int core_id(void) { return (int)(cz_read_mpidr() & 3); }
 
+/* ---- the lock ------------------------------------------------------------------- */
+static void mbox_isr(int irq, void *arg);
+
+cz_irqflags_t cz__spin_lock(u32 *word)
+{
+    cz_irqflags_t f = cz__irq_save_worker();
+    for (u32 n = 1; __atomic_exchange_n(word, 1, __ATOMIC_ACQUIRE); n++) {
+        if (n % 1024 || core_id())
+            continue;
+        if (__atomic_load_n(&stop, __ATOMIC_RELAXED))
+            break;                          /* a panic: whoever has it may never give it back */
+        if (__atomic_load_n(&fault_taken, __ATOMIC_ACQUIRE) && mmio_read32(MBOX_CLR(0)) & MSG_FAULT)
+            mbox_isr(0, NULL);              /* does not return */
+    }
+    return f;
+}
+
+void cz__spin_unlock(u32 *word, cz_irqflags_t f)
+{
+    __atomic_store_n(word, 0, __ATOMIC_RELEASE);
+    cz_irq_restore(f);
+}
+
+cz_irqflags_t cz__smp_lock(void) { return cz__spin_lock(&pool_lock); }
+void cz__smp_unlock(cz_irqflags_t f) { cz__spin_unlock(&pool_lock, f); }
+bool cz__smp_ganged(int core) { return ganged & (1u << core); }
+
 /* ---- on the workers ----------------------------------------------------------- */
-static void run_items(struct worker *me, int core)
+static void run_items(struct worker *me, job_t *j, int core)
 {
     int i;
-    while (!__atomic_load_n(&stop, __ATOMIC_RELAXED) &&
-           (i = __atomic_fetch_add(&job.next, 1, __ATOMIC_ACQ_REL)) < job.n) {
+    while (!__atomic_load_n(&stop, __ATOMIC_RELAXED) && !(core && j->n > 1 && cz__smp_lent_pending(core)) &&
+           (i = __atomic_fetch_add(&j->next, 1, __ATOMIC_ACQ_REL)) < j->n) {
         u64 t0 = cz_time_us();
+        me->fn = j->fn;
         me->item = i;
-        job.fn(job.arg, i, core);
+        j->fn(j->arg, i, core);
         me->item = -1;
         me->items++;
         me->busy_us += cz_time_us() - t0;
         if (core == 0)
             cz_yield();
+    }
+}
+
+/* Free workers that answered; the others compute, or are about to.  Under the lock. */
+static u32 idle(void)
+{
+    u32 m = __atomic_load_n(&online, __ATOMIC_RELAXED) & ~ganged & ~1u;
+    for (int c = 1; c < CZ_MAX_CORES; c++)
+        if (cz__smp_lent_core(c))
+            m &= ~(1u << c);
+    return m;
+}
+
+/* How many more workers may compute; under the lock.  One can be lent already and still be in an item: it counts once
+ * (formal/side/Jobs.lean, bad_twice). */
+static int room(void) { return limit - __builtin_popcount(online) + __builtin_popcount(idle()); }
+
+/* Wakes n of the free ones, who look at the queue.  Under the lock. */
+static void ring(int n)
+{
+    CZ_DSB();                               /* before the mailbox writes */
+    for (u32 m = idle(); m && n > 0; m &= m - 1, n--)
+        mmio_write32(MBOX_SET(__builtin_ctz(m)), MSG_WORK);
+}
+
+/* What a free worker does next: the job with the fewest cores.  Under the lock. */
+static job_t *pick(int core)
+{
+    job_t *j = w[core].mine;
+    w[core].mine = NULL;
+    if (j || cz__smp_lent_core(core) || room() <= 0)
+        return j;
+    for (job_t *q = queue; q; q = q->link)
+        if (__atomic_load_n(&q->next, __ATOMIC_RELAXED) < q->n && (!j || q->out < j->out))
+            j = q;
+    return j;
+}
+
+static void gang(int core)
+{
+    for (;;) {
+        cz_irqflags_t f = cz__smp_lock();
+        job_t *j = pick(core);
+        if (j && !(ganged & (1u << core))) {            /* else cz_offload() has counted it */
+            j->out++;
+            ganged |= 1u << core;
+        }
+        cz__smp_unlock(f);
+        if (!j)
+            return;
+        run_items(&w[core], j, core);
+        f = cz__smp_lock();
+        ganged &= ~(1u << core);
+        const bool last = --j->out == 0;    /* j may be gone after the unlock */
+        cz__smp_unlock(f);
+        if (last) {
+            CZ_DSB();
+            mmio_write32(MBOX_SET(0), MSG_DONE);
+        }
     }
 }
 
@@ -106,15 +201,10 @@ CZ_NORETURN void cz__smp_worker(int core)
             continue;
         mmio_write32(MBOX_CLR(core), m);
         CZ_DSB();                           /* cleared, and the job is read after the message */
-        if (!(m & MSG_WORK))
-            goto lent;
-        run_items(me, core);
-        if (__atomic_sub_fetch(&job.out, 1, __ATOMIC_ACQ_REL) == 0) {
-            CZ_DSB();
-            mmio_write32(MBOX_SET(0), MSG_DONE);
-        }
-lent:
+        if (m & MSG_WORK)
+            gang(core);
         cz__smp_lent(core, m);
+        gang(core);                         /* it was lent: others may have waited for a core */
     }
 }
 
@@ -158,6 +248,8 @@ void cz__smp_fault(const struct cz_regs *r, const char *what)
     worker_stop(core);
 }
 
+bool cz_on_worker(void) { return core_id() != 0; }
+
 void cz__core0_only(const char *what)
 {
     if (CZ_UNLIKELY(core_id() != 0))
@@ -175,7 +267,7 @@ static void mbox_isr(int irq, void *arg)
             cz_printk("\n\n*** core %d: %s ***\n", fault.core, fault.msg);
             cz_dump_regs(&fault.regs);
         }
-        cz_panic("core %d: %s (item %d of %p)", fault.core, fault.msg, w[fault.core].item, (void *)job.fn);
+        cz_panic("core %d: %s (item %d of %p)", fault.core, fault.msg, w[fault.core].item, (void *)w[fault.core].fn);
     }
     if (m & MSG_DONE)
         cz_waitq_wake_all(&done_wq);
@@ -221,7 +313,11 @@ int cz_smp_cores(void)
 void cz_smp_set_limit(int cores)
 {
     limit = CZ_CLAMP(cores, 1, CZ_MAX_CORES);
-    cz__smp_lend_limit(limit - 1);
+    cz__smp_lend_limit(limit - 1);          /* those who wait for a core of their own come first */
+    cz_irqflags_t f = cz__smp_lock();
+    if (queue)
+        ring(room());
+    cz__smp_unlock(f);
 }
 
 void cz__smp_start(void)
@@ -230,52 +326,89 @@ void cz__smp_start(void)
         start_workers();
 }
 
+static void check_stacks(void)
+{
+    for (int c = 1; c < CZ_MAX_CORES; c++)
+        if (CZ_UNLIKELY(*canary(c) != CANARY))
+            cz_panic("stack overflow on core %d in %p", c, (void *)w[c].fn);
+}
+
+/* Until no worker is in it.  Counted in waits of 1 s: a suspended emulator is no hang. */
+static void join(job_t *j)
+{
+    for (int s = 0; cz_wait_event(&done_wq, __atomic_load_n(&j->out, __ATOMIC_ACQUIRE) == 0, 1000) != 0;) {
+        if (++s < HANG_S)
+            continue;
+        for (int c = 1; c < CZ_MAX_CORES; c++)
+            if (w[c].item >= 0 && w[c].fn == j->fn)
+                cz_panic("core %d hung: item %d of %p for %d s", c, w[c].item, (void *)j->fn, HANG_S);
+        cz_panic("a worker core does not answer (%d in %p)", j->out, (void *)j->fn);
+    }
+    /* the last one gives the lock back after `out`: until then j is in use */
+    cz__smp_unlock(cz__smp_lock());
+    check_stacks();
+}
+
 void cz_parallel_for(int n, cz_par_fn fn, void *arg)
 {
     cz__core0_only("cz_parallel_for()");
     if (n <= 0)
         return;
-    if (n == 1 || limit < 2 || busy) {
+    job_t j = { .fn = fn, .arg = arg, .n = n };
+    if (n == 1 || limit < 2) {
         solo++;
-        for (int i = 0; i < n; i++) {
-            fn(arg, i, 0);
-            cz_yield();
-        }
+        run_items(&w[0], &j, 0);
         return;
     }
-    busy = true;                            /* cooperative: no other thread since the check */
     cz__smp_start();
-    u32 on = __atomic_load_n(&online, __ATOMIC_ACQUIRE);
-    int want = CZ_MIN(limit, n) - 1, rung[CZ_MAX_CORES], k = 0;
-    const cz_irqflags_t f = cz__smp_lend_lock();
-    cz__smp_lend_adjust(&on, &want, limit);
-    for (int c = 1; c < CZ_MAX_CORES && k < want; c++)
-        if (on & (1u << c))
-            rung[k++] = c;
-    job.fn = fn;
-    job.arg = arg;
-    job.n = n;
-    job.next = 0;
-    job.out = k;
-    CZ_DSB();                               /* before the mailbox writes */
-    for (int i = 0; i < k; i++)
-        mmio_write32(MBOX_SET(rung[i]), MSG_WORK);
-    cz__smp_lend_unlock(f);
-    k ? jobs++ : solo++;
-    run_items(&w[0], 0);
-    /* counted in waits of 1 s: a suspended emulator is no hang */
-    for (int s = 0; cz_wait_event(&done_wq, __atomic_load_n(&job.out, __ATOMIC_ACQUIRE) == 0, 1000) != 0;) {
-        if (++s < HANG_S)
-            continue;
-        for (int c = 1; c < CZ_MAX_CORES; c++)
-            if (w[c].item >= 0)
-                cz_panic("core %d hung: item %d of %p for %d s", c, w[c].item, (void *)fn, HANG_S);
-        cz_panic("a worker core does not answer (%d of %d)", job.out, k);
+    cz_irqflags_t f = cz__smp_lock();
+    job_t **p = &queue;
+    while (*p)
+        p = &(*p)->link;
+    *p = &j;
+    ring(CZ_MIN(room(), n - 1));
+    cz__smp_unlock(f);
+    const u32 before = w[0].items;
+    run_items(&w[0], &j, 0);
+    f = cz__smp_lock();
+    for (p = &queue; *p != &j; p = &(*p)->link)
+        ;
+    *p = j.link;
+    cz__smp_unlock(f);
+    w[0].items - before == (u32)n ? solo++ : jobs++;
+    join(&j);
+}
+
+typedef struct { void (*fn)(void *); void *arg; } offload_t;
+static void offload_item(void *arg, int i, int core) { ((offload_t *)arg)->fn(((offload_t *)arg)->arg); }
+
+bool cz_offload(void (*fn)(void *), void *arg)
+{
+    cz__core0_only("cz_offload()");
+    offload_t o = { fn, arg };
+    job_t j = { .fn = offload_item, .arg = &o, .n = 1 };
+    int core = 0;
+    if (limit > 1) {
+        cz__smp_start();
+        cz_irqflags_t f = cz__smp_lock();
+        const u32 free = idle();
+        if (free && room() > 0) {
+            core = 31 - __builtin_clz(free);
+            j.out = 1;
+            ganged |= 1u << core;
+            w[core].mine = &j;
+            CZ_DSB();
+            mmio_write32(MBOX_SET(core), MSG_WORK);
+        }
+        cz__smp_unlock(f);
     }
-    for (int i = 0; i < k; i++)
-        if (CZ_UNLIKELY(*canary(rung[i]) != CANARY))
-            cz_panic("stack overflow on core %d in %p", rung[i], (void *)fn);
-    busy = false;
+    if (!core) {
+        fn(arg);
+        return false;
+    }
+    jobs++;
+    join(&j);
+    return true;
 }
 
 void cz_smp_stats(cz_smp_stats_t *o)
@@ -406,8 +539,11 @@ static void test_item(void *arg, int i, int core)
     }
     if (*what == 'f')
         *(volatile u32 *)(uintptr_t)(16 + 4 * core) = 1;
-    else if (*what == 'm')
-        cz_free(cz_malloc(16));
+    else if (*what == 'm') {                /* it stops in the heap, with the lock */
+        void *p = cz_malloc(16);
+        cz_free(p);
+        cz_free(p);
+    }
     else if (*what == 'y')
         cz_yield();
     else
@@ -435,7 +571,7 @@ static int cmd_cores(cz_tty_t *t, int argc, char **argv)
         return 0;
 #endif
     if (*c) {
-        cz_tty_printf(t, "usage: cores [reset | bench | load CORES [SECONDS] | test fault|malloc|yield|hang (panics)]\n");
+        cz_tty_printf(t, "usage: cores [reset | bench | load CORES [SECONDS] | test fault|memory|yield|hang (panics)]\n");
         return 2;
     }
     cz_smp_stats_t s;

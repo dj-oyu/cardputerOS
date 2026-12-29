@@ -94,13 +94,26 @@ static u32 last_load_permille;
 static u64 *exc_stack_canary;
 
 /* ------------------------------------------------------------------------ */
-cz_irqflags_t cz_irq_save(void)
+cz_irqflags_t cz__irq_save_worker(void)
 {
     u64 f;
     /* leave FIQs on: the guard (or the stall check) must see masked sections
      * that hang too.  Its handler only reads there. */
     __asm__ volatile("mrs %0, daif\n msr daifset, #2" : "=r"(f) :: "memory");
     return f;
+}
+
+/* It locks nothing out but core 0: a kernel for tests looks whether anybody else relies on it. */
+cz_irqflags_t cz_irq_save(void)
+{
+#if defined(CZ_SELFTEST) || defined(CZ_CORECHECK)
+    if (cz_read_mpidr() & 3) {
+        static u32 once;
+        if (!__atomic_exchange_n(&once, 1, __ATOMIC_ACQ_REL))
+            cz_panic("cz_irq_save() on a worker core, from %p", __builtin_return_address(0));
+    }
+#endif
+    return cz__irq_save_worker();
 }
 
 void cz_irq_restore(cz_irqflags_t f)
@@ -346,6 +359,28 @@ static inline void hog_end(void)
         current->gave_us = ~0ull;             /* counts from when it is back in EL0 */
 }
 
+#ifdef RUNQ_LOOK
+/* Now and then, the state itself: the steps alone are what the code says about itself. */
+static void look_all(cz_thread_t *runs)
+{
+    static u32 last;
+    if (cz__sched_nsteps - last < 1024 || cz__sched_nsteps >= CZ_SCHED_TRACE)
+        return;
+    cz_list_t *pos;
+    u32 n = 0;
+    cz_list_for_each(pos, &all_threads) {
+        cz_thread_t *t = CZ_CONTAINER_OF(pos, cz_thread_t, all_node);
+        if (t->state != T_DEAD) {
+            look_thread(t, t == runs);
+            n++;
+        }
+    }
+    NOTE('N', NULL, n);
+    look_queues();
+    last = cz__sched_nsteps;
+}
+#endif
+
 static void schedule(void)
 {
     cz__core0_only("scheduler (a blocking call)");
@@ -358,6 +393,9 @@ static void schedule(void)
     for (;;) {
         cz_thread_t *next = next_thread();
         if (next) {
+#ifdef RUNQ_LOOK
+            look_all(next);
+#endif
             if (CZ_UNLIKELY(next->hog) || !guard_armed) {
                 cz__guard_arm(next->hog ? GUARD_HOG_MS : GUARD_MS);
                 guard_armed = true;
@@ -396,6 +434,20 @@ void cz_thread_set_user(void *user)
     current->gave_us = ~0ull;
     current->abort = false;
     cz_irq_restore(f);
+}
+
+/* What a worker computes for a thread that waits for it is that thread's CPU time. */
+void cz__thread_far(bool on)
+{
+    const u64 now = cz_time_us();
+    if (!on)
+        current->cpu_us += now - current->far_since;
+    current->far_since = on ? now : 0;
+}
+
+static u64 cpu_of(const cz_thread_t *t, u64 now)
+{
+    return t->cpu_us + (t == current ? now - t->run_start : t->far_since ? now - t->far_since : 0);
 }
 
 void *cz_thread_user(void) { return current ? current->user : NULL; }
@@ -740,7 +792,7 @@ int cz_thread_list(cz_thread_info_t *out, int max)
         i->prio = t->prio;
         i->base_prio = t->base_prio;
         i->pid = t->proc ? cz__proc_pid(t->proc) : 0;
-        i->cpu_us = t->cpu_us + (t == current ? cz_time_us() - t->run_start : 0);
+        i->cpu_us = cpu_of(t, cz_time_us());
         i->stack_size = t->stack_size;
         i->timer_wakes = t->timer_wakes;
         i->timer_wake_pc = t->timer_pc;
@@ -788,7 +840,7 @@ void cz__sched_proc_usage(struct cz_proc *p, u64 *cpu_us, u32 *timer_wakes, int 
         cz_thread_t *t = CZ_CONTAINER_OF(pos, cz_thread_t, all_node);
         if (t->proc != p || t->state == T_DEAD)
             continue;
-        cpu += t->cpu_us + (t == current ? now - t->run_start : 0);
+        cpu += cpu_of(t, now);
         wakes += t->timer_wakes;
         n++;
     }

@@ -464,7 +464,8 @@ static void set_text(reply_t *out, const char *text, size_t n)
 
 static void log_line(int level, const char *s, size_t n)
 {
-    if (J.lines >= LOG_LINES)
+    /* Once they are to end, every operation answers -1, and what the scripts make of that is no error of the page. */
+    if (J.lines >= LOG_LINES || (level == 0 && (J.stop || J.halt)))
         return;
     int l = (int)CZ_MIN(n, 200);
     if (++J.lines == LOG_LINES)

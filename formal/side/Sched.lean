@@ -45,40 +45,16 @@ def init (prio : Nat) : State :=
     owe := [], armed := none, looked := false, owner := fun _ => none, depth := fun _ => 0, held := fun _ => [],
     lock := fun _ => false, pend := [], said := [], deep := false }
 
-def aged : Nat := 16000       -- READY_AGE_US
-def realtime : Nat := 3
 def levels : Nat := 4
 def never : Nat := 2^64 - 1
 
-def front (s : State) (p : Nat) : Option Nat := (s.ready p).find? fun t => !s.hog t
-
-/-- p より下の列の先頭のうち、since より前から待つ最も古いもの -/
-def oldest (s : State) : Nat → Nat → Option Nat → Option Nat
-  | 0, _, b => b
-  | p+1, since, b =>
-    match front s p with
-    | some t => if s.since t < since then oldest s p (s.since t) (some t) else oldest s p since b
-    | none => oldest s p since b
-
-def overdue (s : State) (top since now : Nat) : Option Nat :=
-  if top = realtime then none else (oldest s top since none).filter fun t => decide (aged ≤ now - s.since t)
-
-/-- n より下で、空でない一番上の列の先頭 -/
-def highest (s : State) : Nat → Option (Nat × Nat)
-  | 0 => none
-  | p+1 => match s.ready p with
-    | t :: _ => some (p, t)
-    | [] => highest s p
-
-def choose (s : State) (now : Nat) : Option Nat :=
-  match highest s levels with
-  | none => none
-  | some (p, t) => some ((overdue s p (s.since t) now).getD t)
-
-/-- 走っているスレッド t は譲るべきか -/
-def others (s : State) (t now : Nat) (equal : Bool) : Bool :=
-  (overdue s (s.prio t) never now).isSome ||
-  (List.range levels).any fun p => (decide (s.prio t < p) || (equal && decide (s.prio t = p))) && !(s.ready p).isEmpty
+/-- 方針: 次に誰を走らせ、走っている者がいつ譲るか。どんな方針でも守るのは 2 つ: 選ぶのは実行待ちの者で、
+    誰も選ばないのは実行待ちが 1 人もいないときだけ。決まり (SchedSafety、SchedLock) はどの方針でも成り立つ。今の方針は SchedNow -/
+structure Policy where
+  choose : State → Nat → Option Nat
+  others : State → Nat → Nat → Bool → Bool     -- スレッド t は譲るべきか (同じ優先度にも譲るか)
+  waits : ∀ {s now t}, choose s now = some t → ∃ p, t ∈ s.ready p
+  idle : ∀ {s now}, choose s now = none → ∀ p, p < levels → s.ready p = []
 
 def ins (at' : Nat → Nat) (t : Nat) : List Nat → List Nat
   | [] => [t]
@@ -170,7 +146,7 @@ inductive Action
   | fired                     -- タイマー割り込み: 設定は消える
   deriving Repr
 
-def step (s : State) (a : Action) : Option State :=
+def step (π : Policy) (s : State) (a : Action) : Option State :=
   match a with
   | .ready t since tmo =>
     match s.owe with
@@ -208,9 +184,9 @@ def step (s : State) (a : Action) : Option State :=
         | .blocked _ | .sleeping => some (free s [t] true)
         | _ => none
     | .late now, _ => some { free s (s.slp.takeWhile (lateAt s now)) true with looked := true }
-    | .give now, some t => if others s t now true then some { stop s t .owe with owe := [t] } else none
-    | .stay now, some t => if others s t now true then none else some s
-    | .ask now r, some t => if others s t now false = r then some s else none
+    | .give now, some t => if π.others s t now true then some { stop s t .owe with owe := [t] } else none
+    | .stay now, some t => if π.others s t now true then none else some s
+    | .ask now r, some t => if π.others s t now false = r then some s else none
     | .kick, some t => some { stop s t .owe with owe := [t] }
     | .base t p, _ => if levels ≤ p then none else some (chain far { s with base := upd s.base t p } t)
     | .take m, some t =>
@@ -240,7 +216,7 @@ def step (s : State) (a : Action) : Option State :=
                         lock := upd s.lock u false, pend := [u, t] }
     | .hog on, some t => some (chain far { s with hog := upd s.hog t on } t)
     | .pick now r, none =>
-      if (s.looked = true ∨ s.slp = []) ∧ (s.slp = [] ∨ s.armed = head s) ∧ choose s now = r then
+      if (s.looked = true ∨ s.slp = []) ∧ (s.slp = [] ∨ s.armed = head s) ∧ π.choose s now = r then
         match r with
         | none => some { s with looked := false }
         | some t => some { s with run := some t, pl := upd s.pl t .run, ready := upd s.ready (s.prio t) ((s.ready (s.prio t)).filter (· ≠ t)) }
@@ -248,8 +224,8 @@ def step (s : State) (a : Action) : Option State :=
     | .fired, _ => some { s with armed := none }
     | _, _ => none
 
-inductive Reach (p : Nat) : State → Prop
-  | init : Reach p (init p)
-  | step {s s' a} : Reach p s → step s a = some s' → Reach p s'
+inductive Reach (π : Policy) (p : Nat) : State → Prop
+  | init : Reach π p (init p)
+  | step {s s' a} : Reach π p s → step π s a = some s' → Reach π p s'
 
 end Sched

@@ -12,6 +12,10 @@
  * of p->run is at EL0.  It gives it away in system calls that may block, never
  * when it is merely stopped.
  *
+ * Cores.  A thread that computes for a while without a system call goes on on
+ * a worker core (cz_user_go), and its kernel thread waits, with p->run.  So an
+ * app is on one core at a time, but now while core 0 serves its other threads.
+ *
  * Memory.  A region of the app is one block of kernel memory.  Regions are
  * given back only when the last thread is gone, so a kernel pointer from
  * uptr() stays good over a wait. */
@@ -37,6 +41,8 @@ extern const u8 cz_libcz_start[] CZ_WEAK, cz_libcz_end[] CZ_WEAK;   /* tools/bui
 static size_t libcz_size(void) { return (uintptr_t)cz_libcz_end - (uintptr_t)cz_libcz_start; }   /* 0: not there */
 
 static cz_list_t procs = CZ_LIST_INIT(procs);
+static cz_group_t cores = { .quota = 2 };       /* for all apps together: the third is for the browser and cz_parallel_for() */
+#define HOG_MS 100                     /* away without a wait: like a hog of core 0 (sched.c) */
 
 /* ------------------------------------------------------------------ memory -- */
 uintptr_t proc_map(uproc_t *p, uintptr_t va, size_t size, int prot, u8 **mem)
@@ -202,8 +208,10 @@ void proc_kill(uproc_t *p, int why, const char *fmt, ...)
     }
     cz_thread_t *me = cz_thread_self();
     for (int i = 0; i < PROC_THREADS; i++)
-        if (p->th[i] && p->th[i]->kt && p->th[i]->kt != me)
+        if (p->th[i] && p->th[i]->kt && p->th[i]->kt != me) {
             cz_thread_abort(p->th[i]->kt, false);
+            cz_user_cancel(&p->th[i]->trip);
+        }
     for (int i = 0; i < PROC_HANDLES; i++)       /* waits in sockets end now */
         if (p->h[i].type == H_SOCK || p->h[i].type == H_UDP)
             h_shut(&p->h[i]);
@@ -214,7 +222,7 @@ bool proc_abort(uproc_t *p, bool hogs_only)
     if (hogs_only) {
         bool hog = false;
         for (int i = 0; i < PROC_THREADS && !hog; i++)
-            hog = p->th[i] && p->th[i]->kt && cz_thread_abort(p->th[i]->kt, true);
+            hog = p->th[i] && p->th[i]->kt && (cz_user_hog(&p->th[i]->trip, HOG_MS) || cz_thread_abort(p->th[i]->kt, true));
         if (!hog)
             return false;
     }
@@ -237,6 +245,8 @@ bool cz_elfapp_abort(cz_thread_t *t, bool hogs_only)
 /* The last thread is gone. */
 static void proc_free(uproc_t *p)
 {
+    if (p->trips)
+        CZ_LOGI(TAG, "%s was on a worker core %u times", p->id, (unsigned)p->trips);
     cz_list_del(&p->node);
     for (int i = 0; i < PROC_HANDLES; i++)
         if (p->h[i].type != H_FREE)
@@ -315,7 +325,7 @@ static void run_loop(uthr_t *t)
     cz_thread_set_user(t);
     cz_mutex_lock(&p->run);
     while (!p->dying && cz_thread_user_resched() && !p->dying) {
-        int kind = cz_user_run(&t->u);
+        int kind = cz_user_go(&t->trip, &t->u, &cores);
         if (kind == CZ_UEXIT_IRQ || kind == CZ_UEXIT_FIQ)
             continue;
         if (kind == CZ_UEXIT_SYNC && (t->u.esr >> 26) == 0x15)
@@ -324,6 +334,8 @@ static void run_loop(uthr_t *t)
             fault(t, kind);
     }
     cz_mutex_unlock(&p->run);
+    cz_user_end(&t->trip);
+    p->trips += t->trip.trips;
     cz_thread_set_user(NULL);
 }
 

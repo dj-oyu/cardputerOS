@@ -4,6 +4,7 @@
 #include <string.h>
 #include "imports.h"
 
+void cz_breathe(void) { }
 static int good, bad;
 static void is(const char *src, const char *want)
 {

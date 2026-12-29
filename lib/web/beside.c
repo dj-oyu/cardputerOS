@@ -28,7 +28,7 @@
 #define SHORT_US 150                     /* on a worker: this was not worth it */
 #define SHORTS   2                       /* so often in a row */
 
-/* The scripts and those who parse for them (ahead.inc): of three workers one is left to everybody else. */
+/* The scripts and those who parse for them (ahead.inc): and the renderer; of three workers one is left to everybody else. */
 cz_group_t web_cores = { .quota = 2 };
 uintptr_t web_side_stack;
 

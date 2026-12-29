@@ -1,8 +1,12 @@
 /* The page renderer: a static library written in Blood (blood/session.blood on
  * top of blood-browser's packages), linked with tools/build.py --web LIB.a.
  * It keeps the page on the stack of one call, czweb_session(), which asks for
- * its work through the czweb_* functions below. */
+ * its work through the czweb_* functions below.
+ *
+ * That call computes on another core while there is one (cz/away.h).  What a czweb_* function needs of the kernel, HOME() makes
+ * it do on the thread `web`, on core 0; the others only read and write memory that nobody looks at before the command is done. */
 #ifdef CZ_WEB
+#include <cz/away.h>
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <cz/services.h>
@@ -10,6 +14,9 @@
 #include <cz/ui.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdarg.h>
+#include <cz/smp.h>
+#include "beside.h"
 #include "load.h"
 
 i32 czweb_session(u32 w, u32 h, float scale);
@@ -22,7 +29,8 @@ const char *blood_last_trap_msg(void);
 extern const char __tls_data[], __tls_data_end[], __tls_end[];
 
 #define MAX_LINKS   4000
-#define STACK_SIZE  (2u << 20)
+#define STACK_SIZE  (2u << 20)       /* the renderer's */
+#define CALLS_STACK (96u << 10)      /* the thread's, for HOME() */
 
 static struct {
     bool tell;                           /* the app has found nothing in `done` */
@@ -41,23 +49,97 @@ static struct {
     web_res_t res;                   /* what czweb_take hands over */
     char charset[32];
     u64 t0;
+    u8 *stack;
+#if defined(CZ_POOL_RESIDENT) && defined(CZ_OXIDE_SHELL)
+    cz_away_t a;
+#endif
+    bool inside;                     /* in czweb_session() */
 } E;
 
-/* Only the library looks at TPIDR_EL0, and an EL0 app replaces it: it is set
- * again after everything that may have let another thread run. */
+/* Only the library looks at TPIDR_EL0, each core has its own, and an EL0 app replaces it: it is set
+ * again after everything that may have let another thread run, or changed the core. */
 static void use_tls(void)
 {
     __asm__ volatile("msr tpidr_el0, %0" : : "r"(E.tls));
-    web_engine_ran();
 }
 
-void web_engine_yield(void)
+#if defined(CZ_POOL_RESIDENT) && defined(CZ_OXIDE_SHELL)
+static u64 since;                        /* at home: it computes since then */
+static u32 longest;
+static void arrive(cz_away_t *a) { (void)a; use_tls(); if (!cz_on_worker()) since = cz_time_us(); }
+static void rest(cz_away_t *a) { (void)a; longest = CZ_MAX(longest, (u32)(cz_time_us() - since)); cz_yield(); }
+void web_engine_look(void)
 {
-    if (cz_thread_self() != E.self)
-        return;
-    cz_yield();
-    use_tls();
+    if (E.inside)
+        cz_away_look(&E.a);
 }
+void web_engine_home(void (*fn)(void *), void *arg)
+{
+    if (E.inside)
+        cz_away_call(&E.a, fn, arg);
+    else
+        fn(arg);
+}
+static int session(void *arg) { (void)arg; return czweb_session(WEB_W, WEB_H, 1.0f); }
+static int run_session(void)
+{
+    extern const u8 __web_text[], __web_text_end[];      /* linker.ld */
+    E.a = (cz_away_t){ .group = &web_cores, .from = __web_text, .to = __web_text_end, .arrive = arrive, .rest = rest,
+                       .here = !cz_setting_get_int("web.render_core", 1) };
+    E.inside = true;
+    const int rc = cz_away_run(&E.a, E.stack, STACK_SIZE, session, NULL);
+    E.inside = false;
+    use_tls();
+    CZ_LOGI("web", "the renderer was %u times on a core of its own, %u times on core 0", (unsigned)E.a.trips, (unsigned)E.a.home);
+    return rc;
+}
+#else
+static u32 longest;
+void web_engine_look(void)
+{
+    if (E.inside && cz_should_yield()) {
+        cz_yield();
+        use_tls();
+    }
+}
+void web_engine_home(void (*fn)(void *), void *arg) { fn(arg); use_tls(); }
+static int run_session(void)
+{
+    E.inside = true;
+    const int rc = czweb_session(WEB_W, WEB_H, 1.0f);
+    E.inside = false;
+    return rc;
+}
+#endif
+
+/* A line for the log, from any core. */
+static void say(void *s) { CZ_LOGW("web", "%s", (const char *)s); }
+void web_engine_say(const char *fmt, ...)
+{
+    char s[200];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(s, sizeof s, fmt, ap);
+    va_end(ap);
+    web_engine_home(say, s);
+}
+
+/* i64 czweb_NAME(...) as the library calls it: home_NAME() with the same arguments (integers and pointers, 8 at most) on core 0. */
+typedef struct { u64 a[8], fn; } home_t;
+static void at_home(void *p)
+{
+    home_t *h = p;
+    const u64 *a = h->a;
+    h->a[0] = ((u64 (*)(u64, u64, u64, u64, u64, u64, u64, u64))h->fn)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+}
+__attribute__((used)) static void go_home(home_t *h) { web_engine_home(at_home, h); }
+__asm__(".text\n.align 4\nczweb_go_home:\n"
+        "stp x29, x30, [sp, #-96]!\nmov x29, sp\n"
+        "stp x0, x1, [sp, #16]\nstp x2, x3, [sp, #32]\nstp x4, x5, [sp, #48]\nstp x6, x7, [sp, #64]\nstr x16, [sp, #80]\n"
+        "add x0, sp, #16\nbl go_home\nldr x0, [sp, #16]\nldp x29, x30, [sp], #96\nret\n");
+#define HOME(name) __asm__(".text\n.align 2\n.globl czweb_" #name "\nczweb_" #name ":\n" \
+                           "adrp x16, home_" #name "\nadd x16, x16, :lo12:home_" #name "\nb czweb_go_home\n"); \
+                   __attribute__((used)) static
 
 static unsigned heap_kb(void)
 {
@@ -96,8 +178,8 @@ static void finish(int rc)
     }
 }
 
-/* ---- called by the library ---- */
-i32 czweb_next(u32 *arg, size_t n)
+/* ---- called by the library: with HOME() on core 0, else wherever it is ---- */
+HOME(next) i32 home_next(u32 *arg, size_t n)
 {
     /* the first command may come before this thread runs: then it is still to be taken */
     if (E.taken)
@@ -111,7 +193,6 @@ i32 czweb_next(u32 *arg, size_t n)
             if (n >= 6)
                 arg[4] = (u32)E.dom.sn[0], arg[5] = (u32)E.dom.sn[1];
             E.dom.rc = WEB_DOM_LOST;     /* unless something answers */
-            use_tls();
             return E.op;
         }
         if (E.op == WEB_OP_FETCH) {
@@ -140,12 +221,11 @@ i32 czweb_next(u32 *arg, size_t n)
         arg[0] = E.top;
         if (E.op == WEB_OP_DRAW)
             web_prof_at(WEB_AT_DRAW);
-        use_tls();
         return E.op;
     }
 }
 
-i64 czweb_load(u32 kind, const u8 *url, size_t n)
+HOME(load) i64 home_load(u32 kind, const u8 *url, size_t n)
 {
     if (kind == WEB_LOAD_PAGE)
         return (i64)E.res.len;
@@ -162,12 +242,11 @@ i64 czweb_load(u32 kind, const u8 *url, size_t n)
             cz_free(u);
         }
     }
-    use_tls();
     return rc < 0 ? rc : (i64)E.res.len;
 }
 
 /* A file that czweb_load() will be asked for, or the scripts. */
-i32 czweb_want(u32 kind, const u8 *url, size_t n)
+HOME(want) i32 home_want(u32 kind, const u8 *url, size_t n)
 {
     int rc = 0;
     char *u = n < WEB_URL_MAX && kind != WEB_LOAD_PAGE && kind != WEB_LOAD_FONT && kind <= WEB_LOAD_NEAR && !E.cancel ? strndup((const char *)url, n) : NULL;
@@ -176,7 +255,6 @@ i32 czweb_want(u32 kind, const u8 *url, size_t n)
     else if (u)
         web_load_want(u, (int)kind, E.v.url, kind != WEB_LOAD_IMAGE, false);     /* the others are asked for once each */
     cz_free(u);
-    use_tls();
     return rc;
 }
 
@@ -191,7 +269,7 @@ i32 czweb_take(u8 *out, size_t n)
 
 bool web_js_no_eval(void) { return E.v.no_eval; }        /* for page.rs */
 
-i32 czweb_about(u32 what, u8 *out, size_t n)
+HOME(about) i32 home_about(u32 what, u8 *out, size_t n)
 {
     char fonts[2] = { (char)('0' + CZ_MAX(0, CZ_MIN(cz_setting_get_int("web.fonts", 1), 2))), 0 };
     const char *s = what == 5 ? fonts : what == 0 ? E.v.url : what == 1 ? E.charset : what == 2 ? E.fragment
@@ -201,7 +279,7 @@ i32 czweb_about(u32 what, u8 *out, size_t n)
     return (i32)l;
 }
 
-i32 czweb_page(i32 height, i32 at, const u8 *title, size_t n)
+HOME(page) i32 home_page(i32 height, i32 at, const u8 *title, size_t n)
 {
     E.v.height = height;
     E.v.at = at;
@@ -213,7 +291,8 @@ i32 czweb_page(i32 height, i32 at, const u8 *title, size_t n)
     E.v.title[n] = 0;
     CZ_LOGI("web", "page: %d px high, %d link pieces, at %d, %u us, renderer %u KB, heap %u KB, %u us at a stretch", (int)height, E.v.nlinks,
             (int)at, (unsigned)(cz_time_us() - E.t0), (unsigned)(web_engine_mapped() / 1024), heap_kb(),
-            (unsigned)web_engine_longest_us());
+            (unsigned)longest);
+    longest = 0;
     return 0;
 }
 
@@ -277,10 +356,9 @@ i32 czweb_answer(i32 rc, const u8 *text, size_t n)
     return 0;
 }
 
-i32 czweb_rest(void)
+HOME(rest) i32 home_rest(void)
 {
     bool stop = web_js_rest();
-    use_tls();
     return stop;
 }
 
@@ -362,7 +440,7 @@ static void worker(void *arg)
     use_tls();
     blood_thread_enter();
     /* 1: told to quit.  0: a trap; the page is gone, a new session takes over. */
-    while (czweb_session(WEB_W, WEB_H, 1.0f) != 1) {
+    while (run_session() != 1) {
         CZ_LOGE("web", "trap %d: %s", (int)blood_last_trap_code(), blood_last_trap_msg());
         E.v.loaded = false;
         E.v.height = E.v.nlinks = 0;
@@ -394,11 +472,19 @@ web_view_t *web_engine_start(void)
     web_engine_limit((size_t)CZ_MAX(8, CZ_MIN(cz_setting_get_int("web.memory_mb", 256), 320)) << 20);
     E.tls = cz_memalign(64, tls_size());
     E.v.frame = cz_calloc(WEB_W * WEB_H, 2);
-    if (E.tls && E.v.frame && web_engine_reset()) {
+#if defined(CZ_POOL_RESIDENT) && defined(CZ_OXIDE_SHELL)
+    const size_t stack = CALLS_STACK;
+    E.stack = cz_memalign(16, STACK_SIZE);
+#else
+    const size_t stack = STACK_SIZE;
+    E.stack = cz_malloc(1);
+#endif
+    if (E.stack && E.tls && E.v.frame && web_engine_reset()) {
         tls_init();
-        if (cz_thread_create("web", worker, NULL, STACK_SIZE, CZ_PRIO_LOW))
+        if (cz_thread_create("web", worker, NULL, stack, CZ_PRIO_LOW))
             return &E.v;
     }
+    cz_free(E.stack);
     cz_free(E.tls);
     cz_free(E.v.frame);
     return NULL;
@@ -447,6 +533,7 @@ void web_engine_stop(void)
         cz_sem_wait(&E.done, -1);
     }
     web_load_page();
+    cz_free(E.stack);
     cz_free(E.tls);
     cz_free(E.v.frame);
     cz_free(E.v.links);

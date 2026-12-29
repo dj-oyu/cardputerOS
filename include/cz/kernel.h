@@ -1,8 +1,8 @@
 /* CardputerOS kernel API.
  *
  * Execution model (IMPORTANT for every module):
- *   - Everything runs on core 0.  Cores 1-3 sleep; cz_parallel_for() (cz/smp.h)
- *     lends them to one computation at a time.
+ *   - The kernel and all threads run on core 0.  Cores 1-3 only compute: cz/smp.h
+ *     (items, one function), cz/away.h (long ones), and ELF apps between two system calls.
  *   - Threads are COOPERATIVE: a thread runs until it blocks (sleep, wait,
  *     mutex, I/O) or calls cz_yield().  Long computations (decoders, crypto)
  *     must call cz_yield() every few milliseconds.

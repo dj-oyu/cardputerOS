@@ -13,7 +13,9 @@ follow the rows of files in the script. The comments in the Lean files are in Ja
 | `Join`, `JoinResults` | all of them together: no race, no lost answer, no deadlock, nothing freed too early |
 | `Own`, `Shared`, `Dma`, `Icache`, `Time` | memory that is handed over, shared flags, DMA buffers, compiled code on another core, bounds of time |
 | `Wait`, `WaitResults`, `WaitCounter` | starts that wait for a core, with deadlines. `fill()` and `cz_res_wanted()` in `resident.c` |
-| `Sched`, `SchedSafety`, `SchedLock` | the scheduler of core 0 (`kernel/core/runq.h`): what it has to do, to change it safely (docs/modules/kernel.md, "Changing the scheduler") |
+| `Jobs` | the queue of `cz_parallel_for()` and `cz_offload()` (`smp.c`): no job is gone while a core is in it, no core that is allowed sleeps beside an open job |
+| `Trip` | a computation of a thread that goes to another core and comes back (`away.c`): never in two places, no memory freed under it, an order to stop is never lost |
+| `Sched`, `SchedSafety`, `SchedLock`, `SchedNow` | the scheduler of core 0 (`kernel/core/runq.h`): what it has to do, to change it safely (docs/modules/kernel.md, "Changing the scheduler") |
 | `Replay` | not a proof: replays what the C code did |
 
 Each part also has designs with a fault (`bad_...`) for which the model finds the failure, so that it is not true of everything.
@@ -26,9 +28,9 @@ before it, with the same values:
 * The same test for the starts that wait (`queue`). Traces with a
   mistake are replayed along with it and have to be found out.
 
-* `tests/host/sched/run.sh` and `boot.selftest` again: every step of the scheduler. Then `runq.h` is broken in 29 ways.
+* `tests/host/sched/run.sh` and `boot.selftest` again: every step of the scheduler. Then `runq.h` is broken in 32 ways.
 
-What this does not cover: `lib/web/beside.c` and `js.c` around the queue, the fiber's assembly, and anything about real time. When `side.c` or the rules for groups
+What this does not cover: `Jobs` and `Trip` are models only, no trace is compared with them; `lib/web/beside.c` and `js.c` around the queue, the fiber's assembly, and anything about real time. When `side.c` or the rules for groups
 change, change the model first, see the proofs or the replay fail, then change the code.
 
 ## The scheduler (`Sched`)
@@ -44,6 +46,9 @@ A step is one call with IRQs masked. It is a specification to compare the code w
   owners was longer than 8. Two threads that wait for each other are allowed: that is the callers' affair;
 * everybody whose time has come is woken and nobody else (`late_all`), and nothing else can happen before they are in a queue (`owed`).
 
+The laws (`Sched`, `SchedSafety`, `SchedLock`) hold for any `Policy`: a choice of a ready thread, nobody only if there is none. `pick_who` and `pick_fair` belong to the
+policy of today, `SchedNow`. The trace also has the state itself now and then (`is`, `queue`, `place`, ...), which must be that of the model.
+
 The timer is not proved but asked for: nobody is chosen while it is set to anything but the first sleeper's time.
 
 ## Waiting for a core (`Wait`)
@@ -54,6 +59,7 @@ if somebody with room in their group is past the deadline.
 
 * Proved: no core stays free while a job that may use it waits; nobody cuts in; a script that gives its core back always lets a waiting
   job start (unless the power manager's limit was exceeded); a cancelled job never starts.
+* If the power manager's limit goes below what is in use, a page's script, renderer or an ELF app is gone within `P` (`limit_bound`); `Worker`s and compiles finish.
 * The bound: a compile starts by *max(its deadline, the end of the compile before it) + max(P, L)*, also when the power manager allows no
   worker at all. A `Worker` too, while the limit is all three cores and it has room in its group.
 * Assumed: a script reaches a checkpoint within `P` and a parser within `L`. Measured on the device: both are 5 ms, also inside long built-in

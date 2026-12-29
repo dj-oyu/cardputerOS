@@ -6,7 +6,9 @@
 #pragma once
 #include <cz/kernel.h>
 
-#ifndef NOTE
+#ifdef NOTE
+#define RUNQ_LOOK
+#else
 #define NOTE(what, who, n) ((void)0)
 #define LOOKED_AT(now)     (now)
 #define NOTE_TIME()        ((void)0)
@@ -40,6 +42,7 @@ struct cz_thread {
     void       *runtime_context;
     cz_waitq_t joiners;
     u64        cpu_us;
+    u64        far_since;    /* not 0: a worker core computes for it since then */
     u32        timer_wakes;  /* woken by the timer (sleep / wait timeout end) */
     uintptr_t  wait_pc;      /* caller of the sleep / timed wait it is in */
     uintptr_t  timer_pc;     /* wait_pc of the last timer wakeup (`wakeups`) */
@@ -425,3 +428,57 @@ static void mutex_give(cz_mutex_t *m)
     }
     pi_update(current);        /* drop what this mutex lent us */
 }
+
+/* ---- the real state, for the comparison ---------------------------------------------- */
+#ifdef RUNQ_LOOK
+#define LOOK_SLEEPERS NPRIO
+
+/* Its length; -1 if it is not the same backwards */
+static u32 look_length(const cz_list_t *l)
+{
+    u32 n = 0, back = 0;
+    for (const cz_list_t *p = l->next; p != l; p = p->next)
+        n++;
+    for (const cz_list_t *p = l->prev; p != l; p = p->prev)
+        back++;
+    return n == back ? n : ~0u;
+}
+
+static void look_queues(void)
+{
+    cz_list_t *p;
+    for (u64 q = 0; q <= NPRIO; q++) {
+        cz_list_t *l = q == LOOK_SLEEPERS ? &sleepers : &ready_q[q];
+        NOTE('Q', NULL, q << 32 | look_length(l));
+        u64 i = 0;
+        cz_list_for_each(p, l)
+            NOTE('q', q == LOOK_SLEEPERS ? CZ_CONTAINER_OF(p, cz_thread_t, sleep_node) : CZ_CONTAINER_OF(p, cz_thread_t, node), q << 32 | i++);
+    }
+}
+
+static void look_thread(cz_thread_t *t, bool runs)
+{
+    cz_list_t *p;
+    NOTE('T', t, (u64)(runs ? 9 : t->state) | (u64)t->prio << 4 | (u64)t->base_prio << 8 | (u64)t->hog << 12 | (u64)t->timed_out << 16);
+    if (t->in_sleep_list)
+        NOTE('D', t, t->wake_us);
+    if (!runs && t->state == T_BLOCKED) {
+        u64 i = 0;
+        cz_list_for_each(p, &t->wq->waiters) {
+            if (p == &t->node)
+                break;
+            i++;
+        }
+        NOTE('v', t, i << 32 | (u32)(uintptr_t)t->wq);
+        NOTE('V', t, t->blocked_on ? (u32)(uintptr_t)&t->blocked_on->wq : 0);
+    }
+    u32 n = 0;
+    if (t->owned.next)
+        cz_list_for_each(p, &t->owned) {
+            cz_mutex_t *m = CZ_CONTAINER_OF(p, cz_mutex_t, owned_node);
+            NOTE('O', m->owner, (u64)m->depth << 32 | (u32)(uintptr_t)&m->wq);
+            n++;
+        }
+    NOTE('H', t, n);
+}
+#endif

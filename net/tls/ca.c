@@ -8,6 +8,7 @@
  * kept until `tls ca reload`.  Only the name and the public key of each
  * certificate are kept (that is all X.509 path validation needs of an
  * anchor). */
+#include <cz/away.h>
 #include <cz/kernel.h>
 #include <cz/vfs.h>
 #include <cz/tls.h>
@@ -148,6 +149,7 @@ int tls_ca_parse(const void *data, size_t len, br_x509_trust_anchor **tas, size_
     bool in_cert = false;
     int added = 0;
     while (len > 0) {
+        cz_breathe();
         size_t k = br_pem_decoder_push(&pc, p, len);
         p += k;
         len -= k;
@@ -175,6 +177,13 @@ int tls_ca_parse(const void *data, size_t len, br_x509_trust_anchor **tas, size_
     }
     free(obj.buf);
     return added;
+}
+
+typedef struct { const char *data; size_t len; br_x509_trust_anchor **tas; size_t *n, *cap; } parse_t;
+static int parse(void *arg)
+{
+    parse_t *p = arg;
+    return tls_ca_parse(p->data, p->len, p->tas, p->n, p->cap);
 }
 
 static bool cert_name(const char *name)
@@ -208,7 +217,7 @@ static int load_locked(void)
         size_t len;
         if (cz_read_file(path, &data, &len) < 0)
             continue;
-        int k = tls_ca_parse(data, len, &tas, &n, &cap);
+        int k = cz_away(parse, &(parse_t){ data, len, &tas, &n, &cap }, 16384);     /* 0.25 s for all of Mozilla's */
         free(data);
         files++;
         CZ_LOGD(TAG, "%s: %d trust anchors", ent.name, k);

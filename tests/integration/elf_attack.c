@@ -336,4 +336,9 @@ static void app(void *a) { cz_irq_save(); cz_thread_create("spin2", spin, 0, 0, 
 #elif CASE == 52       /* ---- waits, but ignores QUIT ---- */
 static void app(void *a) { P("attack: ignoring\n"); for (;;) cz_sleep_ms(100); }
 #endif
+#ifdef FAR
+/* the same from a worker core: an app that computes goes there */
+static void far(void *a) { for (u64 t = cz_time_us(); cz_time_us() - t < 20000;) for (int i = 0; i < 100000; i++) sink++; for (int i = 0; i < 3000000; i++) sink++; void (*volatile f)(void *) = app; f(a); }
+#define app far
+#endif
 CZ_ELF_APP(NAME, .title = NAME, .main = app, .perms = PERMS);

@@ -13,9 +13,9 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 VERSION=4.37.1
 # What a file imports is in a row above its own.  The files of a row are checked at the same time.
-ROWS="Model Ring Dom Bell Dma Icache Own Shared Time Sched
-Safety Counter Weak DomSafety DomCounter SchedSafety
-Results Wait SchedLock
+ROWS="Model Trip Ring Dom Bell Dma Icache Own Shared Time Sched
+Safety Counter Jobs Weak DomSafety DomCounter SchedSafety
+Results Wait SchedLock SchedNow
 Join WaitResults
 JoinResults WaitCounter"
 if [ -n "$LEAN" ] && ! "$LEAN" --version 2>/dev/null | grep -qF "version $VERSION,"; then

@@ -173,7 +173,7 @@ theorem inv_step {k : Cfg} (G : Good k) {s s' : State} {a : Action} (I : Inv k s
         simp only [upd] <;> split
       · exact Nat.le_refl _
       · exact I.stamp d u h'
-      · have : ¬ s.due u ≤ s.now := fun x => ha ⟨G.b, u, hu, hw, .inr hr, x⟩
+      · have : ¬ s.due u ≤ s.now := fun x => ha ⟨G.b, .inr ⟨u, hu, hw, .inr hr, x⟩⟩
         simp only [since]; omega
       · exact I.fresh d v h1 h2 u hu hw hr
       · exact Nat.le_add_right _ _
@@ -369,7 +369,8 @@ theorem evict_useful {k : Cfg} (G : Good k) {n : Nat} (hn : n ≤ k.nc) {s s' : 
     by_cases hb : s.limit < busy k s
     · exact Or.inr hb
     · refine Or.inl ?_
-      obtain ⟨_, u, hu, hw, hr, hd⟩ := ha
+      obtain ⟨_, ⟨_, x⟩ | ⟨u, hu, hw, hr, hd⟩⟩ := ha
+      · exact absurd x hb
       have hr : hasRoom k s u := by simpa [G.d] using hr
       have cn := (I.occ c p hc).1
       have b1 := busy_leave k (v := .home) cn hc
@@ -429,7 +430,115 @@ theorem done_stays {k : Cfg} (G : Good k) {n : Nat} (hn : n ≤ k.nc) {s s' : St
     | (obtain ⟨_, h⟩ := h; split at h <;> cases h <;> first | exact ht | exact off _ _ _ (by assumption))
     | (rename_i hu _; subst h; first | exact aside _ _ (by simp [hu.2]) | exact keep (aside _ _ (by simp [hu.2])))
 
+/-! ### 電源管理が上限を下げたとき -/
+
+/-- 上限を超えていなかった最後の時刻 `cut` を添えて動かす -/
+inductive Timed (k : Cfg) (n : Nat) : State → Nat → Prop
+  | init : Timed k n (init n) 0
+  | step {s s' a cut} : Timed k n s cut → step k s a = some s' →
+      Timed k n s' (if busy k s ≤ s.limit then s'.now else cut)
+
+theorem Timed.reach {k : Cfg} {n cut : Nat} {s : State} (h : Timed k n s cut) : Reach k n s := by
+  induction h with
+  | init => exact .init
+  | step _ h ih => exact .step ih h
+
+/-- 仕事を渡しても、「あれば使う」仕事のいるコアとその時刻は変わらず、時刻も上限も変わらない -/
+theorem fill_opp {k : Cfg} : ∀ (n : Nat) {s : State}, (∀ t, s.st t = .waiting → (k.kind t).opp = false) →
+    (fill k n s).now = s.now ∧ ∀ c t, (fill k n s).core c = some t → (k.kind t).opp = true →
+      s.core c = some t ∧ (fill k n s).stamp c = s.stamp c := by
+  intro n
+  induction n with
+  | zero => intro s _; exact ⟨rfl, fun c t h _ => ⟨h, rfl⟩⟩
+  | succ n ih =>
+    intro s w
+    simp only [fill]
+    split
+    · rename_i t d h1 _
+      have ht := w t (next_ready h1).2.1
+      have := ih (s := put s d t) (fun u hu => w u (by simp only [put, upd] at hu; split at hu <;> simp_all))
+      refine ⟨this.1, fun c u h ho => ?_⟩
+      have := this.2 c u h ho
+      simp only [put, upd] at this ⊢
+      by_cases e : c = d
+      · subst e; simp at this; rw [← this.1] at ho; simp [ht] at ho
+      · simpa [e] using this
+    · exact ⟨rfl, fun c t h _ => ⟨h, rfl⟩⟩
+
+theorem over_stamp {k : Cfg} (G : Good k) {n : Nat} (hn : n ≤ k.nc) {s : State} {cut : Nat} (r : Timed k n s cut) :
+    ∀ c t, s.core c = some t → k.kind t = .page → s.limit < busy k s → s.stamp c ≤ cut := by
+  induction r with
+  | init => intro c t h; simp [init] at h
+  | @step s s' a cut r h ih =>
+    intro c t hc hp hb
+    have I := (reach_inv G hn r.reach).1
+    have I' := (reach_inv G hn (.step r.reach h)).1
+    split
+    · exact I'.stamp c t hc
+    · rename_i over
+      have over : s.limit < busy k s := by omega
+      have ih := fun h => ih c t h hp over
+      have ho : (k.kind t).opp = true := by rw [hp]; rfl
+      -- 渡した後の状態から、渡す前へ
+      have back : ∀ {q : State}, (∀ u, q.st u = .waiting → (k.kind u).opp = false) → s' = fill k k.nc q →
+          (q.core c = some t → q.stamp c ≤ cut) → s'.stamp c ≤ cut := by
+        intro q w e f
+        subst e
+        have := (fill_opp k.nc w).2 c t hc ho
+        rw [this.2]; exact f this.1
+      have rel : ∀ q, released k q = fill k k.nc q := by intro q; simp [released, G.c]
+      have off : ∀ d u v, s.core d = some u → v ≠ .waiting → s' = released k (leave k s d u v) → s'.stamp c ≤ cut := by
+        intro d u v hd hv e
+        rw [rel] at e
+        refine back (leave_inv I hd hv).waits e fun h => ?_
+        simp only [leave, upd] at h ⊢; split at h
+        · cases h
+        · exact ih h
+      cases a with
+      | submit u =>
+        simp only [step] at h; split at h <;> try simp at h
+        split at h <;> cases h
+        · exact ih hc
+        · rename_i hq
+          refine back (fun v hv => ?_) rfl ih
+          simp only [upd] at hv; split at hv
+          · rename_i e; subst e; simpa using hq
+          · exact I.waits v hv
+      | offer u =>
+        simp only [step] at h; split at h <;> try simp at h
+        rename_i hu
+        have : k.kind u ≠ .compile := by intro x; have := hu.2.1; rw [x] at this; cases this
+        have := hu.2.2.2.2
+        simp only [lim, *, false_and, ite_false] at this; omega
+      | check d =>
+        simp only [step] at h; split at h <;> try simp at h
+        rename_i u hd
+        obtain ⟨_, h⟩ := h; split at h <;> cases h
+        · exact off d u _ hd (by simp) rfl
+        · rename_i na; exact absurd ⟨G.b, .inl ⟨G.f, over⟩⟩ na
+      | away d =>
+        simp only [step] at h; split at h <;> try simp at h
+        rename_i u hd; exact off d u _ hd (by simp) h.2.symm
+      | finish d =>
+        simp only [step] at h; split at h <;> cases h
+        rename_i u hd; exact off d u _ hd (by simp) rfl
+      | cancel u => simp only [step] at h; split at h <;> cases h; exact ih hc
+      | setLimit m =>
+        simp only [step] at h; split at h <;> cases h
+        exact back (q := { s with limit := m }) I.waits rfl ih
+      | tick =>
+        simp only [step] at h; split at h <;> cases h
+        exact back (q := { s with now := s.now + 1 }) I.waits rfl ih
+
+/-- D13. 上限より多くのコアが使われている間、途中で返せる仕事は長くは残らない: 上限を超えてから P 以内に離れる -/
+theorem limit_bound {k : Cfg} (G : Good k) {n : Nat} (hn : n ≤ k.nc) {s : State} {cut : Nat} (r : Timed k n s cut)
+    (hb : s.limit < busy k s) {c t : Nat} (hc : s.core c = some t) (hp : k.kind t = .page) : s.now ≤ cut + k.P := by
+  have a := over_stamp G hn r c t hc hp hb
+  have b := (reach_inv G hn r.reach).1.slow c t hc (by rw [hp]; rfl)
+  simp only [Cfg.bound, hp] at b; omega
+
 end Wait
+#print axioms Wait.limit_bound
 #print axioms Wait.one_core
 #print axioms Wait.no_lost_core
 #print axioms Wait.earliest_first

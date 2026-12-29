@@ -37,6 +37,17 @@ static const char *name(const void *p)
         sprintf(b, "q%d", (int)((const cz_waitq_t *)p - wq));
     return b;
 }
+/* a queue by the lower half of its address */
+static const char *whole(u32 low)
+{
+    for (int i = 0; i < QUEUES; i++)
+        if ((u32)(uintptr_t)&wq[i] == low)
+            return name(&wq[i]);
+    for (int i = 0; i < THREADS; i++)
+        if ((u32)(uintptr_t)&mx[i].wq == low)
+            return name(&mx[i].wq);
+    return "?";
+}
 static const char *date(u64 n)
 {
     static char b[24];
@@ -70,6 +81,15 @@ static void note(char what, const void *who, u64 n)
     case '#': printf("busy %s\n", name(who)); break;
     case 'w': printf("wait %s\n", name(who)); break;
     case 'u': printf("unlock %s\n", name(who)); break;
+    case 'T': printf("is %s %llu\n", name(who), v); break;
+    case 'D': printf("until %s %llu\n", name(who), v); break;
+    case 'v': printf("in %s", name(who)); printf(" %u %s\n", (unsigned)(v >> 32), whole((u32)v)); break;
+    case 'V': printf("for %s", name(who)); printf(" %s\n", v ? whole((u32)v) : "-"); break;
+    case 'O': printf("owns %s", name(who)); printf(" %u %s\n", (unsigned)(v >> 32), whole((u32)v)); break;
+    case 'H': printf("holds %s %llu\n", name(who), v); break;
+    case 'N': printf("threads %llu\n", v); break;
+    case 'Q': printf("queue %u %u\n", (unsigned)(v >> 32), (unsigned)v); break;
+    case 'q': printf("place %s %u %u\n", name(who), (unsigned)(v >> 32), (unsigned)v); break;
     default: abort();
     }
 }
@@ -142,6 +162,18 @@ static void next(void)
     current = t;
 }
 
+static void look(void)
+{
+    u64 n = 0;
+    for (int i = 0; i < THREADS; i++)
+        if (alive(&th[i])) {
+            look_thread(&th[i], &th[i] == current);
+            n++;
+        }
+    note('N', NULL, n);
+    look_queues();
+}
+
 /* cz_mutex_lock() */
 static void lock(cz_mutex_t *m)
 {
@@ -190,7 +222,10 @@ int main(int argc, char **argv)
     runq_init(&th[0]);
     if (!steps)
         chain();
+    look();
     while (steps--) {
+        if (steps % 16 == 0)
+            look();
         time_passes(some_time());
         if (current->hog && below(2)) {      /* gives the CPU away by itself */
             set_hog(false);

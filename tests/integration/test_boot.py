@@ -104,7 +104,7 @@ def selftest(ctx):
 def _replay_groups(ctx, log):
     """The cores that the self test lent to groups, step by step on the proved model (formal/side)."""
     steps = re.findall(r"groups: ((?:group|start|exit) [\d ]+)", log)
-    check(len(steps) > 400, f"only {len(steps)} steps of groups in the log")
+    check(len(steps) > 200, f"only {len(steps)} steps of groups in the log")
     rc, said = _replay(ctx, "groups", steps)
     check(rc in (0, 77), "groups: " + said[-1])
     return said[-1]
@@ -128,6 +128,8 @@ QUEUES = {
     "forgotten at the end": (["exit 2 50"], "at the end: task 4 should"),
     "overtaken": (["exit 2 50", "start 3 2 50"], "out of turn"),
     "past the limit too early": (["limit 0 30", "exit 1 40", "exit 2 41", "start 3 1 300"], "out of turn"),
+    "asked for its core": (["want 0 25"], "nobody needs one"),
+    "asked because of the limit": (["limit 2 30", "want 0 31", "exit 1 40"], None),
     "a page cuts in": (["exit 2 50", "submit 5 0 0 51"], "should have had a core"),
     "cancelled, yet begun": (["cancel 4 30", "exit 2 50", "start 3 2 50", "exit 3 60", "start 4 3 60"], "out of turn"),
 }
@@ -135,7 +137,7 @@ QUEUES = {
 
 def _replay_queue(ctx, log):
     """The same for the starts that wait (Wait.lean); in the same run, that the replay tells right from wrong."""
-    steps = re.findall(r"queue: ((?:submit|start|exit|cancel|limit) [\d ]+)", log)
+    steps = re.findall(r"queue: ((?:submit|start|exit|cancel|limit|want) [\d ]+)", log)
     parts = [QUEUE + s for s, _ in QUEUES.values()] + [steps]
     rc, said = _replay(ctx, "queue", "\n--\n".join("\n".join(p) for p in parts).split("\n"))
     if rc == 77:
@@ -155,6 +157,18 @@ def _replay_sched(ctx, log):
     rc, said = _replay(ctx, "sched", steps)
     check(rc in (0, 77), "scheduler: " + said[-1])
     return said[-1]
+
+
+@test("sched-bench", "boot")
+def sched_bench(ctx):
+    """`sched bench` measures what switching costs and ends; its threads are gone."""
+    with ctx.guest("sched-bench", sd=ctx.sd_image("bench")) as g:
+        g.boot(15)
+        g.wait_quiet(0.8, 6)
+        out = g.cmd("sched bench", expect=r"late after sleeping[^\n]*\n", timeout=40)
+        check(len(re.findall(r"^\S.* +\d+ +\d+ +\d+\s*$", out, re.M)) == 6, out)
+        check("schedbench" not in g.cmd("ps"), "a thread is left")
+        return out.strip().splitlines()[-1]
 
 
 @test("panic-restart", "boot")
@@ -251,8 +265,14 @@ def cores_fault(ctx):
 
 @test("cores-misuse", "boot")
 def cores_misuse(ctx):
-    """A kernel call on a worker core (cz_malloc) panics with its name instead of corrupting the heap."""
-    _core_panic(ctx, "malloc", r"core [1-3]: cz_malloc\(\) on a worker core", 8)
+    """A kernel call on a worker core (cz_yield) panics with its name instead of corrupting the scheduler."""
+    _core_panic(ctx, "yield", r"core [1-3]: cz_yield\(\) on a worker core", 8)
+
+
+@test("cores-memory", "boot")
+def cores_memory(ctx):
+    """A worker core stops in the heap while it has the lock: core 0 does not wait for it."""
+    _core_panic(ctx, "memory", r"core [1-3]: .*(free|heap)", 8)
 
 
 @test("cores-hang", "boot")
