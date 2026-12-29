@@ -3198,6 +3198,30 @@ Zenn の記事は Space で 22 画面分スクロールして本文を読めた�
 - 枠を右キーで選ぶと、ページ全体を覆うクリック受けの箱が選ばれて先頭に戻った。画面に収まるもの、なければいちばん低いものを先に選ぶようにした。
 - `@font-face` のあるページから別のページへ移ると、空のページになった（題名は「Web」、高さ 147 px）。内蔵フォントの読み直しが、受け取った本文を渡す前に同じ場所を上書きしていた。本文を先に受け取るようにした。試験は `web.faces`（直す前のカーネルでは失敗する）。
 
+### run 105（2026-12-29）Web アプリの WebGL を C1〜C17 につなぐ
+
+2 台目、最終版は build 9a9d84d73721c4ae（スロット A、committed）。`feat/webgl-native-qpu` を取り込み、ブラウザの WebGL をその API に全部つないだ版。
+
+- `webgl.html`（自己検査 94 項目、立方体 40 フレーム）を LAN の試験サーバーから 3 回開き、3 回とも全項目が良し。panic なし。続けて `webgltest` と `webgltest native` も PASS。
+- 立方体（150x110、透明ありの RGBA8）の 1 フレーム: GL 2.6 ms（run 93 は RGB565 で 3.4 ms）、canvas へ 1.5 ms、スクリプト 0.23 ms。フレームの間隔は 17.7 ms。
+- webglfundamentals.org の見本 6 つ（どれも canvas は 320x300）:
+
+| 見本 | 結果 | 1 フレームの GL |
+|---|---|---|
+| 3D perspective matrix | 正しく描かれる（1 回だけ描く） | 6 ms |
+| Textures, non power of 2 | 正しく描かれる | 229 ms |
+| Environment map | 動くが立方体が真っ黒 | 195 ms |
+| Render to texture, 3 cubes | 描かれる | 552 ms |
+| Skybox + environment map | 動くが真っ黒 | 711 ms |
+| Instanced drawing | シェーダーが通らない（`attribute mat4`） | − |
+
+- 真っ黒になる 2 つは、512x512 の 6 面に mipmap を足すと C API の上限 8 MiB を超えるため。同じ手順の小さなページで、64 と 256 は正しい色、512 は `OUT_OF_MEMORY`、
+  512 でも mipmap なしなら正しい色になることを確かめた。ログに `webgl: no memory` と出るようにした。
+- 画面はスクリーンショットで見た。パネルを目では見ていない。
+- 遅い理由は、条件から外れて三角形ごとの経路や CPU に落ちるため（コードを読んでの判断で、経路は個別に測っていない）。C18〜C26 として注文リストに書いた。
+- 続けて GL ブランチの `cc9f428` と `a0ca27c`（画面に重ねるレイヤーの最適化）を取り込んだ版（build 622b1fc7fe83d2dd、スロット B、committed）: 自己検査は 3 回とも 94 項目良し、
+  `webgltest` PASS、panic なし。ブラウザはこの経路を使わないため速さは同じ（立方体 2.6〜2.7 ms、見本 230 / 208 / 554 ms）。
+
 ### cz/gl.h への統合（実機 B 0eedadecdbc3ae23）
 
 - `glcompat` で記録と VBO 描画を交互に使い、破棄順を入れ替えて確認。通常コンテキストでも記録後にフレームの所有権を解放し、同じ VBO で緑の画素を確認した。

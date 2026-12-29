@@ -25,7 +25,7 @@ It runs in two places, and `cz_platform()` tells them apart:
   * IPv6 (SLAAC, DNS, ping, outgoing TCP) and TLS 1.3;
   * the USB serial console, USB, SSH and online updates (tryboot; from the GitHub release v0.2),
     `pkg` from a test index, and Python;
-  * the Web app (`--web --oxide`): its test pages, three sites, scripts, canvas 2D (run 86) and a WebGL cube (run 89), without keys pressed by hand;
+  * the Web app (`--web --oxide`): its test pages, three sites, scripts, canvas 2D (run 86) and WebGL (test page and five public samples, run 105), without keys pressed by hand;
   * ELF apps from the SD card, and the SDK's `make run` over SSH;
   * CHIMERA speaking Japanese sentences prepared on a PC (understood by the user, run 79);
   * ELF apps at EL0: isolation, refused calls, crashes and hangs that end only the app (run 44), the permission question and Settings > App permissions (tried by the user);

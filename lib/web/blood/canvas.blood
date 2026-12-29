@@ -673,7 +673,7 @@ priv fn canvas_call(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, arg: 
         let w = v[0].to_u32(); let h = v[1].to_u32()
         let rx = v[2].to_u32(); let ry = v[3].to_u32(); let rw = v[4].to_u32(); let rh = v[5].to_u32()
         if px.len() == w.to_u64() * h.to_u64() * 4 && rx.to_u64() + rw.to_u64() <= w.to_u64() && ry.to_u64() + rh.to_u64() <= h.to_u64() {
-            surface_write(mut b.to, px, w, v[6].to_i32(), v[7].to_i32(), rx, ry, rw, rh)
+            surface_write(mut b.to, px, arg[2] == 1, w, v[6].to_i32(), v[7].to_i32(), rx, ry, rw, rh)
             b.fresh = true
             answer(if p.doc.is_inclusive_ancestor(p.doc.root, n) { 1 } else { 0 }, "")
         } else { answer(REFUSED, "") }

@@ -127,7 +127,8 @@ priv fn surface_read(s: Surface, x: i32, y: i32, w: u32, h: u32) -> Vec<u8> {
 }
 
 /// Straight RGBA, w wide, instead of what is there: the part `r` of it, its corner at (x, y). No matrix, no clip.
-priv fn surface_write(mut s: Surface, px: [u8], w: u32, x: i32, y: i32, rx: u32, ry: u32, rw: u32, rh: u32) {
+/// `made`: it is multiplied with alpha already.
+priv fn surface_write(mut s: Surface, px: [u8], made: bool, w: u32, x: i32, y: i32, rx: u32, ry: u32, rw: u32, rh: u32) {
     let cw = s.c.w.to_i64()
     let ch = s.c.h.to_i64()
     let solid = s.opaque
@@ -142,7 +143,7 @@ priv fn surface_write(mut s: Surface, px: [u8], w: u32, x: i32, y: i32, rx: u32,
             let a = ((ry + row).to_u64() * w.to_u64() + (x0 - x.to_i64()).to_u64()) * 4
             let b = (at * cw + x0).to_u64() * 4
             let _ = std.slice.copy_from(mut to[b..b + n], px[a..a + n])
-            paint.premultiply(mut to[b..b + n])
+            if !made { paint.premultiply(mut to[b..b + n]) }
             if solid { for i in 0..n / 4 { to[b + i * 4 + 3] = 255 } }
         }
     })

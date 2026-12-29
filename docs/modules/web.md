@@ -126,24 +126,24 @@ or DMA code of its own.
 
 **WebGL.** `getContext("webgl")` (and `"experimental-webgl"`; `"webgl2"` is null) works with the kernel's WebGL C API, [webgl.md](webgl.md). `webgl.js` collects
 commands in a list for each context, as `canvas.js` does, and `gl.c` checks and runs them on the thread `webjs`: at the end of a turn, when the list is full, or before
-a script asks for an answer. The finished picture is converted from RGB565 to RGBA and goes onto the canvas like `putImageData`.
+a script asks for an answer. The finished picture goes onto the canvas like `putImageData`. Names of objects are kept here; state is asked of the C API.
 
-* The context is made at its first use, so a page can set the size of the canvas before. It draws into a target of at most 320x170, whose width is a multiple of 8 (`gl.c` shrinks it by up to 7 pixels as it copies it); the
-  canvas shows it stretched, `gl.viewport` and `gl.scissor` are converted, and scripts see the size they asked for. `gl_FragCoord` counts the pixels of the smaller picture.
-  A canvas that gets another size later keeps its picture's size and is only stretched.
-* The width: the V3D appears to store rows of whole 16 bytes. A target 150 pixels wide lost its picture and damaged the heap on the device (run 89), one of 152 does not.
-  `gl.c` therefore makes no other widths, answers `FRAMEBUFFER_UNSUPPORTED` for a texture or renderbuffer of another width and refuses to draw into it.
-* Colour is RGB565: `alpha` and `antialias` are reported false, whatever the page asks for.
-* Fast (V3D from the vertex to the pixel): the first `drawArrays` or `drawElements` of triangles after a full clear, with the whole canvas as viewport, up to 3072 vertices,
-  without culling, blending, scissor or stencil, with one texture whose two filters are equal. Attributes of 32 bytes a vertex are read in place. All else is one pass
-  for each triangle and much slower.
-* Not there: functions the C API does not have yet. They warn once in the log with the number of their order (C1-C11 in `docs/TINYGL_API_CANDIDATES.md` of the TinyGL branch),
-  set `INVALID_OPERATION` and do nothing else: cube maps, `copyTexImage2D`, `DEPTH_STENCIL`, `uniform2i` and the like, `uniformMatrix2fv`, most queries of state. No extensions.
-* Limits: 8 contexts a page, 8 MiB each, 4096 bytes a shader, 8 attributes, 2 textures in a draw.
+* The context is made at its first use, so a page can set the size of the canvas before. It draws into a target of at most 512x512, whose width is a multiple of 8 (`gl.c` shrinks it by up to 7
+  pixels as it copies it). A larger canvas shows it stretched, `gl.viewport` and `gl.scissor` are converted, and scripts see the size they asked for; `gl_FragCoord` counts the pixels of the smaller picture.
+  Without memory for a large target it is a quarter as large. A canvas that gets another size gets an empty target of that size (`cz_gl_resize`), and textures, buffers and programs stay.
+* The width: the V3D stores rows of whole 16 bytes, so the C API draws targets of other widths on the CPU. That is right but slow, for textures and renderbuffers too.
+* Colour: RGBA8 with `alpha` (the default; `premultipliedAlpha: false` is multiplied as it is copied, and colours above alpha are cut to it), RGB565 with `alpha: false`. `antialias` is reported false.
+* Fast (V3D from the vertex to the pixel): the first draw of triangles or points after a full clear, with the whole canvas as viewport; [webgl.md](webgl.md) lists the conditions. A second draw with a depth
+  test in one frame goes to one pass for each triangle and is much slower. `gl.c` cuts triangles into draws of 3072 vertices, so that scripts can be stopped, unless there is a depth test and all
+  attributes come from one buffer in one step: then up to 65535 go in one draw.
+* All of WebGL 1 but this: compressed textures, `antialias`, and `dither`, which changes nothing. Extensions: `ANGLE_instanced_arrays`, `EXT_blend_minmax`, `OES_element_index_uint`, `OES_vertex_array_object`.
+* `copyTexImage2D` and `readPixels` of a canvas that is drawn smaller go through a picture of the size the script asked for.
+* Limits: 16 contexts a page, 8 MiB of textures and buffers each (the C API has no more; a cube map of 512x512 with mipmaps does not fit, and the log says `webgl: no memory`), no matrix attributes, 64 KiB a shader, 8 attributes, 8 textures in a draw, 65535 vertices of a strip, fan or line, 2^20 vertices of all instances of a draw.
 
 The log says for each context at its end what a frame took (`webgl: 152x110 for 150x110, ...`). `requestAnimationFrame` comes 16 ms after the last frame began, and at least 4 ms after it is asked for; on the device an empty frame takes 16.8 ms, one with 8 ms of work 19.0 ms (run 91). The turning cube of
 the test page (12 triangles, texture, light, depth, 150x110) takes 16.6 ms a frame on the device, 60 a second: 0.7 ms of script, 3.4 ms of GL, 1.3 ms onto the canvas,
-8.0 ms of painting the page, 1.1 ms to the screen, and a wait of 2 ms (run 93).
+8.0 ms of painting the page, 1.1 ms to the screen, and a wait of 2 ms (run 93). With alpha and the C API of run 105, GL takes 2.6 ms.
+Public samples of 320x300 with one to six objects take 200-700 ms a frame, as they leave the fast path (run 105; orders C18-C26 of the TinyGL branch).
 
 **Pictures of scripts.** `img.src` set by a script loads the file and fires `load` or `error`; an `<img>` of the page is loaded when a script draws it or asks for
 `naturalWidth`. `data:` addresses work too.
@@ -309,7 +309,7 @@ the time limit; the pages stay. With `web.script_seconds=60` those of blood-lang
 look exactly like the same page parsed anew. `run_all.py -k web` with a `--web` build:
 `browse`, `frames`, `floats`, `faces` (from a page with fonts of its own to the next one), `answers` (redirects, 404, gzip, Shift_JIS, refusals, Esc), `heavy`, `limit` (traps), `card`; with `--oxide` too: `scripts` (a button that changes text, timers, and
 `site/js/api.js`, which checks the document from inside), `modules` and `fetch` (`site/modules.html`, `site/fetch.html`, with a second
-server as the other site), `canvas` (`site/canvas.html` reads back what it draws, then a page that asks for minutes of drawing), `webgl` (`site/webgl.html`: 46 checks of its own pixels and answers, then 40 frames of a cube), `modlimits` and `runaway` (endless loops, memory, recursion and nodes, broken scripts, a page that its scripts empty). They use a server of their own, not the internet.
+server as the other site), `canvas` (`site/canvas.html` reads back what it draws, then a page that asks for minutes of drawing), `webgl` (`site/webgl.html`: 94 checks of its own pixels and answers, then 40 frames of a cube), `modlimits` and `runaway` (endless loops, memory, recursion and nodes, broken scripts, a page that its scripts empty). They use a server of their own, not the internet.
 
 `plain_test.c` and `csp_test.c` run with the host tests; `web.spec_csp` has the pages for `eval()` under a policy. `web.read` covers `web read`; `python3 tests/integration/zclaw_web.py -B build/<task> ask` (and `agent`, `keep`) runs key A and the agent's tool against an inference server on the host, in a kernel with ZClaw.
 

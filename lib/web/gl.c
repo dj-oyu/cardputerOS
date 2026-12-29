@@ -1,9 +1,9 @@
 /* WebGL of the page's canvases: what webgl.js asks for, checked and handed to
- * the WebGL C API (cz/webgl.h, docs/modules/webgl.md).  Nothing is drawn here:
+ * the WebGL C API (cz/gl.h, docs/modules/webgl.md).  Nothing is drawn here:
  * what that API lacks is ordered in docs/TINYGL_API_CANDIDATES.md.
  * Everything runs on the scripts' thread, which owns the contexts. */
 #ifdef CZ_WEB
-#include <cz/webgl.h>            /* before anything that includes cz/gl.h */
+#include <cz/gl.h>
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <cz/hal.h>
@@ -14,27 +14,28 @@
 #include "web.h"
 
 #ifdef CZ_OXIDE_SHELL
-#define CONTEXTS   8
+#define CONTEXTS   16
 #define PAYLOAD    (8u << 20)    /* buffers and textures of a context */
 #define OBJECTS    352
 #define CHUNK      3072          /* vertices of one draw: the scripts can be stopped in between */
+#define SPRITES    512           /* points of one draw */
 #define MOST       65535         /* of strips, fans and lines, which stay in one piece */
+#define ALL        (1 << 20)     /* vertices of all instances of a draw, which cannot be stopped */
+#define TARGET     512           /* the largest picture, each way */
 #define SIDE       1024          /* of a texture */
 #define SOURCE_MAX (64u << 10)
-/* The V3D stores rows of whole 16 bytes, also behind the end of a narrower
- * buffer: a target of another width would overwrite the heap (C12 in the list
- * of orders).  So the target of a canvas is a little wider than its picture, and
- * others are refused.  All of it is drawn on: a smaller viewport is slow. */
+/* The V3D stores rows of whole 16 bytes, so the C API draws targets of other
+ * widths on the CPU.  The target of a canvas is therefore up to 7 pixels wider
+ * than its picture, and all of it is drawn on: a smaller viewport is slow. */
 #define WIDE       8             /* pixels */
-#define NAMES      65            /* of textures; there are fewer renderbuffers and framebuffers */
-#define LEVELS     11
 
 /* The commands of webgl.js, in its order. */
 enum { C_ACTIVE, C_ATTACH, C_BUFFER, C_FRAMEBUFFER, C_RENDERBUFFER, C_TEXTURE, C_BLEND_COLOR, C_BLEND_EQUATION, C_BLEND_FUNC,
        C_CLEAR, C_CLEAR_COLOR, C_CLEAR_DEPTH, C_CLEAR_STENCIL, C_COLOR_MASK, C_COMPILE, C_CULL, C_DELETE, C_DEPTH_FUNC,
        C_DEPTH_MASK, C_DEPTH_RANGE, C_DETACH, C_CAP, C_ARRAY, C_DRAW, C_ELEMENTS, C_FB_RENDERBUFFER, C_FB_TEXTURE,
        C_FRONT, C_MIPMAP, C_LINE, C_LINK, C_STORE, C_OFFSET, C_STORAGE, C_SCISSOR, C_STENCIL_FUNC, C_STENCIL_MASK,
-       C_STENCIL_OP, C_PARAMETER, C_UNIFORM, C_USE, C_VALIDATE, C_ATTRIB, C_POINTER, C_VIEWPORT, C_COUNT };
+       C_STENCIL_OP, C_PARAMETER, C_UNIFORM, C_USE, C_VALIDATE, C_ATTRIB, C_POINTER, C_VIEWPORT, C_ARRAYS, C_DIVISOR,
+       C_DRAW_ALL, C_ELEMENTS_ALL, C_COPY, C_COPY_PART, C_COVERAGE, C_HINT, C_COUNT };
 static const u8 values[C_COUNT] = {
     [C_ACTIVE] = 1, [C_ATTACH] = 2, [C_BUFFER] = 2, [C_FRAMEBUFFER] = 2, [C_RENDERBUFFER] = 2, [C_TEXTURE] = 2, [C_BLEND_COLOR] = 4,
     [C_BLEND_EQUATION] = 2, [C_BLEND_FUNC] = 4, [C_CLEAR] = 1, [C_CLEAR_COLOR] = 4, [C_CLEAR_DEPTH] = 1, [C_CLEAR_STENCIL] = 1,
@@ -43,10 +44,12 @@ static const u8 values[C_COUNT] = {
     [C_FRONT] = 1, [C_MIPMAP] = 1, [C_LINE] = 1, [C_LINK] = 1, [C_STORE] = 2, [C_OFFSET] = 2, [C_STORAGE] = 4, [C_SCISSOR] = 4,
     [C_STENCIL_FUNC] = 4, [C_STENCIL_MASK] = 2, [C_STENCIL_OP] = 4, [C_PARAMETER] = 3, [C_UNIFORM] = 3 /* and the numbers */,
     [C_USE] = 1, [C_VALIDATE] = 1, [C_ATTRIB] = 5, [C_POINTER] = 6, [C_VIEWPORT] = 4,
+    [C_ARRAYS] = 1, [C_DIVISOR] = 2, [C_DRAW_ALL] = 4, [C_ELEMENTS_ALL] = 5, [C_COPY] = 7, [C_COPY_PART] = 8, [C_COVERAGE] = 2, [C_HINT] = 2,
 };
 enum { ASK_ERROR, ASK_CREATE, ASK_SHADER, ASK_SOURCE, ASK_SHADER_IV, ASK_PROGRAM_IV, ASK_SHADER_LOG, ASK_PROGRAM_LOG, ASK_UNIFORM,
-       ASK_ATTRIB, ASK_BIND_ATTRIB, ASK_ACTIVE_UNIFORM, ASK_ACTIVE_ATTRIB, ASK_STATUS, ASK_INTEGERS, ASK_FLOATS, ASK_ENABLED, ASK_LOST };
-enum { K_BUFFER, K_TEXTURE, K_FRAMEBUFFER, K_RENDERBUFFER, K_PROGRAM, K_SHADER };
+       ASK_ATTRIB, ASK_BIND_ATTRIB, ASK_ACTIVE_UNIFORM, ASK_ACTIVE_ATTRIB, ASK_STATUS, ASK_INTEGERS, ASK_FLOATS, ASK_ENABLED, ASK_LOST,
+       ASK_IS, ASK_BUFFER, ASK_ATTACHMENT, ASK_RENDERBUFFER, ASK_PARAMETER, ASK_VERTEX, ASK_VERTEX_NOW, ASK_OFFSET, ASK_ATTACHED, ASK_VALUE };
+enum { K_BUFFER, K_TEXTURE, K_FRAMEBUFFER, K_RENDERBUFFER, K_PROGRAM, K_SHADER, K_ARRAYS };
 enum { DATA_BUFFER, DATA_BUFFER_PART, DATA_TEXTURE, DATA_TEXTURE_PART };
 
 typedef union { u32 u; i32 i; float f; } value_t;
@@ -56,6 +59,9 @@ typedef struct {
     int  page_w;                 /* of the picture for the page, up to 7 pixels narrower */
     int  cw, ch;                 /* of the canvas, which coordinates are meant for */
     bool keep;                   /* preserveDrawingBuffer */
+    bool alpha;                  /* the target has it: RGBA8, else RGB565 */
+    bool straight;               /* premultipliedAlpha: false */
+    bool full;                   /* out of memory, and the log says so */
     bool shown;                  /* on the page since the last frame */
     bool framed;                 /* between begin_frame and end_frame */
     bool drawn;                  /* the canvas has changed since the last WEB_GL_SHOW */
@@ -68,11 +74,7 @@ typedef struct {
     u32  stencil_mask;
     int  align;
     bool flip, premultiply;
-    int  unit;
-    u32  bound[4], renderbuffer;
-    u16  wide[NAMES][LEVELS], rb_wide[NAMES];                  /* widths of what may become a target */
-    struct { u32 name; u8 level; bool texture; } attached[NAMES]; /* of a framebuffer */
-    u32 *rgba;                   /* w x h, for the page */
+    u32 *rgba;                   /* page_w x h, for the page */
     u32  frames, draws, triangles;
     u64  draw_us, show_us;
 } context_t;
@@ -83,7 +85,15 @@ static struct {
     char *text;                  /* of the last answer */
 } G;
 
-static void fail(context_t *c, int error) { if (!c->error) c->error = error; }
+static void fail(context_t *c, int error)
+{
+    if (error == GL_OUT_OF_MEMORY && !c->full) {     /* few pages ask, and all go on without the picture */
+        c->full = true;
+        CZ_LOGW("web", "webgl: no memory (textures and buffers of a canvas: %u MB)", PAYLOAD >> 20);
+    }
+    if (!c->error)
+        c->error = error;
+}
 
 /* ---- frames ---- */
 static void end_frame(context_t *c)
@@ -173,64 +183,86 @@ static bool fine(context_t *c)
     return !e;
 }
 
-static bool target_fits(const context_t *c)
+/* All attributes in use come from one buffer in one step: the V3D reads it in place, however long it is. */
+static bool in_place(void)
 {
-    u32 f = c->framebuffer;
-    if (!f)
-        return true;
-    if (f >= NAMES || c->attached[f].name >= NAMES)
-        return false;
-    return (c->attached[f].texture ? c->wide[c->attached[f].name][c->attached[f].level] : c->rb_wide[c->attached[f].name]) % WIDE == 0;
+    int buffer = 0, stride = 0;
+    for (u32 i = 0; i < 8; i++) {
+        int on = 0, b = 0, step = 0;
+        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &on);
+        if (!on)
+            continue;
+        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &b);
+        glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &step);
+        if (!b || !step || (buffer && (b != buffer || step != stride)))
+            return false;
+        buffer = b, stride = step;
+    }
+    return buffer;
 }
 
-static void draw(context_t *c, int mode, int first, int count, int type, u32 offset)
+static void draw(context_t *c, int mode, int first, int count, int type, u32 offset, int instances)
 {
     if (mode < GL_POINTS || mode > GL_TRIANGLE_FAN)
         return fail(c, GL_INVALID_ENUM);
-    if (first < 0 || count < 0 || offset > 0x7fffffff)
+    if (first < 0 || count < 0 || instances < 0 || offset > 0x7fffffff)
         return fail(c, GL_INVALID_VALUE);
-    if (!c->program || (mode != GL_TRIANGLES && count > MOST))
+    bool parts = (mode == GL_TRIANGLES || mode == GL_POINTS) && instances == 1;
+    if (!c->program || (!parts && (count > MOST || (i64)count * instances > ALL)))
         return fail(c, GL_INVALID_OPERATION);
     int bytes = type == GL_UNSIGNED_BYTE ? 1 : type == GL_UNSIGNED_SHORT ? 2 : type == GL_UNSIGNED_INT ? 4 : 0;
     if (type && !bytes)
         return fail(c, GL_INVALID_ENUM);
     if (offset & (u32)(bytes ? bytes - 1 : 0))
         return fail(c, GL_INVALID_OPERATION);
-    if (!target_fits(c))
-        return fail(c, GL_INVALID_FRAMEBUFFER_OPERATION);
-    if (!count || !begin_frame(c, 0))
+    if (!count || !instances || !begin_frame(c, 0))
         return;
     c->draws++;
     if (mode == GL_TRIANGLES)
         count -= count % 3;
-    for (int at = 0; at < count; at += CHUNK) {
-        int n = mode == GL_TRIANGLES ? CZ_MIN(CHUNK, count - at) : count;
-        if (at && (web_js_poll() || c->error))
+    int part = count;
+    if (parts) {
+        part = mode == GL_POINTS ? SPRITES : CHUNK;
+        /* With a depth test only the first draw of a frame is the V3D's alone. */
+        if (mode == GL_TRIANGLES && count > CHUNK && !type && glIsEnabled(GL_DEPTH_TEST) && in_place())
+            part = MOST;
+    }
+    if (part < count)
+        fine(c);                 /* an older error is not one of this draw */
+    for (int at = 0; at < count; at += part) {
+        int n = CZ_MIN(part, count - at);
+        if (at && web_js_poll())
             return;
         if (type)
-            glDrawElements(mode, n, type, (const void *)((uintptr_t)offset + (uintptr_t)at * (uintptr_t)bytes));
+            glDrawElementsInstanced(mode, n, type, (const void *)((uintptr_t)offset + (uintptr_t)at * (uintptr_t)bytes), instances);
         else if (first > 0x7fffffff - count)
             return fail(c, GL_INVALID_OPERATION);
         else
-            glDrawArrays(mode, first + at, n);
-        if (n == count)
+            glDrawArraysInstanced(mode, first + at, n, instances);
+        if (n == count || !fine(c))
             break;
-        fine(c);
     }
 }
+
+/* kind: 1 to 4 floats, 5 to 8 for 1 to 4 integers, 9, 10 and 16 for matrices of 3, 2 and 4 rows. */
+static size_t numbers_of(u32 kind) { return kind == 10 ? 4 : kind > 4 && kind < 9 ? kind - 4 : kind; }
 
 static void uniform(context_t *c, int at, int kind, int count, const value_t *v)
 {
     (void)c;
     const float *f = &v->f;
-    int i = v->i;
+    const int *i = &v->i;
     switch (kind) {
     case 1: glUniform1fv(at, count, f); return;
     case 2: glUniform2fv(at, count, f); return;
     case 3: glUniform3fv(at, count, f); return;
     case 4: glUniform4fv(at, count, f); return;
-    case 5: if (count == 1) glUniform1i(at, i); else glUniform1iv(at, count, &v->i); return;
+    case 5: if (count == 1) glUniform1i(at, *i); else glUniform1iv(at, count, i); return;
+    case 6: glUniform2iv(at, count, i); return;
+    case 7: glUniform3iv(at, count, i); return;
+    case 8: glUniform4iv(at, count, i); return;
     case 9: glUniformMatrix3fv(at, count, GL_FALSE, f); return;
+    case 10: glUniformMatrix2fv(at, count, GL_FALSE, f); return;
     case 16: glUniformMatrix4fv(at, count, GL_FALSE, f); return;
     }
 }
@@ -251,16 +283,95 @@ static void delete(context_t *c, int kind, u32 name)
     case K_RENDERBUFFER: glDeleteRenderbuffers(1, &name); return;
     case K_PROGRAM: glDeleteProgram(name); return;
     case K_SHADER: glDeleteShader(name); return;
+    case K_ARRAYS: glDeleteVertexArrays(1, &name); return;
     }
+}
+
+/* The target has the pixels that the page counts. */
+static bool exact(const context_t *c) { return c->framebuffer || (c->w == c->cw && c->h == c->ch); }
+
+/* RGBA of a part, the lowest row first; `to` is empty, and stays so outside. */
+static bool pixels(context_t *c, int x, int y, int w, int h, u32 *to)
+{
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    if (exact(c)) {
+        glReadPixels(x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, to);
+        return true;
+    }
+    u32 *all = cz_calloc((size_t)c->w * (size_t)c->h, 4);
+    if (!all)
+        return false;
+    glReadPixels(0, 0, c->w, c->h, GL_RGBA, GL_UNSIGNED_BYTE, all);
+    for (int j = 0; j < h; j++) {
+        i64 row = (i64)y + j;
+        if (row < 0 || row >= c->ch)
+            continue;
+        const u32 *from = all + up(c, row) * c->w;
+        for (int i = 0; i < w; i++)
+            if ((i64)x + i >= 0 && (i64)x + i < c->cw)
+                to[j * w + i] = from[across(c, (i64)x + i)];
+    }
+    cz_free(all);
+    return true;
+}
+
+/* copyTex(Sub)Image2D.  format: 0 for a part of a texture that is there. */
+static void copy(context_t *c, int target, int level, int format, int tx, int ty, int x, int y, int w, int h)
+{
+    if (w < 0 || h < 0 || w > SIDE || h > SIDE)
+        return fail(c, GL_INVALID_VALUE);
+    bool grey = format == 0x1909 || format == 0x190A;    /* luminance, without and with alpha */
+    if (format && format != GL_RGBA && format != GL_RGB && format != GL_ALPHA && !grey)
+        return fail(c, GL_INVALID_ENUM);
+    if (!begin_frame(c, 0))
+        return;
+    if (exact(c) && !grey) {
+        if (format) glCopyTexImage2D(target, level, format, x, y, w, h, 0);
+        else glCopyTexSubImage2D(target, level, tx, ty, x, y, w, h);
+        return;
+    }
+    u8 *px = cz_calloc((size_t)CZ_MAX(1, w) * (size_t)CZ_MAX(1, h), 4);
+    if (!px || !pixels(c, x, y, w, h, (u32 *)px)) {
+        cz_free(px);
+        return fail(c, GL_OUT_OF_MEMORY);
+    }
+    size_t n = (size_t)w * (size_t)h;
+    if (grey)
+        for (size_t i = 0; i < n; i++) {
+            px[4 * i + 1] = px[4 * i + 2] = px[4 * i];
+            if (format == 0x1909) px[4 * i + 3] = 255;
+        }
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    fine(c);
+    /* The texture does not say what it is made of: the first of three that it takes. */
+    static const int kinds[] = { GL_RGBA, GL_RGB, GL_ALPHA };
+    for (int k = 0; k < 3; k++) {
+        int as = format && !grey ? format : kinds[k], each = as == GL_RGBA ? 4 : as == GL_RGB ? 3 : 1;
+        u8 *own = each == 4 ? px : cz_malloc(CZ_MAX(1, n) * (size_t)each);
+        if (!own) {
+            fail(c, GL_OUT_OF_MEMORY);
+            break;
+        }
+        if (each < 4)
+            for (size_t i = 0; i < n; i++)
+                for (int q = 0; q < each; q++)
+                    own[(size_t)each * i + (size_t)q] = px[4 * i + (size_t)(each == 1 ? 3 : q)];
+        if (format) glTexImage2D(target, level, as, w, h, 0, as, GL_UNSIGNED_BYTE, own);
+        else glTexSubImage2D(target, level, tx, ty, w, h, as, GL_UNSIGNED_BYTE, own);
+        if (own != px) cz_free(own);
+        int e = glGetError();
+        if (!e || format || k == 2 || e == GL_INVALID_VALUE || e == GL_OUT_OF_MEMORY) {
+            if (e) fail(c, e);
+            break;
+        }
+    }
+    cz_free(px);
 }
 
 static void one(context_t *c, int op, const value_t *v)
 {
     switch (op) {
     case C_ACTIVE:
-        if (v[0].i < GL_TEXTURE0 || v[0].i >= GL_TEXTURE0 + 4)
-            return fail(c, GL_INVALID_ENUM);
-        c->unit = v[0].i - GL_TEXTURE0;
         glActiveTexture(v[0].i);
         return;
     case C_ATTACH: glAttachShader(v[0].u, v[1].u); return;
@@ -278,14 +389,10 @@ static void one(context_t *c, int op, const value_t *v)
         }
         return;
     case C_RENDERBUFFER:
-        fine(c);
         glBindRenderbuffer(v[0].i, v[1].u);
-        if (fine(c)) c->renderbuffer = v[1].u;
         return;
     case C_TEXTURE:
-        fine(c);
         glBindTexture(v[0].i, v[1].u);
-        if (fine(c)) c->bound[c->unit] = v[1].u;
         return;
     case C_BLEND_COLOR: glBlendColor(v[0].f, v[1].f, v[2].f, v[3].f); return;
     case C_BLEND_EQUATION: glBlendEquationSeparate(v[0].i, v[1].i); return;
@@ -313,43 +420,30 @@ static void one(context_t *c, int op, const value_t *v)
     case C_CAP:
         switch (v[0].i) {
         case GL_SCISSOR_TEST: c->scissor = v[1].i != 0; break;
-        case GL_BLEND: case GL_CULL_FACE: case GL_DEPTH_TEST: case GL_POLYGON_OFFSET_FILL: case GL_STENCIL_TEST: break;
-        case 0x0BD0: case 0x809E: case 0x80A0: return;      /* dither, the two of multisampling: nothing to see */
+        case GL_BLEND: case GL_CULL_FACE: case GL_DEPTH_TEST: case GL_POLYGON_OFFSET_FILL: case GL_STENCIL_TEST:
+        case GL_SAMPLE_COVERAGE: case GL_SAMPLE_ALPHA_TO_COVERAGE: break;
+        case 0x0BD0: return;     /* dither: nothing to see */
         default: return fail(c, GL_INVALID_ENUM);
         }
         (v[1].i ? glEnable : glDisable)(v[0].i);
         return;
     case C_ARRAY: (v[1].i ? glEnableVertexAttribArray : glDisableVertexAttribArray)(v[0].u); return;
-    case C_DRAW: draw(c, v[0].i, v[1].i, v[2].i, 0, 0); return;
-    case C_ELEMENTS: draw(c, v[0].i, 0, v[1].i, v[2].i ? v[2].i : -1, v[3].u); return;
+    case C_DRAW: draw(c, v[0].i, v[1].i, v[2].i, 0, 0, 1); return;
+    case C_DRAW_ALL: draw(c, v[0].i, v[1].i, v[2].i, 0, 0, v[3].i); return;
+    case C_ELEMENTS: draw(c, v[0].i, 0, v[1].i, v[2].i ? v[2].i : -1, v[3].u, 1); return;
+    case C_ELEMENTS_ALL: draw(c, v[0].i, 0, v[1].i, v[2].i ? v[2].i : -1, v[3].u, v[4].i); return;
     case C_FB_RENDERBUFFER:
         if (!c->framebuffer)
             return fail(c, GL_INVALID_OPERATION);
-        fine(c);
         glFramebufferRenderbuffer(v[0].i, v[1].i, v[2].i, v[3].u);
-        if (fine(c) && v[1].i == GL_COLOR_ATTACHMENT0 && c->framebuffer < NAMES)
-            c->attached[c->framebuffer].name = v[3].u, c->attached[c->framebuffer].texture = false;
         return;
     case C_FB_TEXTURE:
         if (!c->framebuffer)
             return fail(c, GL_INVALID_OPERATION);
-        if (v[4].i < 0 || v[4].i >= LEVELS)
-            return fail(c, GL_INVALID_VALUE);
-        fine(c);
         glFramebufferTexture2D(v[0].i, v[1].i, v[2].i, v[3].u, v[4].i);
-        if (fine(c) && c->framebuffer < NAMES)
-            c->attached[c->framebuffer].name = v[3].u, c->attached[c->framebuffer].level = (u8)v[4].i, c->attached[c->framebuffer].texture = true;
         return;
     case C_FRONT: glFrontFace(v[0].i); return;
-    case C_MIPMAP: {
-        fine(c);
-        glGenerateMipmap(v[0].i);
-        u32 t = c->bound[c->unit];
-        if (fine(c) && t < NAMES)
-            for (int i = 1; i < LEVELS; i++)
-                c->wide[t][i] = c->wide[t][i - 1] > 1 ? c->wide[t][i - 1] / 2 : c->wide[t][i - 1];
-        return;
-    }
+    case C_MIPMAP: glGenerateMipmap(v[0].i); return;
     case C_LINE: glLineWidth(v[0].f); return;
     case C_LINK: glLinkProgram(v[0].u); return;
     case C_STORE:                /* for upload() */
@@ -361,10 +455,7 @@ static void one(context_t *c, int op, const value_t *v)
     case C_OFFSET: glPolygonOffset(v[0].f, v[1].f); return;
     case C_STORAGE: {
         int f = v[1].i == 0x8056 || v[1].i == 0x8057 ? GL_RGBA8 : v[1].i;    /* 4444 and 5551: more is allowed */
-        fine(c);
         glRenderbufferStorage(v[0].i, f, v[2].i, v[3].i);
-        if (fine(c) && c->renderbuffer < NAMES)
-            c->rb_wide[c->renderbuffer] = (u16)v[2].i;
         return;
     }
     case C_SCISSOR: case C_VIEWPORT:
@@ -396,6 +487,12 @@ static void one(context_t *c, int op, const value_t *v)
             return fail(c, GL_INVALID_VALUE);
         glVertexAttribPointer(v[0].u, v[1].i, v[2].i, v[3].i != 0, v[4].i, (const void *)(uintptr_t)v[5].u);
         return;
+    case C_ARRAYS: glBindVertexArray(v[0].u); return;
+    case C_DIVISOR: glVertexAttribDivisor(v[0].u, v[1].u); return;
+    case C_COPY: copy(c, v[0].i, v[1].i, v[2].i ? v[2].i : -1, 0, 0, v[3].i, v[4].i, v[5].i, v[6].i); return;
+    case C_COPY_PART: copy(c, v[0].i, v[1].i, 0, v[2].i, v[3].i, v[4].i, v[5].i, v[6].i, v[7].i); return;
+    case C_COVERAGE: glSampleCoverage(v[0].f, v[1].i != 0); return;
+    case C_HINT: glHint(v[0].i, v[1].i); return;
     }
 }
 
@@ -413,7 +510,7 @@ static int run(context_t *c, const char *s, size_t n)
         memcpy(v, s + 4 * i, 4 * k);
         i += k;
         if (op == C_UNIFORM) {   /* where, what, how many; the numbers */
-            size_t each = v[1].u == 5 ? 1 : v[1].u;
+            size_t each = numbers_of(v[1].u);
             if (!each || each > 16 || v[2].u > 2048 / each || each * v[2].u > n - i)
                 break;
             memcpy(v + 3, s + 4 * i, 4 * each * v[2].u);
@@ -422,7 +519,7 @@ static int run(context_t *c, const char *s, size_t n)
             continue;
         }
         one(c, (int)op, v);
-        if ((op == C_DRAW || op == C_ELEMENTS || op == C_COMPILE || op == C_LINK || op == C_MIPMAP) && web_js_poll())
+        if ((op == C_DRAW || op == C_ELEMENTS || op == C_DRAW_ALL || op == C_ELEMENTS_ALL || op == C_COPY || op == C_COPY_PART || op == C_COMPILE || op == C_LINK || op == C_MIPMAP) && web_js_poll())
             break;
     }
     return c->drawn;
@@ -519,12 +616,8 @@ static void upload(context_t *c, bool part, const i32 *v, const u8 *s, size_t n,
     const void *from = own ? own : given ? s : NULL;
     if (part)
         glTexSubImage2D(target, level, x, y, w, h, as, as_type, from);
-    else {
-        fine(c);
+    else
         glTexImage2D(target, level, as, w, h, 0, as, as_type, from);
-        if (fine(c) && c->bound[c->unit] < NAMES)
-            c->wide[c->bound[c->unit]][level] = (u16)w;    /* level: it worked */
-    }
     cz_free(own);
 }
 
@@ -569,12 +662,73 @@ static u32 create(int kind)
     case K_FRAMEBUFFER: glGenFramebuffers(1, &name); break;
     case K_RENDERBUFFER: glGenRenderbuffers(1, &name); break;
     case K_PROGRAM: name = glCreateProgram(); break;
+    case K_ARRAYS: glGenVertexArrays(1, &name); break;
     }
     return name;
 }
 
-static void ask(context_t *c, int what, i32 id, const char *s, size_t sn, i32 more, web_reply_t *out)
+static bool known(int kind, u32 name)
 {
+    switch (kind) {
+    case K_BUFFER: return glIsBuffer(name);
+    case K_TEXTURE: return glIsTexture(name);
+    case K_FRAMEBUFFER: return glIsFramebuffer(name);
+    case K_RENDERBUFFER: return glIsRenderbuffer(name);
+    case K_PROGRAM: return glIsProgram(name);
+    case K_SHADER: return glIsShader(name);
+    case K_ARRAYS: return glIsVertexArray(name);
+    }
+    return false;
+}
+
+/* The value of a uniform: its type and its numbers, as text. */
+static void value(u32 program, int at, web_reply_t *out)
+{
+    out->kind = WEB_NOTHING;
+    char name[128];
+    int k, count = 0;
+    u32 type = 0;
+    int all = 0;
+    glGetProgramiv(program, GL_ACTIVE_UNIFORMS, &all);
+    for (int i = 0; i < all; i++) {
+        glGetActiveUniform(program, (u32)i, sizeof name, &k, &count, &type, name);
+        int first = glGetUniformLocation(program, name);
+        if (first >= 0 && at >= first && at < first + count)
+            break;
+        type = 0;
+    }
+    if (!type)
+        return;
+    float f[16] = {0};
+    i32 v[4] = {0};
+    int n = 0;
+    switch (type) {
+    case GL_FLOAT: n = 1; break;
+    case GL_FLOAT_VEC2: n = 2; break;
+    case GL_FLOAT_VEC3: n = 3; break;
+    case GL_FLOAT_VEC4: case GL_FLOAT_MAT2: n = 4; break;
+    case GL_FLOAT_MAT3: n = 9; break;
+    case GL_FLOAT_MAT4: n = 16; break;
+    }
+    if (!room(320))
+        return;
+    int l = snprintf(G.text, 320, "%u", (unsigned)type);
+    if (n) {
+        glGetUniformfv(program, at, f);
+        for (int i = 0; i < n; i++)
+            l += snprintf(G.text + l, 320 - (size_t)l, " %.9g", (double)f[i]);
+    } else {
+        glGetUniformiv(program, at, v);
+        n = type == GL_INT_VEC2 ? 2 : type == GL_INT_VEC3 ? 3 : type == GL_INT_VEC4 ? 4 : 1;
+        for (int i = 0; i < n; i++)
+            l += snprintf(G.text + l, 320 - (size_t)l, " %d", v[i]);
+    }
+    say(out);
+}
+
+static void ask(context_t *c, int what, i32 id, const char *s, size_t sn, const i32 *two, web_reply_t *out)
+{
+    i32 more = two[0];
     char name[128];
     int k = 0;
     if (what == ASK_UNIFORM || what == ASK_ATTRIB || what == ASK_BIND_ATTRIB) {
@@ -588,7 +742,8 @@ static void ask(context_t *c, int what, i32 id, const char *s, size_t sn, i32 mo
     case ASK_ERROR:
         k = c->error;
         c->error = 0;
-        out->number = k ? k : glGetError();
+        if (!k) fine(c), k = c->error, c->error = 0;
+        out->number = k;
         return;
     case ASK_CREATE: out->number = create(id); return;
     case ASK_SHADER:
@@ -637,8 +792,6 @@ static void ask(context_t *c, int what, i32 id, const char *s, size_t sn, i32 mo
     }
     case ASK_STATUS:
         out->number = glCheckFramebufferStatus(id);
-        if (out->number == GL_FRAMEBUFFER_COMPLETE && !target_fits(c))
-            out->number = GL_FRAMEBUFFER_UNSUPPORTED;
         return;
     case ASK_INTEGERS: case ASK_FLOATS: {
         i32 v[16] = {0};
@@ -656,6 +809,37 @@ static void ask(context_t *c, int what, i32 id, const char *s, size_t sn, i32 mo
     }
     case ASK_ENABLED: out->number = glIsEnabled(id); return;
     case ASK_LOST: out->number = cz_gl_context_lost(c->gl); return;
+    case ASK_IS: out->number = known(id, (u32)more); return;
+    case ASK_BUFFER: glGetBufferParameteriv(id, more, &k); out->number = k; return;
+    case ASK_ATTACHMENT: glGetFramebufferAttachmentParameteriv(id, more, two[1], &k); out->number = k; return;
+    case ASK_RENDERBUFFER: glGetRenderbufferParameteriv(id, more, &k); out->number = k; return;
+    case ASK_PARAMETER: glGetTexParameteriv(id, more, &k); out->number = k; return;
+    case ASK_VERTEX: glGetVertexAttribiv((u32)id, more, &k); out->number = k; return;
+    case ASK_OFFSET: {
+        void *p = NULL;
+        glGetVertexAttribPointerv((u32)id, more, &p);
+        out->number = (i32)(uintptr_t)p;
+        return;
+    }
+    case ASK_VERTEX_NOW: {
+        float f[4] = {0};
+        glGetVertexAttribfv((u32)id, GL_CURRENT_VERTEX_ATTRIB, f);
+        if (!room(80))
+            return;
+        snprintf(G.text, 80, "%.9g %.9g %.9g %.9g", (double)f[0], (double)f[1], (double)f[2], (double)f[3]);
+        say(out);
+        return;
+    }
+    case ASK_ATTACHED: {
+        u32 v[2] = {0};
+        glGetAttachedShaders((u32)id, 2, &k, v);
+        if (!room(32))
+            return;
+        if (k) snprintf(G.text, 32, k > 1 ? "%u %u" : "%u", (unsigned)v[0], (unsigned)v[1]);
+        say(out);
+        return;
+    }
+    case ASK_VALUE: value((u32)id, more, out); return;
     }
 }
 
@@ -668,70 +852,76 @@ static void read(context_t *c, const i32 *v, web_reply_t *out)
         return;
     if (w > 4096 || h > 4096 || w * h > SIDE * SIDE || !room((size_t)w * (size_t)h * 4))
         return fail(c, GL_OUT_OF_MEMORY);
-    glPixelStorei(GL_PACK_ALIGNMENT, 4);
-    if (c->framebuffer || (c->w == c->cw && c->h == c->ch))
-        glReadPixels(x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, G.text);
-    else {
-        u32 *all = cz_calloc((size_t)c->w * (size_t)c->h, 4), *to = (u32 *)G.text;
-        if (!all)
-            return fail(c, GL_OUT_OF_MEMORY);
-        glReadPixels(0, 0, c->w, c->h, GL_RGBA, GL_UNSIGNED_BYTE, all);
-        for (int j = 0; j < h; j++) {
-            i64 row = (i64)y + j;
-            if (row < 0 || row >= c->ch)
-                continue;
-            const u32 *from = all + up(c, row) * c->w;
-            for (int i = 0; i < w; i++)
-                if ((i64)x + i >= 0 && (i64)x + i < c->cw)
-                    to[j * w + i] = from[across(c, (i64)x + i)];
-        }
-        cz_free(all);
-    }
+    if (!pixels(c, x, y, w, h, (u32 *)G.text))
+        return fail(c, GL_OUT_OF_MEMORY);
     out->kind = WEB_TEXT;
     out->text = G.text;
     out->len = (size_t)w * (size_t)h * 4;
+}
+
+/* A row for the page: c->w pixels become c->page_w.  px has room for one more. */
+static void fit(const context_t *c, u32 *to, u32 *px)
+{
+    if (c->page_w == c->w) {
+        memcpy(to, px, (size_t)c->w * 4);
+        return;
+    }
+    px[c->w] = px[c->w - 1];
+    const u32 M = 0xff00ff, step = ((u32)c->w << 16) / (u32)c->page_w;
+    for (u32 x = 0, at = (step - 0x10000) / 2; x < (u32)c->page_w; x++, at += step) {
+        u32 a = px[at >> 16], b = px[(at >> 16) + 1], k = at >> 8 & 255;
+        *to++ = (((a & M) * (256 - k) + (b & M) * k) >> 8 & M) | (((a >> 8 & M) * (256 - k) + (b >> 8 & M) * k) & ~M);
+    }
+}
+
+/* The page wants colours multiplied with alpha, and none above it. */
+static void tame(const context_t *c, u32 *px)
+{
+    for (int x = 0; x < c->w; x++) {
+        u32 p = px[x], a = p >> 24;
+        if (a == 255)
+            continue;
+        u32 r = p & 255, g = p >> 8 & 255, b = p >> 16 & 255;
+        if (c->straight)
+            r = (r * a + 127) / 255, g = (g * a + 127) / 255, b = (b * a + 127) / 255;
+        px[x] = a << 24 | CZ_MIN(b, a) << 16 | CZ_MIN(g, a) << 8 | CZ_MIN(r, a);
+    }
 }
 
 /* The end of a turn: what has been drawn becomes the picture of the canvas. */
 static void show(context_t *c, i32 node)
 {
     end_frame(c);
+    fine(c);                     /* for the log, if the page does not ask */
     if (!c->drawn)
         return;
     c->drawn = false;
-    const u16 *from = cz_gl_output(c->gl);
-    if (!from)
+    const u16 *from = c->alpha ? NULL : cz_gl_output(c->gl);
+    const u8 *from4 = c->alpha ? cz_gl_output_rgba(c->gl) : NULL;
+    if (!from && !from4)
         return;
     u64 t = cz_time_us();
     web_prof_at(WEB_AT_COPY);
-    size_t n = (size_t)c->page_w * (size_t)c->h;
-    u32 *to = c->rgba;
-    u32 step = ((u32)c->w << 16) / (u32)c->page_w;
-    for (int y = 0; y < c->h; y++, from += c->w) {
-        u16 line[CZ_LCD_WIDTH];  /* the target is not in the cache: pixel by pixel it takes several times as long */
-        u32 px[CZ_LCD_WIDTH + 1];
-        memcpy(line, from, (size_t)c->w * 2);
-        for (int x = 0; x < c->w; x++) {
-            u32 p = line[x], r = p >> 11, g = p >> 5 & 63, b = p & 31;
-            px[x] = 0xff000000u | (b << 3 | b >> 2) << 16 | (g << 2 | g >> 4) << 8 | (r << 3 | r >> 2);
+    for (int y = 0; y < c->h; y++) {
+        u32 px[TARGET + 1];
+        if (from4) {
+            memcpy(px, from4 + (size_t)y * (size_t)c->w * 4, (size_t)c->w * 4);
+            tame(c, px);
+        } else {
+            u16 line[TARGET];    /* the target is not in the cache: pixel by pixel it takes several times as long */
+            memcpy(line, from + (size_t)y * (size_t)c->w, (size_t)c->w * 2);
+            for (int x = 0; x < c->w; x++) {
+                u32 p = line[x], r = p >> 11, g = p >> 5 & 63, b = p & 31;
+                px[x] = 0xff000000u | (b << 3 | b >> 2) << 16 | (g << 2 | g >> 4) << 8 | (r << 3 | r >> 2);
+            }
         }
-        if (c->page_w == c->w) {
-            memcpy(to, px, (size_t)c->w * 4);
-            to += c->w;
-            continue;
-        }
-        px[c->w] = px[c->w - 1];
-        for (u32 x = 0, at = (step - 0x10000) / 2; x < (u32)c->page_w; x++, at += step) {
-            u32 a = px[at >> 16], b = px[(at >> 16) + 1], k = at >> 8 & 255;
-            *to++ = 0xff000000u | (((a & 0xff00ff) * (256 - k) + (b & 0xff00ff) * k) >> 8 & 0xff00ff) |
-                    (((a & 0xff00) * (256 - k) + (b & 0xff00) * k) >> 8 & 0xff00);
-        }
+        fit(c, c->rgba + (size_t)y * (size_t)c->page_w, px);
     }
     char at[64];
     int l = snprintf(at, sizeof at, "%d %d 0 0 %d %d 0 0", c->page_w, c->h, c->page_w, c->h);
     web_reply_t out;
     web_prof_at(WEB_AT_PUT);
-    web_js_host(WEB_DOM_PUT, (i32[]){node, 0, 0}, (const char *)c->rgba, n * 4, at, (size_t)l, &out);
+    web_js_host(WEB_DOM_PUT, (i32[]){node, 1, 0}, (const char *)c->rgba, (size_t)c->page_w * (size_t)c->h * 4, at, (size_t)l, &out);
     c->show_us += cz_time_us() - t;
 }
 
@@ -747,14 +937,15 @@ static int start(const i32 *a, const char *s, size_t sn)
         i++;
     if (a[0] == 0)               /* could there be one? */
         return i < CONTEXTS ? 0 : -1;
-    if (i == CONTEXTS || a[0] < 0 || a[1] <= 0 || a[0] > CZ_LCD_WIDTH || a[1] > CZ_LCD_HEIGHT || more[0] <= 0 || more[1] <= 0)
+    if (i == CONTEXTS || a[0] < 0 || a[1] <= 0 || a[0] > TARGET || a[1] > TARGET || more[0] <= 0 || more[1] <= 0)
         return -1;
     context_t *c = &G.c[i];
     memset(c, 0, sizeof *c);
     c->page_w = a[0];
     c->rgba = cz_malloc((size_t)a[0] * (size_t)a[1] * 4);
     c->w = (a[0] + WIDE - 1) / WIDE * WIDE, c->h = a[1];
-    c->gl = c->rgba ? cz_gl_create(c->w, c->h) : NULL;
+    c->keep = a[2] & 1, c->alpha = a[2] & 2, c->straight = a[2] & 4;
+    c->gl = !c->rgba ? NULL : c->alpha ? cz_gl_create_rgba(c->w, c->h) : cz_gl_create(c->w, c->h);
     if (!c->gl) {
         cz_free(c->rgba);
         c->rgba = NULL;
@@ -763,7 +954,6 @@ static int start(const i32 *a, const char *s, size_t sn)
     cz_gl_set_limits(c->gl, PAYLOAD, OBJECTS);
     cz_gl_buffers_only(c->gl);
     c->cw = more[0], c->ch = more[1];
-    c->keep = a[2] != 0;
     c->viewport[2] = c->box[2] = c->cw;
     c->viewport[3] = c->box[3] = c->ch;
     c->depth = 1;
@@ -777,6 +967,33 @@ static int start(const i32 *a, const char *s, size_t sn)
     glDepthFunc(GL_LESS);
     clear_all(c);
     return i;
+}
+
+/* The canvas has another size: a target for it, empty.  False: the old one stays, and is stretched. */
+static bool resize(context_t *c, const i32 *v)
+{
+    c->cw = CZ_MAX(1, v[0]), c->ch = CZ_MAX(1, v[1]);
+    int w = (v[2] + WIDE - 1) / WIDE * WIDE;
+    bool other = v[2] > 0 && v[3] > 0 && v[2] <= TARGET && v[3] <= TARGET;
+    end_frame(c);
+    if (other) {
+        u32 *rgba = cz_malloc((size_t)v[2] * (size_t)v[3] * 4);
+        other = rgba && !cz_gl_resize(c->gl, w, v[3]);
+        if (other) {
+            cz_free(c->rgba);
+            c->rgba = rgba;
+            c->page_w = v[2], c->w = w, c->h = v[3];
+        } else
+            cz_free(rgba);
+    }
+    place(c, c->viewport, glViewport);
+    place(c, c->box, glScissor);
+    u32 f = c->framebuffer;
+    if (f) glBindFramebuffer(GL_FRAMEBUFFER, c->framebuffer = 0);
+    if (begin_frame(c, 0))
+        clear_all(c);
+    if (f) glBindFramebuffer(GL_FRAMEBUFFER, c->framebuffer = f);
+    return other;
 }
 
 void web_gl_call(i32 op, const i32 *a, const char *s, size_t sn, const char *t, size_t tn, web_reply_t *out)
@@ -796,16 +1013,14 @@ void web_gl_call(i32 op, const i32 *a, const char *s, size_t sn, const char *t, 
     switch (op) {
     case WEB_GL_RUN: out->number = run(c, s, sn); break;
     case WEB_GL_DATA: numbers(t, tn, v, 8); data(c, a[1], a[2] != 0, s, sn, v); break;
-    case WEB_GL_ASK: numbers(t, tn, v, 1); ask(c, a[1], a[2], s, sn, v[0], out); return;
+    case WEB_GL_ASK: numbers(t, tn, v, 2); ask(c, a[1], a[2], s, sn, v, out); return;
     case WEB_GL_READ: numbers(t, tn, v, 4); read(c, v, out); return;
     case WEB_GL_SHOW:
-        if (a[2] > 0) {          /* the canvas has another size now; the target stays and is stretched */
-            numbers(t, tn, v, 2);
-            c->cw = CZ_MAX(1, v[0]), c->ch = CZ_MAX(1, v[1]);
-            place(c, c->viewport, glViewport);
-            place(c, c->box, glScissor);
-            begin_frame(c, 0);
-            clear_all(c);
+        if (a[2] > 0) {          /* the canvas has another size now; it is shown when the page has made room for it */
+            numbers(t, tn, v, 4);
+            out->number = resize(c, v);
+            web_prof_at(WEB_AT_GL_END);
+            return;
         }
         show(c, a[1]);
         web_prof_at(WEB_AT_GL_END);

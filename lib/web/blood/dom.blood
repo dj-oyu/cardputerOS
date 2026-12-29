@@ -32,7 +32,7 @@ const DOM_PAINT: u32 = 24    // commands s (numbers) with the texts t; 1: the pa
 const DOM_MEASURE: u32 = 25  // text s
 const DOM_HIT: u32 = 26      // is the point s in the path (b = 1: the Path2D); c: 1 even-odd, 2 in its stroke
 const DOM_PIXELS: u32 = 27   // "x y w h" as bytes, or b = 1: all as PNG
-const DOM_PUT: u32 = 28      // the pixels s; t: "w h" of s, "x y w h" of the part of it, and "x y" where s goes
+const DOM_PUT: u32 = 28      // the pixels s, multiplied with alpha if b is 1; t: "w h" of s, "x y w h" of the part of it, and "x y" where s goes
 const DOM_PICTURE: u32 = 29  // the file s becomes the picture of <img> a; b = 1: scripts may read it
 const DOM_COLOR: u32 = 30    // "r g b a" of the CSS colour s
 const DOM_FONT: u32 = 31     // the CSS font s, tidied
