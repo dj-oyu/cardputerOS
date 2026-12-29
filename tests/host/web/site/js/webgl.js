@@ -309,7 +309,8 @@ function shapes() {
         [...gl.getVertexAttrib(5, gl.CURRENT_VERTEX_ATTRIB)], gl.getVertexAttribOffset(0, gl.VERTEX_ATTRIB_ARRAY_POINTER)], [8, gl.STATIC_DRAW, true, true, true, 2, true, [0, 0, 0, 1], 0]);
     is("a wrong question", [gl.getBufferParameter(gl.ARRAY_BUFFER, 1), gl.getError(), gl.getError()], [null, gl.INVALID_ENUM, 0]);
     // four of one square, moved and coloured by attributes of their own
-    is("extensions", [gl.getSupportedExtensions().length, gl.getExtension("no"), gl.getExtension("angle_INSTANCED_arrays") === gl.getExtension("ANGLE_instanced_arrays")], [5, null, true]);
+    is("extensions", [["ANGLE_instanced_arrays", "WEBGL_debug_renderer_info", "EXT_blend_minmax", "OES_element_index_uint", "OES_vertex_array_object",
+        "OES_standard_derivatives", "OES_texture_float", "OES_texture_half_float"].every(k => gl.getSupportedExtensions().includes(k) && gl.getExtension(k)), gl.getExtension("no"), gl.getExtension("angle_INSTANCED_arrays") === gl.getExtension("ANGLE_instanced_arrays")], [true, null, true]);
     is("the names of the renderer", gl.getParameter(gl.getExtension("WEBGL_debug_renderer_info").UNMASKED_RENDERER_WEBGL), gl.getParameter(gl.RENDERER));
     const many = gl.getExtension("ANGLE_instanced_arrays"), sets = gl.getExtension("OES_vertex_array_object");
     const q = program(gl, "attribute vec2 pos; attribute vec2 at; attribute vec3 color; varying vec3 c; void main() { c = color; gl_Position = vec4(pos * 0.25 + at, 0.0, 1.0); }",

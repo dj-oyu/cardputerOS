@@ -865,3 +865,14 @@ def web_runaway(ctx):
         check(last < first + 2048, f"heap grows: {first} -> {last} KB")
         check(not b.g.faulted(), f"fault: {b.g.faulted()}")
     return f"heap {first} -> {last} KB"
+
+
+@test("webgl2", "web")
+def web_webgl2(ctx):
+    _scripts(ctx)
+    with _Browser(ctx, "web-webgl2") as b:
+        m0 = b.g.mark()
+        m = b.open("/webgl2.html", r"webgl2: (PASS|FAIL)|scripts end", 60)
+        check(m.group(1) == "PASS", b.g.since(m0)[-1800:])
+        b.shot("webgl2")
+        return "WebGL 2, GLSL ES 300, uint, UBO, feedback, volume, MRT readback"
