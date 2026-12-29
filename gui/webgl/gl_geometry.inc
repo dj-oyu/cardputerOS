@@ -162,12 +162,16 @@ static void stroke(clip_vertex a, clip_vertex b, bool point, float size)
 void glBegin(int mode)
 {
     if (classic_bound()) return CLASSIC(glBegin)(mode);
-    if (!outside())
-        return;
+    /* An intervening array binding only changes the source of future
+     * vertices. Keep completed screen triangles in order until a real
+     * state change, a different primitive, or an explicit drain. */
+    if (!outside_arrays()) return;
+    cz_gl_ctx_t *c = g_ctx;
+    if (c->layer_count && (mode != GL_TRIANGLES || !layer_ortho(c)))
+        layer_flush(c);
     if (!gl_valid_mode(mode))
         return gl_error(GL_INVALID_ENUM);
     int w;
-    cz_gl_ctx_t *c = g_ctx;
     if (!texture_target(c, &w, &c->target_h))
         return gl_error(GL_INVALID_FRAMEBUFFER_OPERATION);
     if (shader_bound() && !shader_graphics()) return gl_error(GL_INVALID_OPERATION);
@@ -186,7 +190,6 @@ void glBegin(int mode)
             c->layer_active = false;
             return gl_error(GL_OUT_OF_MEMORY);
         }
-        c->layer_count = 0;
     }
     c->in_begin = true;
 }
@@ -201,7 +204,10 @@ void glEnd(void)
     c->in_begin = false;
     if (c->layer_active) {
         c->layer_active = false;
-        layer_flush(c);
+        /* glEnd drops a partial primitive, not the complete ones.
+         * Client vertices have already been copied into private storage. */
+        c->layer_count -= c->count;
+        c->count = 0;
     }
 }
 static void gl_emit_clip(const float clip[4], const float rgba[4], const float uv[2], float size)
@@ -348,13 +354,21 @@ void glVertex4f(float x, float y, float z, float w)
     float uv[2] = {q ? c->texture.uv[0] / q : 0, q ? c->texture.uv[1] / q : 0};
     gl_emit_clip(clip, rgba, uv, g_ctx->size);
 }
-void glVertex2f(float x, float y)
+static __attribute__((noinline)) void vertex2_general(float x, float y)
 {
     cz_gl_ctx_t *c = cz__gl_bound();
-    if (c && c->classic) return CLASSIC(glVertex2f)(x, y);
     if (c && c->in_begin && c->layer_active) return layer_vertex(c, x, y);
+    if (c && c->classic) return CLASSIC(glVertex2f)(x, y);
     glVertex4f(x, y, 0, 1);
 }
+void glVertex2f(float x, float y)
+{
+    cz_gl_ctx_t *c = gl_hot_context();
+    if (c && c->in_begin && c->layer_active && c->layer_count < c->layer_capacity)
+        return layer_vertex_room(c, x, y);
+    vertex2_general(x, y);
+}
+
 void glVertex3f(float x, float y, float z) {
     if (classic_bound()) return CLASSIC(glVertex3f)(x, y, z);
     glVertex4f(x, y, z, 1); }
@@ -372,17 +386,45 @@ void glColor4f(float r, float g, float b, float a)
         memcpy(g_ctx->cur_color, v, sizeof v);
     }
 }
-void glColor4ub(u8 r, u8 g, u8 b, u8 a) { glColor4f(r / 255.f, g / 255.f, b / 255.f, a / 255.f); }
-void glColor3ub(u8 r, u8 g, u8 b)
+/* Fold each division at compile time. Multiplying by a rounded 1/255
+ * instead changes some colours by one float ULP before RGB565 packing. */
+#define UNORM4(i) (i)/255.f, ((i)+1)/255.f, ((i)+2)/255.f, ((i)+3)/255.f
+#define UNORM16(i) UNORM4(i), UNORM4((i)+4), UNORM4((i)+8), UNORM4((i)+12)
+static const float color_byte[256] = {
+    UNORM16(0),   UNORM16(16),  UNORM16(32),  UNORM16(48),
+    UNORM16(64),  UNORM16(80),  UNORM16(96),  UNORM16(112),
+    UNORM16(128), UNORM16(144), UNORM16(160), UNORM16(176),
+    UNORM16(192), UNORM16(208), UNORM16(224), UNORM16(240),
+};
+#undef UNORM16
+#undef UNORM4
+
+void glColor4ub(u8 r, u8 g, u8 b, u8 a)
+{
+    glColor4f(color_byte[r], color_byte[g], color_byte[b], color_byte[a]);
+}
+static inline void set_rgb(cz_gl_ctx_t *c, u8 r, u8 g, u8 b)
+{
+    c->cur_color[0] = color_byte[r];
+    c->cur_color[1] = color_byte[g];
+    c->cur_color[2] = color_byte[b];
+    c->cur_color[3] = 1.f;
+}
+static __attribute__((noinline)) void color3_general(u8 r, u8 g, u8 b)
 {
     cz_gl_ctx_t *c = cz__gl_bound();
     if (!c) return;
     if (c->classic) return CLASSIC(glColor3ub)(r, g, b);
-    c->cur_color[0] = r / 255.f;
-    c->cur_color[1] = g / 255.f;
-    c->cur_color[2] = b / 255.f;
-    c->cur_color[3] = 1.f;
+    set_rgb(c, r, g, b);
 }
+
+void glColor3ub(u8 r, u8 g, u8 b)
+{
+    cz_gl_ctx_t *c = gl_hot_context();
+    if (c && !c->classic) return set_rgb(c, r, g, b);
+    color3_general(r, g, b);
+}
+
 void glColor3f(float r, float g, float b) {
     if (classic_bound()) return CLASSIC(glColor3f)(r, g, b);
     glColor4f(r, g, b, 1); }

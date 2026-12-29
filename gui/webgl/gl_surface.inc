@@ -97,6 +97,8 @@ void glInvalidateFramebuffer(GLenum target, GLsizei count, const GLenum *attachm
     /* FBOs have CPU-backed attachments. Do not change draw state when
      * invalidating a different read surface. Validate every enum first. */
     if (fbo || c->texture.framebuffer || c->classic || c->failure) return;
+    /* This queue writes only color and never has shader side effects. */
+    if (color && c->layer_count) c->layer_count = 0;
     if (color && c->batch_count && (!c->depth_test || depth)) {
         /* Only side-effect-free linked RGB565 triangles enter this queue.
          * Every attachment they write is dead, so skip the entire pass. */

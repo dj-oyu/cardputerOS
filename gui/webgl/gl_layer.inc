@@ -24,6 +24,9 @@ static bool layer_ortho(cz_gl_ctx_t *c)
         if (mv[i] != (i % 5 == 0 ? 1.f : 0.f) || pr[i] != ortho[i])
             return false;
     c->layer_top = top;
+    c->layer_origin = (float)top;
+    c->layer_center[0] = c->w * 8.f;
+    c->layer_center[1] = (c->h + 2*top) * 8.f;
     c->layer_ready = true;
     return true;
 }
@@ -57,77 +60,118 @@ static inline bool layer_reject(const cz_gl_ctx_t *c, float x, float y)
            ((double)b[1] - a[1]) * ((double)x - a[0]);
 }
 
-static inline void layer_vertex(cz_gl_ctx_t *c, float x, float y)
+/* VC4 truncates centred positions toward zero. Aim a quarter subpixel
+ * inside the desired interval. Convert two points together and share the
+ * centre with the third. The input coordinates are already in sixteenths. */
+#if defined(__aarch64__) && defined(__ARM_NEON)
+static inline void layer_pack(float *dst, float32x4_t ab, float32x2_t d,
+                              float32x2_t centre, const float *ca, const float *cb, const float *cd)
 {
-    if (c->layer_count == LAYER_CAPACITY) layer_flush(c);
+    ab = vsubq_f32(ab, vcombine_f32(centre, centre));
+    d = vsub_f32(d, centre);
+    ab = vaddq_f32(ab, vbslq_f32(vcltzq_f32(ab), vdupq_n_f32(-.25f), vdupq_n_f32(.25f)));
+    d = vadd_f32(d, vbsl_f32(vcltz_f32(d), vdup_n_f32(-.25f), vdup_n_f32(.25f)));
+    vst1q_f32(dst, vcombine_f32(vget_low_f32(ab), vld1_f32(ca)));
+    dst[4] = ca[2];
+    vst1q_f32(dst+5, vcombine_f32(vget_high_f32(ab), vld1_f32(cb)));
+    dst[9] = cb[2];
+    vst1q_f32(dst+10, vcombine_f32(d, vld1_f32(cd)));
+    dst[14] = cd[2];
+}
+#else
+static inline void layer_pack_one(float *dst, float x, float y, const float *color)
+{
+    dst[0] = x + (x < 0 ? -.25f : .25f);
+    dst[1] = y + (y < 0 ? -.25f : .25f);
+    __builtin_memcpy(dst+2, color, 3*sizeof(float));
+}
+#endif
+
+/* The caller has reserved space for a complete primitive. */
+static inline void layer_vertex_room(cz_gl_ctx_t *c, float x, float y)
+{
     if (c->failure) return;
-    y -= c->layer_top;
-    unsigned i = c->layer_count, k = i % 3;
+    y -= c->layer_origin;
+    unsigned i = c->layer_count, k = c->count;
     if (k < 2) {
         c->layer_xy[k][0] = x;
         c->layer_xy[k][1] = y;
         /* A later homogeneous vertex may need the general clipper. */
-        memcpy(c->assembly[k].rgba, c->cur_color, sizeof c->cur_color);
-    } else if (layer_reject(c, x, y)) {
-        c->layer_count -= 2;
+        __builtin_memcpy(c->assembly[k].rgba, c->cur_color, sizeof c->cur_color);
+        c->count = k + 1;
+        c->layer_count = i + 1;
         return;
     }
-    /* VC4 truncates centred screen positions toward zero. Aim a quarter
-     * subpixel inside the chosen interval to absorb reciprocal error. */
-    float *dst = c->layer_stream + i * LAYER_WORDS;
+    c->count = 0;
+    if (layer_reject(c, x, y)) {
+        c->layer_count = i - 2;
+        return;
+    }
+    float *dst = c->layer_stream + (i - 2) * LAYER_WORDS;
 #if defined(__aarch64__) && defined(__ARM_NEON)
-    float32x2_t xy = {x, y};
-    xy = vrnda_f32(vmul_n_f32(xy, 16.f));
-    xy = vsub_f32(xy, (float32x2_t){c->w * 8.f, c->h * 8.f});
-    float32x2_t bias = vbsl_f32(vclt_f32(xy, vdup_n_f32(0)),
-                                vdup_n_f32(-.25f), vdup_n_f32(.25f));
-    vst1q_f32(dst, vcombine_f32(vadd_f32(xy, bias), vld1_f32(c->cur_color)));
+    float32x4_t ab;
+    __builtin_memcpy(&ab, c->layer_xy, sizeof ab);
+    layer_pack(dst, vrndaq_f32(vmulq_n_f32(ab, 16.f)),
+               vrnda_f32(vmul_n_f32((float32x2_t){x,y}, 16.f)),
+               (float32x2_t){c->w*8.f, c->h*8.f},
+               c->assembly[0].rgba, c->assembly[1].rgba, c->cur_color);
 #else
-    float u = roundf(x * 16.f) - c->w * 8.f, v = roundf(y * 16.f) - c->h * 8.f;
-    dst[0] = u + (u < 0 ? -.25f : .25f);
-    dst[1] = v + (v < 0 ? -.25f : .25f);
-    dst[2] = c->cur_color[0];
-    dst[3] = c->cur_color[1];
+    for (int j = 0; j < 2; ++j)
+        layer_pack_one(dst+j*LAYER_WORDS, roundf(c->layer_xy[j][0]*16.f) - c->w*8.f,
+                       roundf(c->layer_xy[j][1]*16.f) - c->h*8.f, c->assembly[j].rgba);
+    layer_pack_one(dst+2*LAYER_WORDS, roundf(x*16.f) - c->w*8.f, roundf(y*16.f) - c->h*8.f,
+                   c->cur_color);
 #endif
-    dst[4] = c->cur_color[2];
     c->layer_count = i + 1;
 }
 
-/* Consume client arrays immediately. Only surviving triangles occupy stream
- * space. Small memcpy loads allow byte-aligned indices and vertex data. */
-static void layer_indexed(cz_gl_ctx_t *c, const void *base, const void *indices)
+static void layer_vertex(cz_gl_ctx_t *c, float x, float y)
 {
-    i32 p[3][2];
-    for (int i = 0; i < 3; ++i) {
-        u16 index;
-        __builtin_memcpy(&index, (const u8 *)indices + i*2, 2);
-        __builtin_memcpy(p[i], (const u8 *)base + (size_t)index*8, 8);
-    }
+    if (c->layer_count == c->layer_capacity) layer_make_room(c);
+    layer_vertex_room(c, x, y);
+}
+
+/* Each pair and index can start on any byte. Keep three independent loads
+ * so the compiler can use registers instead of materialising a local array. */
+typedef struct { i32 x, y; } layer_point;
+static inline layer_point layer_load(const void *base, const u8 *at)
+{
+    u16 index;
+    layer_point p;
+    __builtin_memcpy(&index, at, sizeof index);
+    __builtin_memcpy(&p, (const u8 *)base + (size_t)index*sizeof p, sizeof p);
+    return p;
+}
+
+static inline void layer_indexed(cz_gl_ctx_t *c, const void *base, const void *indices)
+{
+    layer_point a = layer_load(base, indices);
+    layer_point b = layer_load(base, (const u8 *)indices + 2);
+    layer_point d = layer_load(base, (const u8 *)indices + 4);
+    /* Unsigned products preserve equality even for full-range GL_INT input. */
+    i64 dx = (i64)b.x - a.x, dy = (i64)b.y - a.y;
+    if ((u64)dx * ((i64)d.y-a.y) == (u64)dy * ((i64)d.x-a.x)) return;
     int top = c->layer_top, bottom = top + c->h;
-    if ((p[0][0] < 0 && p[1][0] < 0 && p[2][0] < 0) ||
-        (p[0][0] >= c->w && p[1][0] >= c->w && p[2][0] >= c->w) ||
-        (p[0][1] < top && p[1][1] < top && p[2][1] < top) ||
-        (p[0][1] >= bottom && p[1][1] >= bottom && p[2][1] >= bottom)) return;
-    i64 dx = (i64)p[1][0] - p[0][0], dy = (i64)p[1][1] - p[0][1];
-    if ((u64)dx * ((i64)p[2][1]-p[0][1]) == (u64)dy * ((i64)p[2][0]-p[0][0])) return;
-    if (c->layer_count == LAYER_CAPACITY) layer_flush(c);
+    if ((a.x < 0 && b.x < 0 && d.x < 0) ||
+        (a.x >= c->w && b.x >= c->w && d.x >= c->w) ||
+        (a.y < top && b.y < top && d.y < top) ||
+        (a.y >= bottom && b.y >= bottom && d.y >= bottom)) return;
     if (c->failure) return;
     float *dst = c->layer_stream + c->layer_count * LAYER_WORDS;
-    for (int i = 0; i < 3; ++i, dst += LAYER_WORDS) {
 #if defined(__aarch64__) && defined(__ARM_NEON)
-        float32x2_t xy = vcvt_f32_s32(vld1_s32(p[i]));
-        xy = vsub_f32(vmul_n_f32(xy, 16.f), (float32x2_t){c->w * 8.f, (c->h+2*top) * 8.f});
-        float32x2_t bias = vbsl_f32(vclt_f32(xy, vdup_n_f32(0)),
-                                    vdup_n_f32(-.25f), vdup_n_f32(.25f));
-        vst1q_f32(dst, vcombine_f32(vadd_f32(xy, bias), vld1_f32(c->cur_color)));
+    int32x2_t va, vb, vd;
+    __builtin_memcpy(&va, &a, 8);
+    __builtin_memcpy(&vb, &b, 8);
+    __builtin_memcpy(&vd, &d, 8);
+    layer_pack(dst, vmulq_n_f32(vcvtq_f32_s32(vcombine_s32(va, vb)), 16.f),
+               vmul_n_f32(vcvt_f32_s32(vd), 16.f),
+               vld1_f32(c->layer_center),
+               c->cur_color, c->cur_color, c->cur_color);
 #else
-        float x = p[i][0]*16.f - c->w*8.f, y = p[i][1]*16.f - (c->h+2*top)*8.f;
-        dst[0] = x + (x < 0 ? -.25f : .25f);
-        dst[1] = y + (y < 0 ? -.25f : .25f);
-        dst[2] = c->cur_color[0];
-        dst[3] = c->cur_color[1];
+    float cx = c->layer_center[0], cy = c->layer_center[1];
+    layer_pack_one(dst, a.x*16.f - cx, a.y*16.f - cy, c->cur_color);
+    layer_pack_one(dst+LAYER_WORDS, b.x*16.f - cx, b.y*16.f - cy, c->cur_color);
+    layer_pack_one(dst+2*LAYER_WORDS, d.x*16.f - cx, d.y*16.f - cy, c->cur_color);
 #endif
-        dst[4] = c->cur_color[2];
-    }
     c->layer_count += 3;
 }

@@ -35,6 +35,23 @@ cz_gl_ctx_t *cz__gl_bound(void)
     }
     return NULL;
 }
+/* Most draws use the head of the live list. Never cache a context across
+ * destruction, thread switches or asynchronous ownership changes. */
+static inline cz_gl_ctx_t *gl_hot_context(void)
+{
+    cz_gl_ctx_t *c = contexts;
+#if defined(CZ_USER_LIB) && defined(__aarch64__)
+    /* libcz stores the running thread here (see ucz_core.c). */
+    cz_thread_t *self;
+    __asm__ volatile("mrs %0, tpidr_el0" : "=r"(self));
+#else
+    cz_thread_t *self = cz_thread_self();
+#endif
+    /* A miss must tail-call the general entry point. Keeping the wait
+     * path out of line avoids saving arguments on every vertex. */
+    return c && c->binding == self && !c->worker ? c : NULL;
+}
+
 static cz_gl_ctx_t *gl_current(void)
 {
     cz_gl_ctx_t *c = cz__gl_bound();
@@ -57,11 +74,17 @@ static void flush_stream(cz_gl_ctx_t *c);
 static void layer_flush(cz_gl_ctx_t *c);
 static bool outside_arrays(void)
 {
-    if (gl_inside())
-        gl_error(GL_INVALID_OPERATION);
     cz_gl_ctx_t *c = g_ctx;
-    if (c && c->batch_count) flush_stream(c);
-    return c && !c->lost && !c->in_begin;
+    if (!c) return false;
+    if (c->in_begin) {
+        gl_error(GL_INVALID_OPERATION);
+        return false;
+    }
+    /* Both array updates and other state changes invalidate the proof
+     * that a client pointer can feed the packed layer directly. */
+    c->layer_client = NULL;
+    if (c->batch_count) flush_stream(c);
+    return !c->lost;
 }
 static bool outside(void)
 {
@@ -322,6 +345,7 @@ void glMultMatrixf(const float *m)
 }
 #include "gl_coverage.inc"
 static float *layer_map(cz_gl_ctx_t *c);
+static void layer_make_room(cz_gl_ctx_t *c);
 static bool layer_submit(cz_gl_ctx_t *c, const float *stream, unsigned count);
 #include "gl_state.inc"
 static bool shader_fragment(cz_gl_ctx_t *, unsigned, float [3], float, int, int, float, int, int, float [4]);

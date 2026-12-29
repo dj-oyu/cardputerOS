@@ -30,10 +30,9 @@ static sg_binary *layer_compile(void)
     return b;
 }
 
-static float *layer_map(cz_gl_ctx_t *c)
+static float *layer_allocate(cz_gl_ctx_t *c, unsigned capacity)
 {
-    if (c->layer_stream) return c->layer_stream;
-    size_t bytes = LAYER_CAPACITY * LAYER_WORDS * sizeof(float);
+    size_t bytes = capacity * LAYER_WORDS * sizeof(float);
     if (c->used_bytes > c->max_bytes || bytes > c->max_bytes - c->used_bytes) return NULL;
 #ifdef CZ_USER_LIB
     extern void *cz__gl_elf_stream(size_t);
@@ -45,15 +44,42 @@ static float *layer_map(cz_gl_ctx_t *c)
     return ptr;
 }
 
-static void layer_release(cz_gl_ctx_t *c)
+static float *layer_map(cz_gl_ctx_t *c)
 {
-    sg_free_binary(c->layer_private);
-    if (!c->layer_stream || c->lost) return;
+    c->layer_capacity = LAYER_CAPACITY;
+    return layer_allocate(c, c->layer_capacity);
+}
+
+static void layer_free_stream(cz_gl_ctx_t *c)
+{
 #ifdef CZ_USER_LIB
     cz_dma_free(c->layer_stream);
 #else
     cz_free(c->layer_stream);
 #endif
+    c->used_bytes -= c->layer_capacity * LAYER_WORDS * sizeof(float);
+}
+
+/* Grow once on actual overflow. The old stream is already consumed and
+ * needs no copy. Charge both allocations during the swap. If either the
+ * context budget or the process quota is tight, keep streaming as before. */
+static void layer_make_room(cz_gl_ctx_t *c)
+{
+    layer_flush(c);
+    if (c->failure || c->lost || c->layer_growth_tried) return;
+    c->layer_growth_tried = true;
+    unsigned capacity = 2 * LAYER_CAPACITY;
+    float *larger = layer_allocate(c, capacity);
+    if (!larger) return;
+    layer_free_stream(c);
+    c->layer_stream = larger;
+    c->layer_capacity = capacity;
+}
+
+static void layer_release(cz_gl_ctx_t *c)
+{
+    sg_free_binary(c->layer_private);
+    if (c->layer_stream && !c->lost) layer_free_stream(c);
 }
 
 static bool layer_submit(cz_gl_ctx_t *c, const float *stream, unsigned count)

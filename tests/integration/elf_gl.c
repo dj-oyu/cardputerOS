@@ -353,7 +353,10 @@ static int check_layer(cz_gl_ctx_t *ctx)
     u8 face[] = {0,0,0,1,0,2,0};
     glVertexPointer(2,GL_INT,8,points);
     glColor3ub(255,0,0);
-    glDrawElements(GL_TRIANGLES,3,GL_UNSIGNED_SHORT,face+1);
+    /* Cross the layer capacity with the same client layout before
+     * reusing the underlying memory for a different triangle. */
+    for (int i=0; i<4097; ++i)
+        glDrawElements(GL_TRIANGLES,3,GL_UNSIGNED_SHORT,face+1);
     for (int i=0; i<3; ++i) points[i][0] += 28;
     glVertexPointer(2,GL_INT,8,points);
     glColor3ub(0,255,0);
@@ -362,6 +365,68 @@ static int check_layer(cz_gl_ctx_t *ctx)
     if (!cz_gl_present_layer(ctx,0,34) || glGetError()) return 94;
     cz_gfx_read(0,42,64,1,row);
     if (row[8] != 0xf800 || row[36] != 0x07e0) return 95;
+
+    /* A second binding must not inherit the layer's fast vertex path,
+     * current colour or arrays. Rebind after destroying the hot context. */
+    glColor3ub(0,0,255);
+    cz_gl_ctx_t *other = cz_gl_create(64,64);
+    if (!other) return 96;
+    cz_gl_begin_frame(other);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_DEPTH_TEST);
+    glClearColor(0,0,0,0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBegin(GL_TRIANGLES);
+    glColor3ub(255,0,0);
+    glVertex2f(-.75f,-.75f);
+    glVertex2f(.75f,-.75f);
+    glVertex2f(0,.75f);
+    glEnd();
+    bool ok = cz_gl_end_frame(other,NULL) == 1 && !glGetError();
+    const u16 *out = cz_gl_output(other);
+    ok = ok && out && out[32*64+32] == 0xf800;
+    cz_gl_destroy(other);
+    cz_gl_begin_frame(ctx);
+    if (!ok) return 97;
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDrawElements(GL_TRIANGLES,3,GL_UNSIGNED_SHORT,face+1);
+    /* Change the address with identical layout, then move the projection
+     * origin without changing the address. Each draw owns its old state. */
+    int left[][2] = {{4,38},{28,38},{4,62}};
+    glVertexPointer(2,GL_INT,8,left);
+    glColor3ub(0,255,0);
+    glDrawElements(GL_TRIANGLES,3,GL_UNSIGNED_SHORT,face+1);
+    glLoadIdentity();
+    glOrtho(0,64,64,0,-1,1);
+    glColor3ub(255,0,0);
+    glDrawElements(GL_TRIANGLES,3,GL_UNSIGNED_SHORT,face+1);
+    if (cz_gl_end_frame(ctx,NULL) < 0 || glGetError()) return 98;
+    out = cz_gl_output(ctx);
+    if (!out || out[8*64+36] != 0x001f || out[8*64+8] != 0x07e0 ||
+        out[42*64+8] != 0xf800 || out[42*64+36] != 0) return 99;
+
+    /* Retained target, no pending clear. The fence must include the
+     * mixed layer queue, even when a draw ended with a stray vertex. */
+    cz_gl_begin_frame(ctx);
+    glBegin(GL_TRIANGLES);
+    glColor3ub(255,255,255);
+    glVertex2f(32,38);
+    glVertex2f(56,38);
+    glVertex2f(32,62);
+    glVertex2f(63,63);
+    glEnd();
+    glColor3ub(0,0,255);
+    glDrawElements(GL_TRIANGLES,3,GL_UNSIGNED_SHORT,face+1);
+    glBegin(GL_TRIANGLES);
+    glColor3ub(255,0,0);
+    glVertex2f(4,38);
+    glVertex2f(16,38);
+    glVertex2f(4,50);
+    glEnd();
+    if (check_marker()) return 100;
+    if (out[42*64+36] != 0xffff || out[42*64+8] != 0xf800 ||
+        out[42*64+20] != 0x001f) return 101;
+    if (cz_gl_end_frame(ctx,NULL) != 3 || glGetError()) return 102;
     return 0;
 }
 
@@ -374,6 +439,15 @@ static void elfgl_main(void *arg)
         cz_gl_destroy(ctx);
         ctx = cz_gl_create_layer(64,64);
         stage = ctx ? check_layer(ctx) : 90;
+    }
+    if (!stage && !cz_is_emulated()) {
+        /* Reserve no extra payload after creation. The original stream
+         * must remain usable across repeated overflow and fence waits. */
+        cz_gl_destroy(ctx);
+        ctx = cz_gl_create_layer(64,64);
+        if (ctx) cz_gl_set_limits(ctx, 0, ~0u);
+        stage = ctx ? check_layer(ctx) : 103;
+        if (stage) stage += 100;
     }
     int error = ctx ? glGetError() : 0;
     const char *result = !ctx ? "NO_CONTEXT" : stage ? "FAIL" : "PASS";

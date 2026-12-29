@@ -502,7 +502,12 @@ framebuffer, skipping RGB565 zero. It does not start LCD transfer. Black cannot
 represent opaque ink on this surface. Use a regular surface for opaque black.
 
 On hardware, compatible panel-sized layers with width divisible by eight use
-a private linked shader and a reusable 6,144-vertex stream (120 KiB).
+a private linked shader and an initial 6,144-vertex stream (120 KiB).
+The first overflow drains the stream and attempts a single growth to 12,288
+vertices (240 KiB). Both allocations must fit at once. On failure the layer
+keeps its original capacity. No old vertices are copied. ELF returns the old
+block to the process-local reuse pool, where the kernel still counts it
+against the process GPU quota until exit.
 Integer vertical origins are supported. With only a client GL_VERTEX_ARRAY
 enabled (two contiguous GL_INT components), glDrawElements(GL_TRIANGLES, 3,
 GL_UNSIGNED_SHORT, indices) consumes the current color and indexed positions
@@ -512,3 +517,28 @@ implementation rejects collapsed and wholly outside triangles, rounds positions
 to 1/16 pixel, and retains prior draws on overflow. Other state uses the usual
 pipeline. QEMU uses the software path. Layer creation can fail if the program
 or stream cannot be allocated. Call cz_gl_destroy after the last presentation.
+
+For frequent color, vertex and indexed draws the first live context is usable
+only if it belongs to this thread and has no worker. Other cases use the normal
+binding lookup and wait rules. Consecutive triangle draws can reuse a checked
+client layout until an array or state change. They still read the indices and
+positions on every call. Byte colors use a 1 KiB table of the original rounded
+float divisions. The immediate path waits for three vertices before writing the
+stream, preserving each vertex color and dropping rejected triangles before
+conversion. AArch64 packs the first two screen positions in one NEON vector.
+The entry points for glColor3ub, glVertex2f and glDrawElements keep context
+lookup misses and full streams on out-of-line paths. This lets the AArch64
+user library handle the common case without saving registers to the stack.
+The indexed path uses the center calculated during projection validation.
+The elfgl test crosses stream capacity for both immediate and indexed draws,
+switches contexts, changes the client pointer and moves the projection
+origin while drawing to check state isolation.
+
+For this layer path, glEnd discards incomplete triangles and keeps complete
+ones queued. Compatible immediate and indexed triangles share the stream in
+call order, including across glVertexPointer changes. A full stream, a draw
+with incompatible state, a bound output read, a flush or presentation drains
+it. A fence covers the pending layer even without a clear. Invalidating color
+can drop the queued layer, which has no depth, stencil or shader side effects.
+For large draws, the ARM damage scan stops once the prefix already spans the
+whole target in both dimensions. Otherwise it includes every vertex.

@@ -45,7 +45,7 @@ GLsync glFenceSync(GLenum condition, GLbitfield flags)
     }
     /* The direct path may have already finished everything. Only spawn
      * a worker for queued work. Keep frame acquisition until end_frame. */
-    if (!c->worker && (c->batch_count || c->nverts || c->pending_clear) &&
+    if (!c->worker && (c->batch_count || c->layer_count || c->nverts || c->pending_clear) &&
         !start_render(c, true)) {
         sync_error(c, GL_INVALID_OPERATION);
         return NULL;

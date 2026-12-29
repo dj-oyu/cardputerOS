@@ -27,7 +27,7 @@ bool cz__gl_key_rect(const u16 *src, int w, int h, u16 key,
     for (cz_gl_ctx_t *c = contexts; c; c = c->next) {
         if (c->out != src || c->classic || c->worker || c->binding != cz_thread_self() ||
             c->lost || c->failure || !c->bounded || c->external_output ||
-            c->pending_clear || c->nverts || c->batch_count ||
+            c->pending_clear || c->nverts || c->batch_count || c->layer_count ||
             c->key != key || c->w != w || c->h != h) continue;
         /* Conservative raster guard and 16-byte horizontal alignment. */
         *l = CZ_MAX(0, c->left - 1) & ~7;

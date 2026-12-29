@@ -121,9 +121,12 @@ struct cz_gl_ctx {
     /* Immediate orthographic triangles. Storage belongs to the layer. */
     bool layer, layer_active, layer_ready;
     int layer_top;
-    unsigned layer_count;
+    float layer_center[2], layer_origin;
+    unsigned layer_count, layer_capacity;
+    bool layer_growth_tried;
     float *layer_stream, layer_xy[2][2];
     void *layer_private;
+    const void *layer_client;
 #endif
 };
 

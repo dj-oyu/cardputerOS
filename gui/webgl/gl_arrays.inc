@@ -479,7 +479,8 @@ static void arrays_pointer(int slot, int size, int type, bool normalized,
                            int stride, const void *pointer)
 {
     if (!outside_arrays()) return;
-    if (g_ctx->buffers_only && !g_ctx->arrays.vertex) return gl_error(GL_INVALID_OPERATION);
+    cz_gl_ctx_t *c = g_ctx;
+    if (c->buffers_only && !c->arrays.vertex) return gl_error(GL_INVALID_OPERATION);
     int min_size = slot == ARR_POSITION ? 2 : slot == ARR_COLOR ? 3 : 1;
     if (stride < 0 || size < min_size || size > 4) { gl_error(GL_INVALID_VALUE); return; }
     size_t width = arrays_width(type);
@@ -489,7 +490,7 @@ static void arrays_pointer(int slot, int size, int type, bool normalized,
         gl_error(GL_INVALID_ENUM);
         return;
     }
-    gl_arrays_t *a = &g_ctx->arrays;
+    gl_arrays_t *a = &c->arrays;
     gl_array_source_t *s = slot < ARR_FIXED_COUNT ?
         &a->fixed[slot] : &a->attrib[slot - ARR_FIXED_COUNT];
     if (slot >= ARR_FIXED_COUNT) a->stream.buffer = NULL;
@@ -721,25 +722,47 @@ void glDrawElementsInstanced(int mode, int count, int type, const void *indices,
                 width, (unsigned)instances);
 }
 
-void glDrawElements(int mode, int count, int type, const void *indices)
+static inline bool layer_triangle(int mode, int count, int type, const void *indices)
+{
+    return mode == GL_TRIANGLES && count == 3 && type == GL_UNSIGNED_SHORT &&
+        indices && (uintptr_t)indices <= (uintptr_t)-1 - 3 * sizeof(u16);
+}
+
+static __attribute__((noinline)) void elements_general(int mode, int count, int type, const void *indices)
 {
     /* Consecutive flat-colour client triangles can share a layer submission.
      * Prove pointer arithmetic for every possible u16 index without reading
      * the indices twice. Buffer-backed sources use normal range checks. */
-    if (mode == GL_TRIANGLES && count == 3 && type == GL_UNSIGNED_SHORT && indices) {
-        cz_gl_ctx_t *c = g_ctx;
-        if (c && c->layer && !c->in_begin && !c->lost && !c->buffers_only &&
-            !c->batch_count && !c->nverts && !c->arrays.vao->element) {
+    if (layer_triangle(mode, count, type, indices)) {
+        cz_gl_ctx_t *c = cz__gl_bound();
+        if (c && !c->classic && c->layer && !c->in_begin && !c->lost && !c->buffers_only &&
+            !c->batch_count && !c->nverts) {
+            /* Reuse layout validation only. The caller can change both
+             * positions and indices between draws, so read them every time. */
             const gl_array_source_t *s = c->arrays.fixed, *p = &s[ARR_POSITION];
-            if (p->enabled && !p->buffer && p->type == GL_INT && p->components == 2 &&
+            if (!c->arrays.vao->element && p->enabled && !p->buffer && p->type == GL_INT && p->components == 2 &&
                 p->stride == 8 && p->pointer && p->pointer <= (uintptr_t)-1 - 65536u * 8 &&
-                (uintptr_t)indices <= (uintptr_t)-1 - 3 * sizeof(u16) &&
                 !s[ARR_COLOR].enabled && !s[ARR_NORMAL].enabled && !s[ARR_TEX].enabled &&
                 layer_ortho(c)) {
-                layer_indexed(c, (const void *)p->pointer, indices);
+                if (c->layer_count == c->layer_capacity) layer_make_room(c);
+                c->layer_client = (const void *)p->pointer;
+                layer_indexed(c, c->layer_client, indices);
                 return;
             }
         }
     }
     glDrawElementsInstanced(mode, count, type, indices, 1);
+}
+
+void glDrawElements(int mode, int count, int type, const void *indices)
+{
+    if (layer_triangle(mode, count, type, indices)) {
+        cz_gl_ctx_t *c = gl_hot_context();
+        /* glBegin, client-state changes and buffers-only transitions
+         * all revoke layer_client before accepting more commands. */
+        if (c && c->layer_client && c->layer_ready && !c->lost &&
+            c->layer_count < c->layer_capacity)
+            return layer_indexed(c, c->layer_client, indices);
+    }
+    elements_general(mode, count, type, indices);
 }

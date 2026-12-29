@@ -67,7 +67,30 @@ static void damage_stream(cz_gl_ctx_t *c, sg_binary *b, const float *stream,
     /* Read only xy, including the final record. FMIN/FMAX propagate NaN
      * into the conservative fallback below. The two lanes are independent. */
     float32x2_t mn = vld1_f32(lo), mx = vld1_f32(hi);
-    for (unsigned i = 0; i < count; ++i) {
+    /* Separate reduction chains hide the dependency between successive
+     * min/max operations. A prefix covering the target already proves
+     * that a smaller conservative rectangle cannot save any work. */
+    float32x2_t mn2 = mn, mx2 = mx;
+    unsigned i = 0;
+    for (; i + 1 < count; i += 2) {
+        float32x2_t a, bxy;
+        __builtin_memcpy(&a, v + (size_t)i*stride, sizeof(a));
+        __builtin_memcpy(&bxy, v + (size_t)(i+1)*stride, sizeof(bxy));
+        mn = vmin_f32(mn, a);
+        mx = vmax_f32(mx, a);
+        mn2 = vmin_f32(mn2, bxy);
+        mx2 = vmax_f32(mx2, bxy);
+        if ((i & 255) == 254) {
+            float32x2_t scale = {fabsf(sx), fabsf(sy)};
+            float32x2_t low = vmul_f32(vmin_f32(mn,mn2), scale);
+            float32x2_t high = vmul_f32(vmax_f32(mx,mx2), scale);
+            if (low[0] <= -1 && low[1] <= -1 && high[0] >= 1 && high[1] >= 1)
+                return damage_full(c);
+        }
+    }
+    mn = vmin_f32(mn, mn2);
+    mx = vmax_f32(mx, mx2);
+    if (i < count) {
         float32x2_t xy;
         __builtin_memcpy(&xy, v + (size_t)i*stride, sizeof(xy));
         mn = vmin_f32(mn, xy);

@@ -7,7 +7,10 @@ int cz_gl_context_lost(cz_gl_ctx_t *c)
 
 void cz_gl_buffers_only(cz_gl_ctx_t *c)
 {
-    if (c && !c->worker) c->buffers_only = true;
+    if (c && !c->worker) {
+        c->layer_client = NULL;
+        c->buffers_only = true;
+    }
 }
 
 int cz_gl_begin_frame_wait(cz_gl_ctx_t *c, int timeout_ms)
