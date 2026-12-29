@@ -42,6 +42,7 @@ struct cz_gl_ctx {
     bool buffers_only, lost, draining;
     bool batch_xyz; /* projected client layout validated by a previous draw */
 #ifndef CZ_USER_LIB
+    u32 pending_rgb; /* packed opaque attribute 1, zero when current[] is up to date */
     struct uniform_runs *runs;
     bool batch_indexed;
     u32 *batch_indices; /* private normalized indices for gathered VBO draws */

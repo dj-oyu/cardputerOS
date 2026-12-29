@@ -904,8 +904,22 @@ projection dirty before the next vertex. The supported binary zoom is
 checked by its exponent and zero fraction, including both endpoints
 from 1/4096 through 1. Other uniform types keep the general setter.
 
-The projected stream handles opaque byte colour writes at location 1
-using the same UNORM table as the general setter. For each referenced index the driver
+The projected stream keeps opaque byte colour writes at location 1 packed
+in the owning context. A surviving draw or a current-attribute query
+expands the last write through the usual UNORM table. A later setter can
+overwrite the value even when the preceding triangle was rejected.
+The colour setter and indexed draw use the same check of the layer flags.
+Each entry still verifies the calling thread and worker ownership.
+
+`glMultiDrawElements` accepts arrays of counts and index pointers (byte
+offsets with an element buffer). The calls share the current attributes
+and execute in order. Zero counts skip their entries. Negative counts
+are rejected before drawing. Projected short-index triangles reuse the
+checked context inside the call. A general draw can block, so the next
+entry checks ownership again. The application must split the list at
+colour or transform changes. The driver retains no list pointers.
+
+For each referenced index the driver
 reads exactly six bytes, even if the application reused an address.
 The slot holds a one-based ID in the private vertex buffer. Matching
 XYZ, generation and RGB bits let the driver emit that ID directly,

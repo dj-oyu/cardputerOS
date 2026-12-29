@@ -572,6 +572,52 @@ static __attribute__((noinline)) void attrib_pointer_general(
 
 /* Already gathered vertices do not refer to the previous client array.
  * Keep buffer reference changes and argument errors on the general path. */
+#ifndef CZ_USER_LIB
+/* A valid client projection holds the same layout for setters and draws.
+ * Always check the calling thread separately, even between adjacent calls. */
+static inline bool projected_ready(const cz_gl_ctx_t *c)
+{
+#if defined(__AARCH64EL__)
+    /* failure, buffers_only, lost and draining are all zero. */
+    _Static_assert(__builtin_offsetof(cz_gl_ctx_t, batch_xyz) ==
+                   __builtin_offsetof(cz_gl_ctx_t, failure) + 7, "layer flags");
+    u64 flags;
+    __builtin_memcpy(&flags, &c->failure, sizeof flags);
+    return flags == (1ull << 56) && !c->in_begin;
+#else
+    return c->batch_xyz && !c->failure && !c->buffers_only &&
+           !c->lost && !c->draining && !c->in_begin;
+#endif
+}
+#endif
+
+/* Resolve the current value on observation, including queries following
+ * a rejected triangle. A later setter can replace it without conversion. */
+static inline void resolve_rgb(cz_gl_ctx_t *c)
+{
+#ifndef CZ_USER_LIB
+    u32 rgb = c->pending_rgb;
+    if (!rgb) return;
+    float *v = c->arrays.current[1];
+    v[0] = color_byte[rgb & 255];
+    v[1] = color_byte[(rgb >> 8) & 255];
+    v[2] = color_byte[(rgb >> 16) & 255];
+    v[3] = 1.f;
+    c->pending_rgb = 0;
+#else
+    (void)c;
+#endif
+}
+
+static inline void replace_rgb(cz_gl_ctx_t *c, unsigned index)
+{
+#ifndef CZ_USER_LIB
+    if (index == 1) c->pending_rgb = 0;
+#else
+    (void)c; (void)index;
+#endif
+}
+
 static inline bool attrib_snapshot(const cz_gl_ctx_t *c)
 {
     return c && c->batch_stride && c->batch_count && !c->in_begin &&
@@ -661,6 +707,7 @@ static bool arrays_attrib(unsigned index, unsigned element, float out[4])
     gl_array_source_t *s = &g_ctx->arrays.attrib[index];
     if (s->enabled)
         return arrays_read(s, s->divisor ? g_ctx->arrays.instance / s->divisor : element, out);
+    if (index == 1) resolve_rgb(g_ctx);
     memcpy(out, g_ctx->arrays.current[index], 4 * sizeof(float));
     return true;
 }
@@ -669,6 +716,7 @@ static __attribute__((noinline)) void attrib_general(unsigned index, float x, fl
 {
     if (!outside_attributes()) return;
     if (index >= ARR_ATTRIBUTES) return gl_error(GL_INVALID_VALUE);
+    replace_rgb(g_ctx, index);
     memcpy(g_ctx->arrays.current[index], (float[]){x, y, z, w}, 4 * sizeof(float));
 }
 
@@ -676,6 +724,7 @@ static inline void attrib_set(unsigned index, float x, float y, float z, float w
 {
     cz_gl_ctx_t *c = gl_hot_context();
     if (index < ARR_ATTRIBUTES && c && !c->lost && !c->failure && (c->batch_int_xy || attrib_snapshot(c))) {
+        replace_rgb(c, index);
         float *v = c->arrays.current[index];
         v[0] = x;
         v[1] = y;
@@ -971,7 +1020,7 @@ void glDrawElements(int mode, int count, int type, const void *indices)
      * Layout changes and drains revoke the XYZ layout proof. */
     if (layer_triangle(mode, count, type, indices)) {
         cz_gl_ctx_t *c = gl_hot_context();
-        if (c && c->batch_xyz && !c->lost && !c->failure && !c->in_begin) {
+        if (c && projected_ready(c)) {
             if (!append_projected(c, indices))
                 elements_general(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, indices);
             return;
@@ -986,4 +1035,32 @@ void glDrawElements(int mode, int count, int type, const void *indices)
         (uintptr_t)indices <= (uintptr_t)-1 - (unsigned)count * sizeof(u16))
         return elements_small(gl_hot_context(), count, indices);
     elements_general(mode, count, type, indices);
+}
+
+/* Consecutive indexed draws share the current attributes. Do not keep
+ * client pointers or a checked context across a potentially blocking call. */
+void glMultiDrawElements(int mode, const int *counts, int type,
+                         const void *const *indices, int drawcount)
+{
+    if (drawcount < 0 || (drawcount && (!counts || !indices)))
+        return gl_error(GL_INVALID_VALUE);
+    if (!gl_valid_mode(mode) ||
+        (type != GL_UNSIGNED_BYTE && type != GL_UNSIGNED_SHORT && type != GL_UNSIGNED_INT))
+        return gl_error(GL_INVALID_ENUM);
+    for (int i = 0; i < drawcount; ++i)
+        if (counts[i] < 0) return gl_error(GL_INVALID_VALUE);
+#ifndef CZ_USER_LIB
+    cz_gl_ctx_t *c = gl_hot_context();
+#endif
+    for (int i = 0; i < drawcount; ++i) {
+        if (!counts[i]) continue;
+#ifndef CZ_USER_LIB
+        if (c && projected_ready(c) && layer_triangle(mode, counts[i], type, indices[i]) &&
+            append_projected(c, indices[i])) continue;
+#endif
+        glDrawElements(mode, counts[i], type, indices[i]);
+#ifndef CZ_USER_LIB
+        c = gl_hot_context();
+#endif
+    }
 }

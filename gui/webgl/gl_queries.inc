@@ -192,6 +192,7 @@ static void attrib_query(unsigned index, int pname, int *iv, float *fv)
     int value;
     switch (pname) {
     case GL_CURRENT_VERTEX_ATTRIB:
+        if (index == 1) resolve_rgb(g_ctx);
         if (fv) memcpy(fv, a->current[index], 4 * sizeof(float));
         else for (int i = 0; i < 4; ++i) {
             float x = a->current[index][i];
@@ -260,8 +261,15 @@ void glVertexAttrib4Nub(unsigned i, u8 x, u8 y, u8 z, u8 w)
      * Keep the table values exact for later queries and float setters. */
     if (i == 1 && w == 255) {
         cz_gl_ctx_t *c = gl_hot_context();
+#ifndef CZ_USER_LIB
+        if (c && projected_ready(c)) {
+            c->pending_rgb = x | ((u32)y << 8) | ((u32)z << 16) | 0xff000000u;
+            return;
+        }
+#endif
         if (c && !c->lost && !c->failure &&
             (c->batch_xyz || c->batch_int_xy || attrib_snapshot(c))) {
+            replace_rgb(c, 1);
             float *v = c->arrays.current[1];
             v[0] = color_byte[x];
             v[1] = color_byte[y];

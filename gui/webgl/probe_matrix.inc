@@ -281,8 +281,10 @@ static int matrix_projection_storage(cz_gl_ctx_t *ctx, int offset)
     gl_native_stats before = cz_webgl_probe_native(ctx, false);
     glVertexAttribPointer(0, 3, GL_SHORT, false, 6, xyz);
     glVertexAttrib4Nub(1, 255,0,0,255);
-    for (int i = 0; i < 16; ++i)
-        glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, idx);
+    const void *parts[] = {idx, NULL, idx, idx, idx};
+    const int counts[] = {3, 0, 3, 3, 3};
+    for (int i = 0; i < 4; ++i)
+        glMultiDrawElements(GL_TRIANGLES, counts, GL_UNSIGNED_SHORT, parts, 5);
 
     /* No setter between the stable run and this in-place edit. */
     for (int j = 0; j < 9; j += 3) xyz[j] += 320;
@@ -423,6 +425,31 @@ static int matrix_projection_case(cz_tty_t *tty, cz_gl_ctx_t *ctx)
                 (pass && end.submits - start.submits != 1)) return 21;
         }
     }
+    /* Current colour remains observable even if a degenerate draw
+     * consumed no vertices. A float setter must override a pending byte. */
+    cz_gl_begin_frame(ctx);
+    glVertexAttribPointer(0, 3, GL_SHORT, false, 6, xyz);
+    glUniform4f(offset, 0,0,0,0);
+    const u16 flat[] = {0,0,2};
+    float rgba[4] = {0};
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int i = 0; i < 3; ++i)
+            glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, idx);
+        glVertexAttrib4Nub(1, 17,51,255,255);
+        glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, flat);
+        if (pass) glVertexAttrib4f(1, .25f, .5f, .75f, 1.f);
+        glGetVertexAttribfv(1, GL_CURRENT_VERTEX_ATTRIB, rgba);
+        if (pass ? (rgba[0] != .25f || rgba[1] != .5f || rgba[2] != .75f) :
+                   (fabsf(rgba[0] - 17.f/255) > 1e-6f || fabsf(rgba[1] - .2f) > 1e-6f ||
+                    rgba[2] != 1.f || rgba[3] != 1.f)) return 22;
+    }
+    if (cz_gl_end_frame(ctx, NULL) < 0 || glGetError()) return 23;
+    glMultiDrawElements(GL_TRIANGLES, NULL, GL_UNSIGNED_SHORT, NULL, 0);
+    if (glGetError()) return 24;
+    const int invalid[] = {3, -1};
+    const void *lists[] = {idx, idx};
+    glMultiDrawElements(GL_TRIANGLES, invalid, GL_UNSIGNED_SHORT, lists, 2);
+    if (glGetError() != GL_INVALID_VALUE) return 25;
     return matrix_projection_storage(ctx, offset);
 }
 

@@ -339,6 +339,7 @@ static bool append_projected(cz_gl_ctx_t *c, const u8 *indices)
     }
     u64 rg;
     u32 blue;
+    resolve_rgb(c);
     __builtin_memcpy(&rg, c->arrays.current[1], 8);
     __builtin_memcpy(&blue, c->arrays.current[1]+2, 4);
     unsigned n = p->vertices;
@@ -418,6 +419,7 @@ static bool compact_append(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
      * position to avoid a dependent read of an older stream vertex. */
     u64 rg;
     u32 blue;
+    resolve_rgb(c);
     __builtin_memcpy(&rg, c->arrays.current[1], 8);
     __builtin_memcpy(&blue, c->arrays.current[1]+2, 4);
     unsigned base = p->base;
@@ -520,6 +522,7 @@ static bool elf_append_xyz(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
         return compact_append(c, indices, count);
 #endif
     const gl_array_source_t *s = &c->arrays.attrib[0];
+    resolve_rgb(c);
     if ((c->batch_count + count) * 6 > c->layer_capacity * LAYER_WORDS) return false;
     float *dst = c->layer_stream + c->batch_count * 6;
     for (unsigned i = 0; i < count; ++i, dst += 6) {
@@ -556,6 +559,7 @@ static bool elf_append_xy(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
         src = (const u8 *)s->pointer;
         if (integral) c->batch_int_xy = src;
     }
+    resolve_rgb(c);
     const float r = c->arrays.current[1][0], g = c->arrays.current[1][1], b = c->arrays.current[1][2];
     /* The two triangles of a quad often share an edge. Reuse the two
      * already snapped records within this call, preserving index order.

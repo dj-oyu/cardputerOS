@@ -68,6 +68,8 @@ void glDeleteVertexArrays(int n, const u32 *arrays);
 bool glIsVertexArray(u32 array);
 void glVertexAttribDivisor(u32 index, u32 divisor);
 void glDrawArraysInstanced(int mode, int first, int count, int instances);
+void glMultiDrawElements(int mode, const int *counts, int type,
+                         const void *const *indices, int drawcount);
 void glDrawElementsInstanced(int mode, int count, int type, const void *indices, int instances);
 
 #define GL_VERTEX_ARRAY_BINDING_OES GL_VERTEX_ARRAY_BINDING
