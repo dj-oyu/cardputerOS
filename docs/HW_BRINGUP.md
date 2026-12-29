@@ -3248,6 +3248,35 @@ Zenn の記事は Space で 22 画面分スクロールして本文を読めた�
 * casadisolare.com: シェーダーの uniform が 64 個を超える（C27）、メモリ 8 MiB（C22）。QEMU では 60 秒で入口の画面（CSS の部分）まで出た。
 * weareuprising.com: Web Audio（three.js の `AudioListener`、`AudioContext`）がなくて止まる。
 
+### run 107（2026-12-29）GL の注文 C18〜C29 と WebGL 2
+
+2 台目、build 2e9e1069ea588ef9（スロット A、committed）。panic なし。`webgltest`、`webgltest es`、`budget`、`texnative` は PASS。試験ページは WebGL 1 が 95 項目すべて良、
+WebGL 2（`webgl2.html`）が PASS。回る立方体（150x110）は 1 フレームの GL が 2.6 → 2.2 ms。
+
+webglfundamentals.org の見本（320x300、11 秒ずつ）。GL の時間は最初の読み込みも含む平均:
+
+| 見本 | 前（run 105） | 今 | 結果 |
+|---|---|---|---|
+| 3D perspective matrix | 6 ms | 5.2 ms | 正しい |
+| Textures, non power of 2 | 229 ms | 6.9 ms | 正しい |
+| Render to texture, 3 cubes | 552 ms | 18.7 ms | 正しい |
+| Instanced drawing | 失敗 | 8.0 ms | 描けるようになった |
+| Environment map | 195 ms、真っ黒 | 314 ms | 描けるようになった。遅い |
+| Skybox + environment map | 711 ms、真っ黒 | 339 ms | 描けるようになった。遅い |
+
+遅い 2 つの原因はキューブマップではなく、頂点シェーダーの `mat4` の uniform が 3 つあること。条件を 1 つずつ変えたページで測った（64x64 のキューブマップ、12 三角形）:
+行列の積が 2 つまでなら 6.8 ms、3 つで 609 ms（CPU）。単純な頂点シェーダーなら 512x512、ミップマップ、`reflect` でも 7.5 ms。注文 C40 にした。
+
+サイト（30 秒ずつ）:
+
+* cubictime.ru: 立方体の時計が出た。1 フレームに約 430 回の描画で 3 秒かかる（注文 C41）。途中で 64 MiB を使い切った。
+* fannymyard-design.com: PixiJS 4 の絵が出た。1 フレーム 1.4 秒。ブラウザ名の判定で script error が 1 つ。
+* casadisolare.com: webgl2 で動き、入口の画面の途中まで。「The page is too large」で読まなかったファイルが 1 つある。
+* 14islands.com: webgl2 で 10 フレーム、三角形は 0、真っ黒。スクリプトが時間切れで止まる。
+
+ヒープは最初に 2.2 MB、キューブマップを使った後は 10.4 MB で、その後のページでは増えない。差はドライバが使い回すテクスチャの領域（12 MiB まで）とほぼ同じ大きさ。
+測っていないもの: 1 フレームの電流、HDMI、WebGL 2 の速度。three.js の最新版は `lessThanEqual` がなく QEMU で止まる（C30）ので、実機では開いていない。
+
 ### cz/gl.h への統合（実機 B 0eedadecdbc3ae23）
 
 - `glcompat` で記録と VBO 描画を交互に使い、破棄順を入れ替えて確認。通常コンテキストでも記録後にフレームの所有権を解放し、同じ VBO で緑の画素を確認した。

@@ -141,7 +141,7 @@ a script asks for an answer. The finished picture goes onto the canvas like `put
 * The width: the V3D stores rows of whole 16 bytes, so the C API draws targets of other widths on the CPU. That is right but slow, for textures and renderbuffers too.
 * Colour: RGBA8 with `alpha` (the default; `premultipliedAlpha: false` is multiplied as it is copied, and colours above alpha are cut to it), RGB565 with `alpha: false`. `antialias` is reported false.
 * Fast (V3D from the vertex to the pixel): triangles, points and lines, also several draws with a depth test in a frame, part viewports, usual blending, mipmaps, cube maps and texture framebuffers;
-  [webgl.md](webgl.md) lists the conditions, and what does not meet them is drawn on the CPU. `gl.c` cuts triangles into draws of 3072 vertices, so that scripts can be stopped, unless there is a depth test and all
+  [webgl.md](webgl.md) lists the conditions, and what does not meet them is drawn on the CPU, about 100 times as slow: today also a vertex shader with three `mat4` uniforms (run 107, order C40). `gl.c` cuts triangles into draws of 3072 vertices, so that scripts can be stopped, unless there is a depth test and all
   attributes come from one buffer in one step: then up to 65535 go in one draw.
 * All of WebGL 1 but this: compressed textures, `antialias`, and `dither`, which changes nothing. Extensions: `ANGLE_instanced_arrays`, `EXT_blend_minmax`, `OES_element_index_uint`, `OES_vertex_array_object`, `OES_standard_derivatives`, `OES_texture_float`, `OES_texture_half_float`, both with `_linear`, `WEBGL_debug_renderer_info`. Drawing into float textures is not possible.
 * `copyTexImage2D` and `readPixels` of a canvas that is drawn smaller go through a picture of the size the script asked for.
