@@ -674,6 +674,26 @@ to 1/16 pixel, and retains prior draws on overflow. Other state uses the usual
 pipeline. QEMU uses the software path. Layer creation can fail if the program
 or stream cannot be allocated. Call cz_gl_destroy after the last presentation.
 
+Programmable layers can also issue indexed triangles with client attributes
+or buffer-backed arrays. The frontend snapshots attribute values at each
+draw. Reusing the client memory or changing a constant attribute cannot
+change an earlier draw. Compatible small unsigned-short draws with XY and
+constant RGB can append to the packed stream. glVertexAttrib4Nub supplies
+a normalized byte colour using the same conversion as glColor3ub. Other layouts use general
+attribute conversion. On a late link refusal the CPU replays the packed
+values. Stream splitting respects triangle boundaries.
+
+Layer shaders round screen coordinates to the nearest sixteenth of a pixel.
+The linked cache includes this choice. For a proven pixel-space orthographic
+matrix with independent varyings, the frontend can round XY before the
+matrix multiply to preserve half-step ties. It centres the private input
+at the viewport midpoint in sixteenths, biases nonzero values a quarter
+of a subpixel away from zero to tolerate clipping roundoff and adjusts
+the private matrix. It can reject collapsed and offscreen
+integer triangles and bound the colour-key blit. Unknown expressions and
+perspective matrices keep conservative bounds. The projection from
+geographic coordinates into layer pixels remains with the application.
+
 For frequent color, vertex and indexed draws the first live context is usable
 only if it belongs to this thread and has no worker. Other cases use the normal
 binding lookup and wait rules. Consecutive triangle draws can reuse a checked

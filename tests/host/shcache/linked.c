@@ -24,7 +24,9 @@ static void release(void *p)
 }
 #define cz_malloc(n) charge(n)
 #define cz_free(p) release(p)
-typedef struct { unsigned volume_mask, array_mask; } mock_layout;
+typedef struct { unsigned volume_mask, array_mask; bool pixel_grid; } mock_layout;
+typedef mock_layout sl_stage_t;
+static struct { bool layer; } mock_ctx, *g_ctx = &mock_ctx;
 typedef struct { void *program; mock_layout layout; } sg_stage;
 typedef struct { sg_stage *stage; } ir;
 typedef struct { const char *source; bool source_current; ir ir; } sg_shader;
@@ -70,8 +72,8 @@ int main(void)
     assert(h == 1 && m == 3 && bytes > 0);
     const void *key;
     size_t len;
-    assert(cz__gl_linked_get(0, &key, &len)->vs.words == 4 && len == 44);
-    assert(!memcmp((const char *)key + 40, "vsff", 4));
+    assert(cz__gl_linked_get(0, &key, &len)->vs.words == 4 && len == 48);
+    assert(!memcmp((const char *)key + 44, "vsff", 4));
     char big[65537];
     memset(big, 'A', 65536);
     big[65536] = 0;
@@ -93,5 +95,16 @@ int main(void)
     b.layout = (mock_layout){.array_mask=1};
     assert(sg_build_native(&p, &link, &n) && n.vs.words == 46);
     assert(!cz__gl_linked_count());
+    b.layout = (mock_layout){0};
+    assert(sg_build_native(&p, &link, &n) && n.vs.words == 47);
+    int live = 0;
+    current = &live;
+    g_ctx->layer = true;
+    assert(sg_build_native(&p, &link, &n) && n.vs.words == 48);
+    assert(!live);
+    current = NULL;
+    g_ctx->layer = false;
+    assert(sg_build_native(&p, &link, &n) && n.vs.words == 47);
+    cz__gl_linked_reset();
     puts("linked cache owner lifetime and eviction passed");
 }

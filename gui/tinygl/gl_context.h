@@ -95,7 +95,7 @@ struct cz_gl_ctx {
     bool emulated, reference;
     gl_native_stats native;
     /* Pending contiguous, direct triangle VBO range. No borrowed client pointers. */
-    unsigned batch_first, batch_count, batch_calls;
+    unsigned batch_first, batch_count, batch_calls, batch_stride;
     bool draining, force_qpu, discard_depth;
     int failure;
     bool buffers_only, lost, msaa4;
@@ -120,7 +120,7 @@ struct cz_gl_ctx {
     gl_marker_t markers[16];
     bool sync_worker, sync_keep_frame;
     /* Immediate orthographic triangles. Storage belongs to the layer. */
-    bool layer, layer_active, layer_ready;
+    bool layer, layer_active, layer_ready, batch_pixels;
     int layer_top;
     float layer_center[2], layer_origin;
     unsigned layer_count, layer_capacity;

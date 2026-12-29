@@ -59,6 +59,7 @@ bool glIsTexture(unsigned name);
 void glVertexAttrib1f(unsigned index, float x);
 void glVertexAttrib2f(unsigned index, float x, float y);
 void glVertexAttrib3f(unsigned index, float x, float y, float z);
+void glVertexAttrib4Nub(unsigned index, u8 x, u8 y, u8 z, u8 w);
 void glVertexAttrib1fv(unsigned index, const float *v);
 void glVertexAttrib2fv(unsigned index, const float *v);
 void glVertexAttrib3fv(unsigned index, const float *v);

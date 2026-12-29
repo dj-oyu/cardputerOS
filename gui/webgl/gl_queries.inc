@@ -253,9 +253,14 @@ void glGetShaderSource(unsigned shader, int size, int *length, char *source)
     if (s) sg_log(s->source, size, length, source);
 }
 
+void glVertexAttrib4Nub(unsigned i, u8 x, u8 y, u8 z, u8 w)
+{
+    attrib_set(i, color_byte[x], color_byte[y], color_byte[z], color_byte[w]);
+}
+
 void glVertexAttrib1f(unsigned i, float x) { glVertexAttrib4f(i, x, 0, 0, 1); }
 void glVertexAttrib2f(unsigned i, float x, float y) { glVertexAttrib4f(i, x, y, 0, 1); }
-void glVertexAttrib3f(unsigned i, float x, float y, float z) { glVertexAttrib4f(i, x, y, z, 1); }
+void glVertexAttrib3f(unsigned i, float x, float y, float z) { attrib_set(i, x, y, z, 1); }
 
 static void attrib_vector(unsigned index, const float *v, int n)
 {

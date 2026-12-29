@@ -314,6 +314,76 @@ static int check_gl(cz_gl_ctx_t *ctx)
     return 0;
 }
 
+/* The kernel linker currently declines preprocessor directives. A late
+ * refusal must replay the original records, not mutable client memory. */
+static int check_indexed_shader(cz_gl_ctx_t *ctx, bool refuse)
+{
+    unsigned p = glCreateProgram();
+    if (!probe_stage(p, GL_VERTEX_SHADER,
+                     "attribute vec2 pos;attribute vec3 color;varying vec3 rgb;"
+                     "void main(){gl_Position=vec4(pos*.03125,0.,1.);rgb=color;}") ||
+        !probe_stage(p, GL_FRAGMENT_SHADER, refuse ?
+                     "#version 100\nprecision mediump float;varying vec3 rgb;"
+                     "void main(){gl_FragColor=vec4(rgb,1.);}" :
+                     "precision mediump float;varying vec3 rgb;"
+                     "void main(){gl_FragColor=vec4(rgb,1.);}")) return 104;
+    glBindAttribLocation(p, 0, "pos");
+    glBindAttribLocation(p, 1, "color");
+    if (!probe_link(p)) return 105;
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    glEnableVertexAttribArray(0);
+    glDisableVertexAttribArray(1);
+    cz_gl_begin_frame(ctx);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    i32 xy[] = {-28,-28, -4,-28, -16,-4, 4,-28, 28,-28, 16,-4};
+    _Alignas(2) u8 face[] = {0, 0,0, 1,0, 2,0};
+    glVertexAttribPointer(0, 2, GL_INT, false, 8, xy);
+    glVertexAttrib3f(1, 1,0,0);
+    glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, face+1);
+    face[1] = 3; face[3] = 4; face[5] = 5;
+    glVertexAttrib4Nub(1, 0,255,0,255);
+    glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, face+1);
+    for (unsigned i = 0; i < CZ_ARRAY_SIZE(xy); ++i) xy[i] = 0;
+    face[1] = face[3] = face[5] = 0;
+    float quad[] = {-24,8, 24,8, 24,24, -24,24};
+    const u16 indices[] = {0,1,2,0,2,3};
+    glVertexAttribPointer(0, 2, GL_FLOAT, false, 8, quad);
+    glVertexAttrib3f(1, 0,0,1);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, indices);
+    for (unsigned i = 0; i < CZ_ARRAY_SIZE(quad); ++i) quad[i] = 0;
+    glVertexAttrib3f(1, 1,1,1);
+    glFlush();
+    if (cz_gl_end_frame(ctx,NULL) != 4 || glGetError()) return 106;
+    const u16 *out = cz_gl_output(ctx);
+    if (!out || out[52*64+16] != 0xf800 || out[52*64+48] != 0x07e0 ||
+        out[16*64+32] != 0x001f || out[32*64+32]) return 107;
+    if (!cz_is_emulated() && !refuse) {
+        cz_v3d_stats_t st;
+        if (!cz_v3d_last_stats(&st) || st.vertex_count != 12) return 108;
+        /* One call larger than both stream capacities. Only the last
+         * triangle covers the right-hand sample. */
+        static u16 many[4097*3];
+        for (unsigned i = 0; i < CZ_ARRAY_SIZE(many); ++i)
+            many[i] = i % 3 + (i >= 4096*3 ? 3 : 0);
+        const i32 points[] = {-20,-4, -12,-4, -16,4, 12,-4, 20,-4, 16,4};
+        cz_gl_begin_frame(ctx);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glVertexAttribPointer(0, 2, GL_INT, false, 8, points);
+        glDrawElements(GL_TRIANGLES, CZ_ARRAY_SIZE(many), GL_UNSIGNED_SHORT, many);
+        if (cz_gl_end_frame(ctx,NULL) != 4097 || glGetError()) return 109;
+        out = cz_gl_output(ctx);
+        if (!out || out[32*64+16] != 0xffff || out[32*64+48] != 0xffff) return 110;
+    }
+    glDisableVertexAttribArray(0);
+    glUseProgram(0);
+    glDeleteProgram(p);
+    return 0;
+}
+
 static int check_layer(cz_gl_ctx_t *ctx)
 {
     glMatrixMode(GL_PROJECTION);
@@ -438,7 +508,9 @@ static void elfgl_main(void *arg)
     if (!stage) {
         cz_gl_destroy(ctx);
         ctx = cz_gl_create_layer(64,64);
-        stage = ctx ? check_layer(ctx) : 90;
+        stage = ctx ? check_indexed_shader(ctx,true) : 90;
+        if (!stage) stage = check_indexed_shader(ctx,false);
+        if (!stage) stage = check_layer(ctx);
     }
     if (!stage && !cz_is_emulated()) {
         /* Reserve no extra payload after creation. The original stream

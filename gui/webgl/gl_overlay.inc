@@ -102,7 +102,7 @@ static bool layer_submit(cz_gl_ctx_t *c, const float *stream, unsigned count)
     if (c->scissor && !cz_v3d_linked_scissor(&d, c->box)) return true;
     submitting = c;
 #ifdef CZ_USER_LIB
-    int rc = cz__gl_elf_submit(&b->handle, b->linked_sources, &d);
+    int rc = cz__gl_elf_submit(&b->handle, b->linked_sources, &d, false);
 #else
     int rc = cz_v3d_submit_linked(&d);
 #endif

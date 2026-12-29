@@ -86,6 +86,15 @@ static bool outside_arrays(void)
     if (c->batch_count) flush_stream(c);
     return !c->lost;
 }
+/* Gathered records already contain the current attributes and client
+ * arrays. Changing these cannot affect pending vertices. */
+static bool outside_attributes(void)
+{
+    cz_gl_ctx_t *c = gl_hot_context();
+    if (c && c->batch_stride && c->batch_count && !c->in_begin && !c->lost &&
+        !c->failure && !c->draining) return true;
+    return outside_arrays();
+}
 static bool outside(void)
 {
     if (!outside_arrays()) return false;
@@ -363,11 +372,14 @@ static bool extend_stream(cz_gl_ctx_t *, unsigned, unsigned);
 #if (defined(CZ_FOX_BENCH) || defined(CZ_FOX_GL)) && !defined(CZ_USER_LIB)
 static bool fullscreen_draw(unsigned first, unsigned count);
 #endif
+static bool elf_append_xy(cz_gl_ctx_t *, const u8 *, unsigned);
+static bool layer_gather(cz_gl_ctx_t *, unsigned, unsigned, const u8 *, size_t);
 #include "gl_arrays.inc"
 #include "gl_shader.inc"
 #include "gl_blocks.inc"
 #include "gl_stream_layout.inc"
 #include "gl_envelope.inc"
+#include "gl_elf_draw.inc"
 #ifndef CZ_USER_LIB
 #include "gl_elf_link.inc"
 #include "gl_native.inc"
@@ -375,8 +387,6 @@ static bool fullscreen_draw(unsigned first, unsigned count);
 #if defined(CZ_FOX_BENCH) || defined(CZ_FOX_GL)
 #include "gl_fullscreen.inc"
 #endif
-#else
-#include "gl_elf_draw.inc"
 #endif
 /* Only validated direct triangle VBOs reach this queue. State mutations
  * drain it first. Recheck the actual VBO span in native_draw but avoid
@@ -387,6 +397,11 @@ static void flush_stream(cz_gl_ctx_t *c)
     unsigned count = c->batch_count;
     c->batch_count = 0;
     c->draining = true;
+    if (c->batch_stride) {
+        elf_flush_gather(c, count);
+        c->draining = false;
+        return;
+    }
     if (c->mode != GL_TRIANGLES || c->lost || c->in_begin ||
         !native_draw(c->batch_first, count, NULL, 0))
         arrays_draw(GL_TRIANGLES, c->batch_first, count, NULL, 0, 1);

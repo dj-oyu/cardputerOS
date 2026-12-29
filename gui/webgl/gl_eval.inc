@@ -43,11 +43,9 @@ static bool stage_inputs(sg_binary *b, float *attr, unsigned element)
     return true;
 }
 
-static bool shader_array_vertex(unsigned element)
+static bool shader_input_vertex(sg_binary *b, const float *attr)
 {
-    sg_binary *b = sg_current();
-    float attr[32] = {0}, coords[4], output[32] = {0};
-    if (!b || !b->vs.stage || !stage_inputs(b, attr, element)) return false;
+    float coords[4], output[32] = {0};
     sg_stage *vs = b->vs.stage;
     float size = 1;
     sl_eval_t a = {.input=attr, .point_size=&size, .uniforms=b->values[0], .scratch=b->scratch};
@@ -58,6 +56,13 @@ static bool shader_array_vertex(unsigned element)
     size = !(size >= 1) ? 1 : size > 64 ? 64 : size;
     gl_emit_clip(coords, (float[]){1,1,1,1}, (float[]){0,0}, size);
     return true;
+}
+
+static bool shader_array_vertex(unsigned element)
+{
+    sg_binary *b = sg_current();
+    float attr[32] = {0};
+    return b && b->vs.stage && stage_inputs(b, attr, element) && shader_input_vertex(b, attr);
 }
 
 /* Interpolate after clipping, at the covered sample. Return false on discard

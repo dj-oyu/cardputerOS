@@ -23,7 +23,7 @@ typedef struct {
 } sl_block_t;
 
 typedef struct {
-    bool vertex, point_coord, derivatives;
+    bool vertex, point_coord, derivatives, pixel_grid;
     bool integer_ops;          /* raw unsigned words; ELF submits remain restricted */
     i32 point_size;             /* vertex operand, defaults to 1.0 */
     u32 cube_mask;             /* sampler indices that require cube binding */

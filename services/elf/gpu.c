@@ -412,7 +412,7 @@ static int ssbo(uproc_t *p, const u64 *a, bool hardware)
 i64 sys_gpu(uproc_t *p, int nr, const u64 *a)
 {
     if (nr == USYS_gpu_link)
-        return link_program(p, a[0], a[1]);
+        return link_program(p, a[0], a[1], a[2] == 1);
     if (nr == USYS_gpu_show)           /* does not need the V3D, nor wait for it */
         return show(p, a[0]);
     cz_v3d_lock();

@@ -48,11 +48,11 @@ static int done(i64 r, const cz_v3d_stats_t *st, cz_v3d_stats_t *out)
 }
 
 /* No user shader instructions or physical addresses cross this boundary. */
-int cz__gl_elf_submit(u32 *handle, const char *sources, const cz_v3d_linked_draw_t *d)
+int cz__gl_elf_submit(u32 *handle, const char *sources, const cz_v3d_linked_draw_t *d, bool grid)
 {
     for (int attempt = 0; attempt < 2; ++attempt) {
         if (!*handle) {
-            i64 id = US(gpu_link, sources, sources + strlen(sources) + 1);
+            i64 id = US(gpu_link, sources, sources + strlen(sources) + 1, grid);
             if (id <= 0) return id ? (int)id : -CZ_ENOSYS;
             *handle = (u32)id;
         }

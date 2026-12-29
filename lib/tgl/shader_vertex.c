@@ -189,17 +189,28 @@ static bool expression(qpu_asm_t *a, const sl_prog_t *p, const value_t *v,
 
 /* Like v3d_vs_emit_screen, with the viewport scales calculated on the
  * QPU from two float dimensions. The viewport packet supplies its centre. */
-static void screen(qpu_asm_t *a)
+/* Pixel layers share the fixed layer's nearest 12.4 grid. FTOI alone
+ * truncates toward zero, shifting edges by one subpixel after an MVP. */
+static void grid_round(qpu_asm_t *a, int r)
+{
+    QX_FLAGS(OR, r, r);
+    QX_AC(NS, FSUB, r, r, QX_SIMM(QPU_SIMM_0_5));
+    QX_AC(NC, FADD, r, r, QX_SIMM(QPU_SIMM_0_5));
+}
+
+static void screen(qpu_asm_t *a, bool grid)
 {
     QX_MUL(QR_R0, QRB(4), QR_R4);
     QX_MUL(QR_R0, QR_R0, QX_USRC);
     QX_MUL(QR_R0, QR_R0, QX_SIMM(QPU_SIMM_8_0));
+    if (grid) grid_round(a, QR_R0);
     QX_A(FTOI, QR_R0, QR_R0, QR_R0);
     QX_A(AND, QR_R0, QR_R0, QRA(5));
     QX_MUL(QR_R1, QRB(5), QR_R4);
     QX_MUL(QR_R1, QR_R1, QX_USRC);
     QX_MUL(QR_R1, QR_R1, QX_SIMM(QPU_SIMM_8_0));
     QX_A(FSUB, QR_R1, QX_SIMM(0), QR_R1);
+    if (grid) grid_round(a, QR_R1);
     QX_A(FTOI, QR_R1, QR_R1, QR_R1);
     QX_A(SHL, QR_R1, QR_R1, QX_SIMM(16));
     QX_A(OR, QR_VPM_WR, QR_R0, QR_R1);
@@ -355,7 +366,7 @@ static bool build(const sl_prog_t *p, const sl_stage_t *s, value_t *v,
         for (int k = 0; k < 4; k++) QX_MOV(QR_VPM_WR, QRB(4+k));
     out->input[out->count++] = SL_NATIVE_WIDTH;
     out->input[out->count++] = SL_NATIVE_HEIGHT;
-    screen(a);
+    screen(a, s->pixel_grid);
     if (!coord)
         for (u32 k = 0; k < s->vary_slots; k++) move_value(a, p, v, QR_VPM_WR, s->outputs[k]);
     if (!coord && sprites) {

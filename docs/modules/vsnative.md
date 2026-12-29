@@ -13,6 +13,10 @@ of those columns per vertex, the private executable and its fragment
 variants switch to the full VPM layout. The shared link cache stays
 unchanged. ELF links retain the eight-row limit.
 
+For programmable pixel layers both CS and VS bias the signed screen
+coordinates by half a subpixel before truncation. Other contexts retain
+the existing truncation rule. The two paths use distinct link cache keys.
+
 Each program has its own uniform list. Expressions used only by varyings are removed from
 the coordinate shader, so its list can be shorter.
 
