@@ -227,6 +227,35 @@ offscreen probes, with the [profile limits](modules/webgl.md) below.
   See the module profile for scalar fallbacks.
   Sampler arrays support constant and unrolled-loop indexing.
 
+Fifth orders, found 2026-12-29 after the browser took over C18-C29 and `docs/requests/c26-browser.patch` (QEMU; `getContext("webgl2")` now answers). Six samples of
+webglfundamentals.org and cubictime.ru (three.js r72) draw. The current three.js starts and stops at C30: its first program does not compile. The others are from a page that tries
+each GLSL function and format once, so they are what the next program will miss. Ordered by how many pages need them.
+
+- [x] C30. `lessThan`, `lessThanEqual`, `greaterThan`, `greaterThanEqual`, `equal`, `notEqual`, `bvec2/3/4`, `any`, `all`, `not`, and `mix` with a `bvec`; most of them are in GLSL ES 1.00 too.
+  Intent: the sRGB output of three.js is `mix(a, b, vec3(lessThanEqual(...)))`, at the end of every material: no page with a current three.js draws anything without it (threejs.org/examples, `webgl_geometry_cube`).
+- [x] C31. `SRGB8_ALPHA8` and `SRGB8` in `glTexImage2D` and `glTexStorage2D`, decoded when sampled. Intent: every colour texture of a current three.js; today the texture stays empty.
+- [x] C32. Structures as uniforms and arrays of them (`uniform L lights[2]`, set by `lights[1].color`), also inside uniform blocks. Intent: all lights of three.js ("unsupported GLSL uniform type").
+- [ ] C33. `gl_FrontFacing`, then `flat` varyings and `gl_FragDepth`. Intent: normals of every lit or double-sided material of three.js use the first.
+- [ ] C34. `inverse`, `determinant`, `outerProduct`, `matrixCompMult`, matrices that are not square with `glUniformMatrix2x3fv` and its five relatives. Intent: normal matrices, skinning and instancing helpers.
+- [ ] C35. Rendering into `RGBA16F` (then `R11F_G11F_B10F`, `RGBA32F`), for `EXT_color_buffer_float` and `EXT_color_buffer_half_float`. Intent: bloom and every other post-processing chain; casadisolare.com asks for it.
+- [ ] C36. Depth textures (`DEPTH_COMPONENT16/24/32F`, `DEPTH24_STENCIL8`) as attachments and samplers, with `sampler2DShadow` and `samplerCubeShadow`. Intent: shadows of a current three.js, depth of field.
+- [ ] C37. `glClearBufferfv/iv/uiv/fi`, `glVertexAttribIPointer` and `glVertexAttribI4*`, `glFramebufferTextureLayer`, `glCopyBufferSubData`, `glCopyTexSubImage3D`, `glRenderbufferStorageMultisample`
+  (`GL_MAX_SAMPLES` is reported as 0 until then), `glGetFragDataLocation`, `glGetInternalformativ`, queries (`GL_ANY_SAMPLES_PASSED`). Intent: a script that calls one of them stops with a TypeError; the browser does not imitate them.
+- [ ] C38. Integer textures (`RGBA8UI`, `R32UI`, `RGBA32UI`, ...) with `usampler2D` and `isampler2D`, and `RGB10_A2`. Intent: batched and skinned meshes of three.js, data textures.
+- [ ] C39. The rest of GLSL ES 3.00: `switch`, `textureGrad`, `textureOffset`, `textureProj`, `texture` with a bias, `isnan`, `isinf`, `modf`, `roundEven`, `asinh`, `acosh`, `atanh`,
+  `floatBitsToInt` and its relatives, `packHalf2x16` and its relatives. Intent: rare each, but one of them refuses a whole program.
+- [x] C40. Native draws whose vertex shader uses three `mat4` uniforms (found on the device, build 2e9e1069ea588ef9; as urgent as C30). A cube of 12 triangles, 320x300, cube map of 64x64:
+  `gl_Position = A * B * p` takes 6.8 ms a frame, `A * B * C * p` 609 ms, on the CPU; `A * B * p` with `mat3(C) * n` in a varying is native too. Cube maps are not the reason: 512x512 with mipmaps and
+  `reflect` takes 7.5 ms with a simple vertex shader. Intent: `projection * view * world * position` is how most hand-written pages do it (the environment map and skybox samples: 290-340 ms a frame).
+- [x] C41. Many small draws in a frame. cubictime.ru (three.js r72) makes about 430 draws of one or two triangles a frame and takes 3 s for it, 7 ms a draw, whatever path they take.
+  Intent: pages that do not merge their objects. Say which of the conditions they miss, or let consecutive draws with the same program and target share one submission.
+
+C40/C41 driver verification: see `webgltest matrix`. Both alternating
+colours and per-object transforms plus colour now take one submission
+for 430 compatible draws. On cubictime.ru the average GL time fell from
+211.1 to 50.8 ms per frame. Canvas updates still averaged 2.34 fps.
+See HW_BRINGUP for measurement boundaries and remaining costs.
+
 ### Original requests and acceptance checks
 
 Written 2026-12-28 for `lib/web` (branch `claude/angry-herschel-82c6b7`). Two customers: **A**, the page

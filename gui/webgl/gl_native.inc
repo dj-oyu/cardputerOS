@@ -22,9 +22,16 @@ gl_native_stats cz_webgl_probe_native(cz_gl_ctx_t *c, bool reference)
  * complete record interval even for a merge: the next call may overrun. */
 static bool extend_stream(cz_gl_ctx_t *c, unsigned first, unsigned count)
 {
-    if (c->depth_test || first != c->batch_first + c->batch_count ||
+    if (c->stencil || c->msaa4 || c->batch_count >= c->vert_max ||
         count > c->vert_max - c->batch_count)
         return false;
+    if (first != c->batch_first + c->batch_count) {
+        /* Promote a previously contiguous range only when needed. */
+        if (!append_indices(c, first, count, NULL, 0)) return false;
+        for (unsigned i = 0; i < c->batch_count - count; ++i)
+            c->batch_indices[i] = c->batch_first + i;
+        return true;
+    }
     sg_binary *b = sg_current();
     if (!b || !native_stream(c, b, first, count, NULL)) return false;
     c->batch_count += count;
@@ -442,11 +449,17 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
     }
     const float *stream = indices || points || expand || spill ? NULL :
                           native_stream(c, b, first, count, &vertex_stride);
-    /* Delay a depth-tested VBO until the next barrier so the application
-     * can discard tile depth before it is spilled to DRAM. Never merge these
-     * draws. Color-only ranges queue only if another triangle fits. */
-    if (!im && stream && !c->draining && !textures && !c->rgba_default &&
-        (c->depth_test || (count + 3 <= c->vert_max && native_stream(c, b, first, count + 3, NULL)))) {
+    /* With stable program, textures and draw state the tile list preserves
+     * triangle order (including depth testing). Keep contiguous records
+     * zero-copy. Small split VBOs and indexed draws gather once on flush. */
+    bool small = count <= 6 && !im && !msaa && !c->stencil && !spill &&
+                 !c->draining && c->mode == GL_TRIANGLES && !c->arrays.instance;
+    if (small && !stream && append_indices(c, first, count, indices, width)) return true;
+    if (!im && stream && !c->draining &&
+        /* A later draw can reuse the final VBO range with a new transform. */
+        (small ||
+         (!textures && !c->rgba_default &&
+          (c->depth_test || (count + 3 <= c->vert_max && native_stream(c, b, first, count + 3, NULL)))))) {
         c->batch_first = first;
         c->batch_count = count;
         c->batch_calls = 1;
@@ -499,7 +512,9 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
         if (points) count *= 6;
         stream = packed;
     }
-    if (!msaa && st < 0 && !expand && !over && !im && !partial && !c->force_qpu && !c->scissor && vertex_stride == 32 && !points && count == 6 && !textures && !c->depth_test &&
+    struct uniform_runs *runs = c->draining ? c->runs : NULL;
+    bool ranged = runs && runs->n;
+    if (!ranged && !msaa && st < 0 && !expand && !over && !im && !partial && !c->force_qpu && !c->scissor && vertex_stride == 32 && !points && count == 6 && !textures && !c->depth_test &&
         !c->rgba_default && !c->cull_back && !spill && native_solid_rect(c, b, stream)) {
         c->submitted += 2;
         damage_stream(c, b, stream, count, vertex_stride);
@@ -510,6 +525,7 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
     if (st >= 0 && !c->st[st] && !storage(c, -1, st, w*h)) return true;
     if (keep_depth && !c->z[slot] && !storage(c, slot, -1, w*h)) return true;
     cz_v3d_linked_draw_t d = {
+        .ranges=ranged ? runs->range : NULL, .range_count=ranged ? runs->n : 0,
         .line_width=lines ? c->width : 0, .instance=spill ? instance : NULL,
         .program=program, .source_over=over, .vertex_uniform_count=b->vs.stage->program->uniforms,
         .vertex_uniforms=b->values[0], .fragment_uniforms=b->values[1],
@@ -613,7 +629,7 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
     }
     if (keep_depth) c->packed_z[slot] = true;
     if (!im) {
-        if (points || lines || partial || spill) damage_full(c);
+        if (points || lines || partial || spill || ranged) damage_full(c);
         else damage_stream(c, b, stream, count, vertex_stride);
         c->pending_clear = false;
         c->solid = false;

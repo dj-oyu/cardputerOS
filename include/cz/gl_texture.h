@@ -32,6 +32,8 @@
 #define GL_REPLACE                               0x1E01
 #define GL_ALPHA_BITS                            0x0D55
 #define GL_ALPHA                                 0x1906
+#define GL_SRGB8                                 0x8C41
+#define GL_SRGB8_ALPHA8                          0x8C43
 #define GL_RGBA8                                 0x8058
 #define GL_LUMINANCE                             0x1909
 #define GL_LUMINANCE_ALPHA                       0x190A

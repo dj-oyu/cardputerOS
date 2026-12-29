@@ -266,7 +266,7 @@ The hardware probe checks two sizes and eight independent texture bindings.
   no culling, depth, discard, textures or blending and a full viewport.
 * Adjacent direct 32-byte VBO triangle ranges on the default RGB565
   surface can share a submission. The queue holds a range, never client
-  pointers. It excludes depth and textures. State changes, buffer edits,
+  pointers. Compatible depth and texture state can also be batched. Buffer edits,
   readback and frame submission drain it. Logical draw counts are distinct
   from physical submissions.
 * Small level-zero RGBA8 edits retain a bounding box and the previous
@@ -731,3 +731,48 @@ it. A fence covers the pending layer even without a clear. Invalidating color
 can drop the queued layer, which has no depth, stencil or shader side effects.
 For large draws, the ARM damage scan stops once the prefix already spans the
 whole target in both dimensions. Otherwise it includes every vertex.
+
+### Browser shader probes (C30–C32)
+
+Run `webgltest c30` and `webgltest storage`. The former covers vector
+comparisons (including lessThanEqual), boolean vectors, any/all/not,
+boolean mix, named struct uniforms such as `lights[1].color` and std140
+members such as `Scene.src[1].power` (byte offset 44 in the fixture).
+Nested named types work within the compiler limits. Arrays of structures
+are supported, but array and sampler fields inside a structure are not.
+Allow up to 16 fields and 32 components per structure, 32 reflected
+fields per stage and 63 bytes per member path.
+
+The storage probe covers GL_SRGB8 and GL_SRGB8_ALPHA8 with unsigned-byte
+RGB and RGBA uploads, including immutable storage and subimages. RGB
+is decoded once on upload, leaving alpha linear. Sampling, filtering
+and mipmap generation use linear half floats (6 or 8 bytes per texel).
+This does not provide sRGB framebuffer encoding.
+
+### Vertex uniforms and small draws (C40 and C41)
+
+For large vertex programs with more than 32 uniform words, the QPU
+compiler loads eligible uniform scalars at first use. Under register
+pressure it can reload them from the uniform FIFO. The compiler still
+checks FIFO and code limits. The ELF 512-word limit can exclude shaders
+that also compute world position and normals.
+
+On the kernel default surface, consecutive triangle draws with stable
+state and buffer-backed attributes can share a submission. Contiguous
+ranges remain direct. Small indexed and split ranges retain indices
+until the batch drains. Updating numeric uniforms on a compatible
+program snapshots the old vertex and fragment words only when new
+vertices have been queued. Repeated setters between draws share that
+snapshot. A single tile list references successive shader records with
+their own uniform FIFOs. The optional per-context scratch space holds
+32,768 words and up to 512 descriptors. The program's FIFO requirements
+can lower this limit. Allocation failure or reaching capacity drains the
+previous work before the setter takes effect. Raster state changes,
+sampler updates, buffer mutations, glGetError and readback can still end
+a batch. Programs with uniform blocks, dynamic LOD or layer selectors,
+and draws using stencil or multisampling retain the old barriers.
+Run `webgltest matrix` to compare two and three mat4 transforms and 430
+small draws per case. It checks pixels and prints route and submission
+counts. The small-both case moves the same triangle 430 times while
+alternating its colour. It also checks the trailing setter, readback
+and the next frame. `webgltest fast` also tests index lifetime and range errors.

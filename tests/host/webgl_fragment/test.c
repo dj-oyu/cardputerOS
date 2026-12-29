@@ -387,8 +387,56 @@ static void unsigned_math(void)
 #include "volume.inc"
 #include "hdr.inc"
 
+static void compare_vectors(void)
+{
+    sl_stage_t s = {0};
+    sl_native_t n = {.vary=1};
+    sl_prog_t *p = compile(
+        "precision highp float; varying float v; uniform bvec3 mask;"
+        "void main(){vec3 x=vec3(v,.5,1.);vec3 y=vec3(.5);"
+        "bvec3 a=lessThanEqual(x,y);bvec3 b=greaterThan(x,y);"
+        "bvec3 d=lessThan(x,y);bvec3 e=greaterThanEqual(x,y);"
+        "vec3 rgb=mix(vec3(0.),vec3(1.),vec3(a));"
+        "bool valid=all(equal(a,not(b)))&&all(notEqual(d,e))&&any(b)&&all(mask);"
+        "gl_FragColor=vec4(mix(rgb,vec3(0.),b),float(valid));}", &s);
+    assert(s.uniform[0].type==0x8b58 && sl_native_fragment(p,&s,(u8[]){0},&n));
+    unsigned mask[3]={~0u,~0u,~0u};
+    assert(n.fs.count==3);
+    qsim_t q={.unif=mask};
+    for (int i=0; i<16; i++) q.vary[0][i]=i/16.f;
+    run(&q,&n);
+    for (int i=0; i<16; i++) assert(q.color[i]==(i<=8 ? 0xff00ffffu : 0xff00ff00u));
+    sl_free(p);
+    s=(sl_stage_t){0};
+    p=compile("#version 300 es\nprecision highp float;precision highp int;uniform uint x;out vec4 color;"
+              "void main(){bvec2 a=lessThan(uvec2(x,0u),uvec2(1u,2u));"
+              "bvec4 b=bvec4(a.yx,greaterThanEqual(ivec2(-2,4),ivec2(-3,4)));"
+              "color=vec4(b==bvec4(true,false,true,true));}",&s);
+    assert(sl_native_fragment(p,&s,NULL,&n) && n.fs.count==1);
+    q=(qsim_t){.unif=mask};
+    run(&q,&n);
+    for (int i=0; i<16; i++) assert(q.color[i]==0xffffffffu);
+    sl_free(p);
+}
+
 int main(void)
 {
+    compare_vectors();
+    {
+        sl_stage_t st = {0};
+        sl_prog_t *sp = compile(
+            "precision highp float;struct L{vec3 color;float power;};"
+            "struct Group{L item;vec2 uv;};uniform L lights[2];uniform Group other;"
+            "layout(std140) uniform Scene{float ambient;L src[2];mat2 m;} scene;"
+            "layout(std140) uniform Plain{L point;};"
+            "void main(){gl_FragColor=vec4(lights[1].color*scene.src[1].power+"
+            "other.item.color+point.color,1.);}",&st);
+        assert(st.nuniform==15 && st.nblock==2 && !strcmp(st.uniform[2].name,"lights[1].color"));
+        assert(!strcmp(st.uniform[4].name,"other.item.color"));
+        assert(st.uniform[8].block_word==4 && st.uniform[11].block_word==11);
+        assert(st.block[0].words==20 && st.block[1].words==4);
+        sl_free(sp);
+    }
     volume();
     hdr_sample();
     arithmetic();

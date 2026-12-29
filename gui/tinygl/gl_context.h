@@ -40,6 +40,11 @@ struct cz_gl_ctx {
     unsigned batch_first, batch_count, batch_calls, batch_stride;
     int failure;
     bool buffers_only, lost, draining;
+#ifndef CZ_USER_LIB
+    struct uniform_runs *runs;
+    bool batch_indexed;
+    u32 *batch_indices; /* private normalized indices for gathered VBO draws */
+#endif
 #endif
     /* state */
     float clear[4];

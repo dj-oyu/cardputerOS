@@ -5,10 +5,11 @@
 
 enum { SG_NAME = 64, SG_SYMBOLS = 56, SG_SOURCE = 64 * 1024, SG_PARTS = 4096, SG_ATTRS = 8 };
 enum { SG_ATTR = 1, SG_VARY, SG_UNIFORM, SG_LOCAL };
-enum { SG_INT = 5, SG_IVEC2, SG_IVEC3, SG_IVEC4, SG_MAT3, SG_SAMPLER, SG_CUBE, SG_MAT2, SG_BOOL, SG_MATRIX = 16, SG_VOLUME, SG_ARRAY, SG_UINT, SG_UVEC2, SG_UVEC3, SG_UVEC4 };
+enum { SG_INT = 5, SG_IVEC2, SG_IVEC3, SG_IVEC4, SG_MAT3, SG_SAMPLER, SG_CUBE, SG_MAT2, SG_BOOL, SG_MATRIX = 16, SG_VOLUME, SG_ARRAY, SG_UINT, SG_UVEC2, SG_UVEC3, SG_UVEC4, SG_BVEC2, SG_BVEC3, SG_BVEC4 };
 enum { SG_LOCATIONS = SL_VERTEX_UNIFORMS + SL_MAX_UNIFORMS + SL_STAGE_UNITS };
 
 static bool sg_sampler(int type) { return type == SG_SAMPLER || type == SG_CUBE || type == SG_VOLUME || type == SG_ARRAY; }
+static bool sg_boolean(int type) { return type == SG_BOOL || (type >= SG_BVEC2 && type <= SG_BVEC4); }
 static bool sg_unsigned(int type) { return type >= SG_UINT && type <= SG_UVEC4; }
 static bool sg_integer(int type) { return (type >= SG_INT && type <= SG_IVEC4) || sg_unsigned(type); }
 static int sg_columns(int type)
@@ -18,6 +19,7 @@ static int sg_columns(int type)
 
 static int sg_width(int type)
 {
+    if (type >= SG_BVEC2 && type <= SG_BVEC4) return type - SG_BVEC2 + 2;
     if (sg_unsigned(type)) return type - SG_UINT + 1;
     if (sg_integer(type)) return type - SG_INT + 1;
     if (sg_sampler(type) || type == SG_BOOL) return 1;
@@ -943,7 +945,8 @@ static void sg_get_active(unsigned id, bool uniform, unsigned index, int size, i
         [SG_VOLUME] = GL_SAMPLER_3D, [SG_ARRAY] = GL_SAMPLER_2D_ARRAY,
         [SG_UINT] = GL_UNSIGNED_INT, [SG_UVEC2] = GL_UNSIGNED_INT_VEC2,
         [SG_UVEC3] = GL_UNSIGNED_INT_VEC3, [SG_UVEC4] = GL_UNSIGNED_INT_VEC4,
-        [SG_BOOL] = GL_BOOL, [SG_MATRIX] = GL_FLOAT_MAT4
+        [SG_BOOL] = GL_BOOL, [SG_BVEC2] = GL_BOOL_VEC2,
+        [SG_BVEC3] = GL_BOOL_VEC3, [SG_BVEC4] = GL_BOOL_VEC4, [SG_MATRIX] = GL_FLOAT_MAT4
     };
     sg_program *p = sg_prog(id);
     if (!p) return;
@@ -1081,6 +1084,9 @@ static sg_uniform *sg_location(sg_binary *b, int loc, int *element)
 
 /* Update both stages at the uniform change, not for every vertex. Keep
  * integers in their original representation, including values beyond 2^24. */
+#ifndef CZ_USER_LIB
+#include "gl_uniform_runs.inc"
+#endif
 static void sg_set(int loc, int type, int count, const void *value)
 {
     if (!sg_ready() || loc == -1) return;
@@ -1091,7 +1097,8 @@ static void sg_set(int loc, int type, int count, const void *value)
     if (!u) return;
     const sg_symbol *s = u->decl;
     bool sampler = sg_sampler(s->type);
-    bool boolean = s->type == SG_BOOL && (type == SG_INT || type == 1);
+    bool boolean = sg_boolean(s->type) && sg_width(s->type) == sg_width(type) &&
+                   (sg_integer(type) || (type >= 1 && type <= 4));
     if ((!s->is_array && count > 1) || (s->type != type && !boolean && !(type == SG_INT && sampler))) {
         gl_error(GL_INVALID_OPERATION);
         return;
@@ -1107,7 +1114,11 @@ static void sg_set(int loc, int type, int count, const void *value)
             b->units[u->offset[1] + element + i] = (unsigned)units[i];
         return;
     }
+#ifndef CZ_USER_LIB
+    if (!save_uniform_run(g_ctx, b) && !gl_sync()) return;
+#else
     if (!gl_sync()) return;
+#endif
     int width = sg_width(type);
     for (int k = 0; k < 2; ++k) {
         if (u->offset[k] < 0) continue;
@@ -1115,8 +1126,9 @@ static void sg_set(int loc, int type, int count, const void *value)
         u32 *dst = b->values[k] + start;
         if (boolean) {
             /* Shared stage IR represents boolean true as a full bit mask. */
-            for (int i = 0; i < count; ++i) {
-                bool on = type == SG_INT ? ((const int *)value)[i] != 0 :
+            for (int i = 0; i < width * count; ++i) {
+                bool on = sg_unsigned(type) ? ((const unsigned *)value)[i] != 0 :
+                          sg_integer(type) ? ((const int *)value)[i] != 0 :
                                            ((const float *)value)[i] != 0.0f;
                 dst[i] = on ? ~0u : 0;
             }
@@ -1153,7 +1165,7 @@ static void sg_read(unsigned id, int loc, float *fv, int *iv)
     const u32 *src = sg_sampler(type) ? &b->units[u->offset[1] + element]
                                        : b->values[k] + u->offset[k] + width * element;
     for (int i = 0; i < width; ++i) {
-        if (type == SG_BOOL) {
+        if (sg_boolean(type)) {
             if (iv) iv[i] = src[i] != 0;
             else fv[i] = src[i] != 0;
         } else if (sg_integer(type) || sg_sampler(type)) {
@@ -1239,7 +1251,7 @@ static bool sg_upload_blocks(sg_binary *b)
                     for (int r = 0; r < rows; ++r) {
                         u32 x;
                         memcpy(&x, src + r*sizeof(u32), sizeof x);
-                        if (type == SG_BOOL) x = x ? ~0u : 0;
+                        if (sg_boolean(type)) x = x ? ~0u : 0;
                         else if (sg_integer(type) && !sg_unsigned(type)) {
                             float v = (float)(i32)x;
                             memcpy(&x, &v, sizeof x);

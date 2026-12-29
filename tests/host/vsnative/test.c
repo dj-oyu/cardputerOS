@@ -35,6 +35,11 @@ static void exercise_layout(const char *src, bool full)
     u32 u[SL_VERTEX_UNIFORMS] = {0};
     for (int i = 0; i < 16; i++) u[i] = bits(i % 5 ? .0625f : 1.f);
     u[16] = bits(1.25f);
+    if (p->uniforms == 48) {
+        printf("Three matrices: %u CS and %u VS words\n", native.cs.words, native.vs.words);
+        for (int i = 16; i < 48; ++i)
+            u[i] = bits((i % 16) % 5 ? (i % 7 - 3) / 64.f : 1.f);
+    }
     if (p->uniforms > 64) {
         for (unsigned i = 0; i < p->uniforms; i++) u[i] = bits(i / 512.f);
         u[0] = bits(126.f);
@@ -258,6 +263,12 @@ static void rejected(void)
 
 int main(void)
 {
+    exercise("attribute vec3 p;uniform mat4 A,B,C;"
+             "void main(){gl_Position=A*B*C*vec4(p,1.);}");
+    exercise("attribute vec3 p,n;uniform mat4 A,B,C;varying vec3 normal;"
+             "void main(){gl_Position=A*B*C*vec4(p,1.);normal=mat3(C)*n;}");
+    exercise("attribute vec3 p,n;uniform mat4 A,B,C;varying vec3 normal,world;"
+             "void main(){world=(C*vec4(p,1.)).xyz;normal=mat3(C)*n;gl_Position=A*B*C*vec4(p,1.);}");
     exercise("attribute vec3 pos;attribute vec2 uv;uniform mat4 mvp;uniform float gain;"
              "varying vec2 v;void main(){gl_Position=mvp*vec4(pos,1.);v=uv*gain;}");
     exercise("attribute vec4 a,b;varying vec4 v,w;void main(){gl_Position=vec4(a.xyz,1.);"

@@ -363,6 +363,9 @@ static bool layer_submit(cz_gl_ctx_t *c, const float *stream, unsigned count);
 #include "gl_state.inc"
 static bool shader_fragment(cz_gl_ctx_t *, unsigned, float [3], float, int, int, float, int, int, float [4], const float *, const float *);
 #include "gl_damage.inc"
+#ifndef CZ_USER_LIB
+static void discard_uniform_runs(cz_gl_ctx_t *c);
+#endif
 #include "gl_surface.inc"
 #include "gl_geometry.inc"
 #include "gl_texture.inc"
@@ -391,7 +394,49 @@ static bool layer_gather(cz_gl_ctx_t *, unsigned, unsigned, const u8 *, size_t);
 #include "gl_fullscreen.inc"
 #endif
 #endif
-/* Only validated direct triangle VBOs reach this queue. State mutations
+#ifndef CZ_USER_LIB
+static void discard_uniform_runs(cz_gl_ctx_t *c)
+{
+    if (c->runs) c->runs->n = c->runs->vertices = c->runs->words = 0;
+}
+
+static void flush_uniform_runs(cz_gl_ctx_t *c, unsigned count)
+{
+    struct uniform_runs *r = c->runs;
+    sg_binary *b = sg_current();
+    unsigned first = c->batch_indexed ? 0 : c->batch_first;
+    const u8 *indices = c->batch_indexed ? (const u8 *)c->batch_indices : NULL;
+    c->batch_indexed = false;
+    if (count > r->vertices)
+        r->range[r->n++] = (cz_v3d_linked_range_t){
+            .vertex_uniforms=b->values[0], .fragment_uniforms=b->values[1],
+            .count=count - r->vertices
+        };
+    glBegin(GL_TRIANGLES);
+    if (!c->in_begin) { discard_uniform_runs(c); return; }
+    bool done = native_draw(first, count, indices, sizeof(u32));
+    glEnd();
+    unsigned n = r->n;
+    discard_uniform_runs(c);
+    if (done) return;
+
+    /* If the combined gather or driver allocation did not fit, replay
+     * the original ranges with the values active at each draw. */
+    u32 *vs = b->values[0], *fs = b->values[1];
+    c->batch_calls = 1;
+    for (unsigned i = 0; i < n && !c->failure; ++i) {
+        const cz_v3d_linked_range_t *run = &r->range[i];
+        b->values[0] = (u32 *)run->vertex_uniforms;
+        b->values[1] = (u32 *)run->fragment_uniforms;
+        arrays_draw(GL_TRIANGLES, first, run->count, indices, sizeof(u32), 1);
+        if (indices) indices += run->count * sizeof(u32);
+        else first += run->count;
+    }
+    b->values[0] = vs;
+    b->values[1] = fs;
+}
+#endif
+/* Validated VBO ranges and private triangle snapshots. State mutations
  * drain it first. Recheck the actual VBO span in native_draw but avoid
  * repeating array preflight and glBegin/glEnd on the common path. */
 static void flush_stream(cz_gl_ctx_t *c)
@@ -401,6 +446,19 @@ static void flush_stream(cz_gl_ctx_t *c)
     c->batch_int_xy = NULL;
     c->batch_count = 0;
     c->draining = true;
+#ifndef CZ_USER_LIB
+    if (c->runs && c->runs->n) {
+        flush_uniform_runs(c, count);
+        c->draining = false;
+        return;
+    }
+    if (c->batch_indexed) {
+        c->batch_indexed = false;
+        arrays_draw(GL_TRIANGLES, 0, count, (const u8 *)c->batch_indices, sizeof(u32), 1);
+        c->draining = false;
+        return;
+    }
+#endif
     if (c->batch_stride) {
         elf_flush_gather(c, count);
         c->draining = false;
@@ -691,6 +749,7 @@ const u8 *cz_gl_output_rgba(cz_gl_ctx_t *ctx)
 {
     if (!ctx || !ctx->rgba_default) return NULL;
     if (ctx->worker) cz_wait_event(&frame_events, !ctx->worker, -1);
+    if (ctx->batch_count && ctx == g_ctx) flush_stream(ctx);
     return ctx->lost ? NULL : (const u8 *)ctx->out;
 }
 int cz_gl_width(cz_gl_ctx_t *ctx) { return ctx ? ctx->w : 0; }

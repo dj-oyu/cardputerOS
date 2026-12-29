@@ -233,6 +233,7 @@ static u8  *g_shader_rec; /* shader record + attribute records              */
 static cz_v3d_nv_vertex_t *g_verts;   /* also the GL path's vertices         */
 static u8  *g_gl_recs;    /* GL shader records, V3D_GL_REC_BYTES a draw     */
 static u32 *g_gl_unif;    /* their uniform streams, V3D_GL_UNIF_WORDS a draw */
+static u32 g_gl_stride;  /* uniform words between recorded draws */
 static u32  g_gl_draws;   /* draws of the last GL frame                    */
 #define V3D_GL_CODES 5u
 static u64 *g_gl_code[V3D_GL_CODES]; /* coordinate shader, vertex shader lit / unlit, FX without / with a texture */
@@ -793,6 +794,7 @@ static int v3d_fill_gl_records(const cz_v3d_frame_t *f)
                 return rc;
         }
     }
+    g_gl_stride = V3D_GL_UNIF_WORDS;
     g_gl_draws = f->num_draws;
     return 0;
 }
@@ -872,7 +874,7 @@ static unsigned linked_stencil(const cz_v3d_linked_draw_t *d, const u64 *code, u
 }
 
 static int linked_stage(const cz_v3d_linked_draw_t *d, const sl_native_code_t *s,
-                        unsigned slot, unsigned offset)
+                        unsigned slot, unsigned offset, u8 *rec, u32 *fifo)
 {
     const bool fragment = slot == 2;
     unsigned vw = d->vp_w ? d->vp_w : d->width;
@@ -882,7 +884,6 @@ static int linked_stage(const cz_v3d_linked_draw_t *d, const sl_native_code_t *s
     if (count > SL_NATIVE_VERTEX_WORDS) return -CZ_EINVAL;
     bool cleaned = false;
     unsigned planes = 0;
-    u32 *fifo = g_gl_unif + slot * SL_NATIVE_INPUTS;
     if (!s->words || s->words > SL_NATIVE_WORDS || s->count > SL_NATIVE_INPUTS)
         return -CZ_EINVAL;
     for (u32 i = 0; i < s->count; i++) {
@@ -920,7 +921,7 @@ static int linked_stage(const cz_v3d_linked_draw_t *d, const sl_native_code_t *s
             if (!plane->base || ((uintptr_t)plane->base & 3) ||
                 plane->bytes != (((u64)shape->w*shape->h*shape->depth*shape->word_bytes + 3) & ~3ull))
                 return -CZ_EINVAL;
-            if (!(planes & (1u << j)) && v3d_cached(plane->base)) {
+            if (rec == g_gl_recs && !(planes & (1u << j)) && v3d_cached(plane->base)) {
                 cz_dcache_clean(plane->base, plane->bytes);
                 planes |= 1u << j;
             }
@@ -949,6 +950,9 @@ static int linked_stage(const cz_v3d_linked_draw_t *d, const sl_native_code_t *s
             return -CZ_EINVAL;
         }
     }
+    u8 *r = rec + offset;
+    cl_p32(r, 8, V3D_BUS(fifo));
+    if (rec != g_gl_recs) return 0;   /* common shader and attribute setup copied */
     const u64 *code = s->code;
     unsigned words = s->words;
     if (fragment && d->source_over) {
@@ -963,14 +967,12 @@ static int linked_stage(const cz_v3d_linked_draw_t *d, const sl_native_code_t *s
     }
     if (v3d_cached(code))
         cz_dcache_clean(code, words * sizeof(*code));
-    u8 *r = g_gl_recs + offset;
     if (!fragment) {
         r[0] = (u8)s->count;
         r[2] = 1;                      /* select the sole attribute */
         r[3] = (u8)linked_bytes(d->program);
     }
     cl_p32(r, 4, V3D_BUS(code));
-    cl_p32(r, 8, V3D_BUS(fifo));
     return 0;
 }
 
@@ -978,24 +980,44 @@ static int linked_record(const cz_v3d_linked_draw_t *d)
 {
     _Static_assert(3 * SL_NATIVE_INPUTS <= CZ_V3D_GL_MAX_DRAWS * V3D_GL_UNIF_WORDS,
                    "linked uniform streams");
+    _Static_assert(CZ_V3D_LINKED_MAX_RANGES <= CZ_V3D_GL_MAX_DRAWS, "shader records");
     g_gl_draws = 0;
-    memset(g_gl_recs, 0, V3D_GL_REC_BYTES);
     const sl_native_t *p = d->program;
-    int rc = linked_stage(d, &p->vs, 0, 12);
-    if (!rc) rc = linked_stage(d, &p->cs, 1, 24);
-    if (!rc) rc = linked_stage(d, &p->fs, 2, 0);
-    if (rc) return rc;
-    u8 *r = g_gl_recs;
-    r[0] = 0x05u;                      /* single-threaded FS, clip enabled */
-    r[3] = (u8)p->vary;
-    cl_p32(r, 36, V3D_BUS(d->vertices));
     unsigned bytes = linked_bytes(p);
     unsigned stride = d->vertex_stride ? d->vertex_stride : 32;
-    r[40] = (u8)(bytes - 1);
-    r[41] = (u8)stride;
+    /* Preserve the diagnostic layout of a single draw. Multiple ranges
+     * share this same DMA pool, with compact, 16-byte aligned FIFOs. */
+    unsigned n = d->range_count ? d->range_count : 1;
+    unsigned vs = d->range_count ? cz_v3d_linked_stage_stride(&p->vs) : SL_NATIVE_INPUTS;
+    unsigned cs = d->range_count ? cz_v3d_linked_stage_stride(&p->cs) : SL_NATIVE_INPUTS;
+    unsigned fs = d->range_count ? cz_v3d_linked_stage_stride(&p->fs) : SL_NATIVE_INPUTS;
+    g_gl_stride = vs + cs + fs;
+    cz_v3d_linked_draw_t draw = *d;
+    for (unsigned i = 0; i < n; ++i) {
+        u8 *r = g_gl_recs + i * V3D_GL_REC_BYTES;
+        u32 *fifo = g_gl_unif + i * g_gl_stride;
+        if (!i) {
+            memset(r, 0, V3D_GL_REC_BYTES);
+            r[0] = 0x05u;              /* single-threaded FS, clip enabled */
+            r[3] = (u8)p->vary;
+            cl_p32(r, 36, V3D_BUS(d->vertices));
+            r[40] = (u8)(bytes - 1);
+            r[41] = (u8)stride;
+        } else {
+            memcpy(r, g_gl_recs, V3D_GL_REC_BYTES);
+        }
+        if (d->range_count) {
+            draw.vertex_uniforms = d->ranges[i].vertex_uniforms;
+            draw.fragment_uniforms = d->ranges[i].fragment_uniforms;
+        }
+        int rc = linked_stage(&draw, &p->vs, 0, 12, r, fifo);
+        if (!rc) rc = linked_stage(&draw, &p->cs, 1, 24, r, fifo + vs);
+        if (!rc) rc = linked_stage(&draw, &p->fs, 2, 0, r, fifo + vs + cs);
+        if (rc) return rc;
+    }
     if (v3d_cached(d->vertices))
         cz_dcache_clean(d->vertices, (size_t)(d->count - 1) * stride + bytes);
-    g_gl_draws = 1;
+    g_gl_draws = n;
     return 0;
 }
 
@@ -1316,7 +1338,8 @@ static void cl_pf(u8 *b, u32 off, float v) { if (b) memcpy(b + off, &v, 4); }
  * The screen position the shaders write is relative to the viewport centre
  * (Viewport Offset); the clipper uses the same scales for the vertices it
  * makes when it cuts a triangle at the near plane. */
-static void v3d_bcl_gl_draws(v3d_cl_t *cl, const cz_v3d_frame_t *f)
+static void v3d_bcl_gl_draws(v3d_cl_t *cl, const cz_v3d_frame_t *f,
+                             const cz_v3d_linked_draw_t *linked)
 {
     i32 window[4] = { 0, 0, f->w, f->h };           /* v3d_build_bcl() set it */
     bool early = g_early_z;
@@ -1347,23 +1370,33 @@ static void v3d_bcl_gl_draws(v3d_cl_t *cl, const cz_v3d_frame_t *f)
         u8 *z = cl_pkt(cl, PK_CLIPPER_Z, 8);
         cl_pf(z, 0, 0.5f);               /* offset, then scale */
         cl_pf(z, 4, 0.5f);
-        u8 *sh = cl_pkt(cl, PK_SHADER_STATE_GL, 4);
-        const u8 *rec = &g_gl_recs[i * V3D_GL_REC_BYTES];
-        /* The VS selects every array, mask 1 for linked draws or 3 for fixed. */
-        cl_p32(sh, 0, V3D_BUS(rec) | (rec[14] == 1 ? 1u : 2u));
-        u8 *ap = cl_pkt(cl, PK_ARRAY_PRIM, 9);
-        cl_p8(ap, 0, (u8)d->mode);
-        cl_p32(ap, 1, d->count);
-        cl_p32(ap, 5, d->first);
+        /* Linked ranges need only another record and primitive. In
+         * particular do not restart binning, clear tiles or reset depth. */
+        unsigned n = linked ? linked->range_count : 0;
+        unsigned first = d->first;
+        for (unsigned j = 0; j < (n ? n : 1); ++j) {
+            unsigned count = n ? linked->ranges[j].count : d->count;
+            u8 *sh = cl_pkt(cl, PK_SHADER_STATE_GL, 4);
+            const u8 *rec = &g_gl_recs[(i + j) * V3D_GL_REC_BYTES];
+            /* VS selects all arrays, mask 1 for linked or 3 for fixed. */
+            cl_p32(sh, 0, V3D_BUS(rec) | (rec[14] == 1 ? 1u : 2u));
+            u8 *ap = cl_pkt(cl, PK_ARRAY_PRIM, 9);
+            cl_p8(ap, 0, (u8)d->mode);
+            cl_p32(ap, 1, count);
+            cl_p32(ap, 5, first);
+            first += count;
+        }
     }
 }
 
 /* ---- pass 1: the binning control list ------------------------------------ */
 static void v3d_build_bcl(v3d_cl_t *cl, const cz_v3d_frame_t *f,
-                          u32 tiles_x, u32 tiles_y, const cz_v3d_batch_t *batch, float line_width)
+                          u32 tiles_x, u32 tiles_y, const cz_v3d_batch_t *batch,
+                          const cz_v3d_linked_draw_t *linked)
 {
     /* only the part this frame can use: the memory is not cached */
-    cl_reset(cl, g_bcl, f->draws ? 4096u + f->num_draws * V3D_GL_BCL_BYTES : 4096u);
+    unsigned records = linked && linked->range_count ? linked->range_count : f->num_draws;
+    cl_reset(cl, g_bcl, f->draws ? 4096u + records * V3D_GL_BCL_BYTES : 4096u);
 
     /* Tile Binning Mode Configuration.  Field offsets are vc4_packet.xml's,
      * counted from the payload that follows the code byte: tile allocation
@@ -1394,8 +1427,9 @@ static void v3d_build_bcl(v3d_cl_t *cl, const cz_v3d_frame_t *f,
     cl_p16(vp, 2, 0u);
 
     if (f->draws) {
-        if (line_width > 0) cl_pf(cl_pkt(cl, PK_LINE_WIDTH, 4), 0, line_width);
-        v3d_bcl_gl_draws(cl, f);
+        if (linked && linked->line_width > 0)
+            cl_pf(cl_pkt(cl, PK_LINE_WIDTH, 4), 0, linked->line_width);
+        v3d_bcl_gl_draws(cl, f, linked);
         cl_pkt(cl, PK_FLUSH_ALL, 0);
         if (f->wait_semaphore)
             cl_pkt(cl, PK_INC_SEMAPHORE, 0);
@@ -1947,7 +1981,7 @@ static int submit_internal(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out,
     v3d_cache_clean_invalidate(g_tiles, g_tiles_bytes);
 
     v3d_cl_t bcl, rcl;
-    v3d_build_bcl(&bcl, f, tiles_x, tiles_y, batch, linked ? linked->line_width : 0);
+    v3d_build_bcl(&bcl, f, tiles_x, tiles_y, batch, linked);
     cl_end(&bcl, &g_bcl_left);
     const u32 rendered_tiles = v3d_build_rcl(&rcl, f, tiles_x, tiles_y, batch, linked);
     cl_end(&rcl, &g_rcl_left);
@@ -2322,7 +2356,7 @@ const u32 *cz_v3d_gl_draw_uniforms(u32 i, u32 *count_out)
         return NULL;
     if (count_out)
         *count_out = g_gl_recs[i * V3D_GL_REC_BYTES + 12u];
-    return &g_gl_unif[i * V3D_GL_UNIF_WORDS];
+    return &g_gl_unif[i * g_gl_stride];
 }
 
 const u64 *cz_v3d_gl_code(u32 which, u32 *words_out)
@@ -2360,7 +2394,7 @@ int cz_v3d_replay_info(cz_v3d_replay_t *r)
     r->binpool = V3D_BUS(g_binpool[0]);
     r->binpool_bytes = V3D_BINPOOL_BYTES;
     r->unif = g_gl_draws ? g_gl_unif : NULL;
-    r->unif_words = g_gl_draws ? V3D_GL_UNIF_WORDS : 0u;
+    r->unif_words = g_gl_draws ? g_gl_stride : 0u;
     return 0;
 }
 
@@ -2866,6 +2900,16 @@ int cz_v3d_submit_linked(const cz_v3d_linked_draw_t *d)
     if ((d->clip_x || d->clip_y || d->clip_w || d->clip_h) &&
         (!d->clip_w || !d->clip_h || (u32)d->clip_x + d->clip_w > d->width ||
          (u32)d->clip_y + d->clip_h > d->height)) return -CZ_EINVAL;
+    if (d->range_count) {
+        if (!d->ranges || d->range_count > cz_v3d_linked_range_limit(d->program)) return -CZ_EINVAL;
+        unsigned remaining = d->count;
+        for (unsigned i = 0; i < d->range_count; ++i) {
+            unsigned n = d->ranges[i].count;
+            if (!n || n > remaining || n % (d->line_width ? 2u : 3u)) return -CZ_EINVAL;
+            remaining -= n;
+        }
+        if (remaining) return -CZ_EINVAL;
+    }
     if (d->program->attribute_words > 32 || (d->vertex_stride & 3u) ||
         d->vertex_stride > 255 ||
         (d->vertex_stride ? d->vertex_stride : 32u) < linked_bytes(d->program)) return -CZ_EINVAL;

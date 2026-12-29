@@ -7,6 +7,12 @@ static void es_storage(gl_texture_t *t, int target, int levels, int format, int 
     if (levels > TEX_LEVELS || (1 << (levels - 1)) > CZ_MAX(CZ_MAX(w,h), target == GL_TEXTURE_3D ? d : 1))
         return gl_error(GL_INVALID_OPERATION);
     int fp, base = tex_float_format(format, &fp);
+    bool srgb = format == GL_SRGB8 || format == GL_SRGB8_ALPHA8;
+    if (srgb) {
+        if (target != GL_TEXTURE_2D && target != GL_TEXTURE_CUBE_MAP) return gl_error(GL_INVALID_ENUM);
+        base = format == GL_SRGB8 ? GL_RGB : GL_RGBA;
+        fp = 2;
+    }
     if (format == GL_R8) base = GL_RED;
     if (format == GL_RG8) base = GL_RG;
     if (!fp && format != GL_R8 && format != GL_RG8 && format != GL_RGBA8 && format != GL_RGB8 && format != GL_RGB565) return gl_error(GL_INVALID_ENUM);
@@ -23,7 +29,7 @@ static void es_storage(gl_texture_t *t, int target, int levels, int format, int 
     for (int i = 0; i < levels; ++i) {
         for (int f = 0; f < (next.extra ? 6 : 1); ++f) {
             gl_image_t *im = &tex_face_chain(&next, f)[i];
-            *im = (gl_image_t){.w=w, .h=h, .depth=d, .fp=fp,
+            *im = (gl_image_t){.w=w, .h=h, .depth=d, .fp=fp, .srgb=srgb,
                                .format=fp || base == GL_RED || base == GL_RG ? base : format == GL_RGBA8 ? GL_RGBA : GL_RGB,
                                .bytes=fp ? fp * tex_float_channels(base) : base == GL_RED ? 1 :
                                       base == GL_RG || format == GL_RGB565 ? 2 : 4, .serial=image_serial + 1};

@@ -335,6 +335,12 @@ Peripherals + errata, the Cortex-A53 TRM and the ARM ARM.
   page tables (written with the MMU off) are invalidated by VA before the cacheable walker uses them.
 * Early mailbox: waits on the ARM->VC mailbox status (`MAIL1_STA`, 0xB8B8) instead of mailbox 0's;
   the early buffers own a full 64-byte cache line.
+* When a linked Maps module supplies the weak receiver hook
+  `cz_map_cap_rx_byte`, the mini UART reserves GPIO15 for GNSS input
+  throughout the boot. GPIO14 stays an input. The hook discards bytes
+  outside a reception session and the shell never parses receiver data.
+  Use USB for the console on these builds. Builds without the hook retain
+  the serial console.
 * Console: GPIO15 (mini UART RX) gets a pull-up (reset default is pull-down: an unconnected console
   pad would read as a permanent break -> junk bytes and an RX interrupt storm that keeps the CPU out
   of WFI). `cz_time_init()` now runs before `cz_console_init()` so the GPPUD delays work.

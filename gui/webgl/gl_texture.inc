@@ -451,6 +451,20 @@ static void tex_changed(gl_texture_t *t, gl_image_t *im, int x, int y, int w, in
     im->serial = ++image_serial;
 }
 
+/* Decode once, before filtering, so native and scalar sampling and mip
+ * generation share the same linear data. Alpha never uses the sRGB curve. */
+static const _Float16 *tex_srgb_table(void)
+{
+    static _Float16 table[256];
+    if (!table[255]) {
+        for (int i = 0; i <= 255; ++i) {
+            float x = i / 255.f;
+            table[i] = (_Float16)(i <= 10 ? x / 12.92f : powf((x + .055f) / 1.055f, 2.4f));
+        }
+    }
+    return table;
+}
+
 static bool tex_upload(gl_texture_t *t, gl_image_t *im, int x, int y, int w, int h,
                        const u8 *pixels, int bpp)
 {
@@ -464,6 +478,17 @@ static bool tex_upload(gl_texture_t *t, gl_image_t *im, int x, int y, int w, int
         if (j && j % 32 == 0 && w >= 128) cz_yield();
         int first = (y + j) * im->w + x;
         const u8 *src = pixels ? pixels + stride * j : NULL;
+        if (im->srgb) {
+            if (src) {
+                const _Float16 *decode = tex_srgb_table();
+                for (int i = 0; i < w; ++i, src += bpp) {
+                    _Float16 color[4] = { decode[src[0]], decode[src[1]], decode[src[2]],
+                                         bpp == 4 ? (_Float16)(src[3] / 255.f) : 1 };
+                    memcpy(im->rgba + (first + i) * im->bytes, color, im->bytes);
+                }
+            }
+            continue;
+        }
         if (!im->dma && im->bytes == bpp && (bpp != 4 || im->format != GL_RGB)) {
             /* New images are zeroed by calloc. No staging, even for padded atlases. */
             if (src) memcpy(im->rgba + first * bpp, src, (size_t)w * bpp);
@@ -550,6 +575,11 @@ void glTexImage2D(int target, int level, int internalformat, int w, int h,
     if (!t || !tex_dimensions(t, target, level, w, h)) return;
     if (t->obj[(tex_cube_face(target) ? t->cube_bound : t->bound)[t->active]].immutable)
         return gl_error(GL_INVALID_OPERATION);
+    bool srgb = internalformat == GL_SRGB8 || internalformat == GL_SRGB8_ALPHA8;
+    if (srgb) {
+        internalformat = internalformat == GL_SRGB8 ? GL_RGB : GL_RGBA;
+        if (format != internalformat || type != GL_UNSIGNED_BYTE) return gl_error(GL_INVALID_OPERATION);
+    }
     if (internalformat == 3) internalformat = GL_RGB;
     if (internalformat == 4) internalformat = GL_RGBA;
     int fp = tex_float_width(type), sized;
@@ -570,8 +600,8 @@ void glTexImage2D(int target, int level, int internalformat, int w, int h,
     }
     int bpp = tex_input_bpp(internalformat, format, type);
     if (!bpp || !gl_sync()) return;
-    gl_image_t next = { .w = w, .h = h, .format = internalformat,
-                        .fp = fp, .bytes = fp || internalformat == GL_RED || internalformat == GL_RG ?
+    gl_image_t next = { .w = w, .h = h, .format = internalformat, .srgb = srgb,
+                        .fp = srgb ? 2 : fp, .bytes = srgb ? 2*bpp : fp || internalformat == GL_RED || internalformat == GL_RG ?
                                  bpp : internalformat == GL_ALPHA ? 1 :
                                  internalformat == GL_RGB && bpp == 2 ? 2 : 4 };
     if (w && h) {
@@ -595,7 +625,8 @@ void glTexSubImage2D(int target, int level, int x, int y, int w, int h,
     gl_texture_t *t = tex_state();
     if (!t || !tex_dimensions(t, target, level, w, h)) return;
     gl_image_t *im = tex_image_target(t, target, level);
-    if (im->fp != tex_float_width(type)) return gl_error(GL_INVALID_OPERATION);
+    if (im->srgb ? type != GL_UNSIGNED_BYTE || format != im->format : im->fp != tex_float_width(type))
+        return gl_error(GL_INVALID_OPERATION);
     int bpp = tex_input_bpp(im->format, format, type);
     if (!bpp) return;
     if (!im->format) gl_error(GL_INVALID_OPERATION);
@@ -622,7 +653,7 @@ static bool tex_cube_complete(gl_texobj_t *obj, bool mipmaps)
         for (int f = 0; f < 6; ++f) {
             gl_image_t *im = &tex_face_chain(obj, f)[i];
             if (!im->rgba || im->w != size || im->h != size || im->format != format ||
-                im->fp != obj->image[base].fp) return false;
+                im->srgb != obj->image[base].srgb || im->fp != obj->image[base].fp) return false;
         }
         if (!mipmaps || size == 1 || i == tex_last(obj)) return true;
         size = tex_half(size);
@@ -640,6 +671,7 @@ static bool tex_build_levels(gl_image_t *prev, gl_image_t *chain, int target, in
         im->h = tex_half(prev->h);
         im->bytes = prev->bytes;
         im->fp = prev->fp;
+        im->srgb = prev->srgb;
         im->serial = ++image_serial;
         int slices = CZ_MAX(prev->depth, 1);
         im->depth = volume ? tex_half(slices) : slices;
@@ -749,7 +781,7 @@ static void texture_lod(cz_gl_ctx_t *c, unsigned unit, float dudx, float dvdx, f
             h = tex_half(h);
             gl_image_t *level = &obj->image[++last];
             if (!level->rgba || level->w != w || level->h != h ||
-                level->fp != im->fp || level->format != im->format)
+                level->srgb != im->srgb || level->fp != im->fp || level->format != im->format)
                 return;
         }
     }

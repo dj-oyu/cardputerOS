@@ -15,6 +15,9 @@ static int stage_type(u32 type)
     case GL_FLOAT_MAT3: return SG_MAT3;
     case GL_FLOAT_MAT4: return SG_MATRIX;
     case GL_BOOL: return SG_BOOL;
+    case GL_BOOL_VEC2: return SG_BVEC2;
+    case GL_BOOL_VEC3: return SG_BVEC3;
+    case GL_BOOL_VEC4: return SG_BVEC4;
     case GL_INT: return SG_INT;
     case GL_INT_VEC2: return SG_IVEC2;
     case GL_INT_VEC3: return SG_IVEC3;
