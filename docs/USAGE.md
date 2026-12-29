@@ -1941,7 +1941,7 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `display.brightness` | 60 | backlight 0–100 |
 | `power.dim_s` | 20 | seconds without input before the display dims |
 | `power.sleep_s` | 60 | seconds before the display turns off (any key wakes it and is not typed). While ZClaw works on a request, this holds for the dimmed display too |
-| `power.cores` | 4 | cores that heavy computations (camera pictures, shrinking the HDMI desktop) may use, 1 to 4. One with the `powersave` policy or at 10 % battery and below, two when the chip is at 75 °C or hotter. A change takes effect within a minute; `cores` shows the state, `cores bench` the speed |
+| `power.cores` | 4 | cores that heavy computations (camera pictures, shrinking the HDMI desktop) may use, 1 to 4. One with the `powersave` policy or at 10 % battery and below, two when the chip is at 75 °C or hotter. A change takes effect within a minute; `cores` shows the state, `cores bench` the speed. With 1, `Worker`s of scripts wait until there are more again; compiling TypeScript takes a core all the same |
 | `audio.volume` | 50 | speaker / headphone volume 0–100 |
 | `wifi.enabled` | 1 | WiFi radio on at boot (powers down after 120 s idle without a saved network) |
 | `wifi.autoconnect` | 1 | join known networks automatically |
@@ -1975,6 +1975,7 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `web.scripts` | 1 | 0: the [Web](#web) app runs no scripts of pages |
 | `web.script_seconds` | 10 | how long such a script may compute without a pause, 1-60 |
 | `web.script_mb` | 64 | memory for them, 4-128 MB |
+| `web.script_core` | 1 | they compute on a processor core of their own while one is free; 0: always on the one of the system |
 | `web.images` | 1 | pictures near what the [Web](#web) app shows: 1 come by themselves, 0 only with the key I (less data) |
 | `web.ask_kb` | 48 | how much text of a page the key A of the [Web](#web) app sends, 4-192 KB |
 | `web.fonts` | 1 | fonts of pages in the [Web](#web) app: 0 none, 1 icons only, 2 all (slower, wider text) |

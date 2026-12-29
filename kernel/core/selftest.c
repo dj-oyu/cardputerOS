@@ -19,6 +19,7 @@
 #include <cz/hal.h>
 #include <cz/proc.h>
 #include <cz/smp.h>
+#include "sched_priv.h"
 
 static int fails;
 /* QEMU wakes a vCPU halted in WFI with host timer slack (macOS: up to ~10 ms),
@@ -845,6 +846,26 @@ static void test_heap(void)
     LOG("heap stress: %d malloc %d memalign %d realloc %d free, %d errors, %llu ms, peak %zu KiB",
         nmalloc, nalign, nrealloc, nfree, bad, (unsigned long long)(dt / 1000), h1.peak_used / 1024);
 
+    /* at an address: twice the same, never over somebody else's, and all as before in the end */
+    const size_t big = 8u << 20;
+    u8 *hole = cz_malloc(big), *at = hole ? hole + 4096 : NULL;
+    CHECK(hole && !cz_alloc_at((uintptr_t)at, 65536));
+    cz_free(hole);
+    void *mine = cz_alloc_at((uintptr_t)at, big / 2);
+    CHECK(mine == at && cz_heap_check() == 0);
+    CHECK(!cz_alloc_at((uintptr_t)at, big / 2) && !cz_alloc_at((uintptr_t)at - 4000, 8192));
+    CHECK(!cz_alloc_at((uintptr_t)at + 8, 64) && !cz_alloc_at(0, 64) && !cz_alloc_at(CZ_HEAP_END - 4096, 8192));
+    if (mine)
+        memset(mine, 0x5a, big / 2);
+    void *next = cz_alloc_at((uintptr_t)at + big / 2 + 32, 4096);        /* right behind it, with the header between */
+    CHECK(next && cz_heap_check() == 0);
+    cz_free(mine);
+    CHECK((mine = cz_alloc_at((uintptr_t)at, big / 2)) == at);
+    cz_free(next);
+    cz_free(mine);
+    cz_heap_stats(&h1);
+    CHECK(cz_heap_check() == 0 && h1.used == h0.used);
+
     /* edge cases */
     void *z = cz_malloc(0);
     CHECK(z != NULL);
@@ -1113,6 +1134,435 @@ static void test_smp(void)
         CHECK(b.wakes[c] == a.wakes[c]);    /* asleep while there is nothing to do */
 }
 
+#ifdef CZ_POOL_RESIDENT
+#include <cz/fiber.h>
+#include "../arch/arch.h"
+#include <cz/resident.h>
+/* Cores lent to groups: no group has more than its share, what one holds another cannot have, and a share comes back. */
+extern u32 cz__res_trace[], cz__res_ntrace;
+extern void *cz_private_heap_init(void *, size_t), *cz_private_resize(void *, void *, size_t), *cz_private_release(void *);
+extern bool cz_private_add(void *, void *, size_t);
+extern size_t cz_private_used(void *);
+static cz_group_t pair = { .quota = 2 }, one = { .quota = 1 };
+static int group_park(void *arg) { return cz_res_park(arg, 0) ? 1 : 0; }
+static int group_brief(void *arg) { __atomic_fetch_add((int *)arg, 1, __ATOMIC_RELAXED); return 0; }
+static void group_end(cz_resident_t *r)
+{
+    cz_res_status_t s = { 0 };
+    while (s.state != CZ_RES_EXITED)
+        cz_res_wait(r, &s, -1);
+}
+static void test_groups(void)
+{
+    static cz_resident_t r[4];
+    CHECK(cz_group_room(&pair) == 2 && cz_group_room(&one) == 1);
+    CHECK(cz_res_start_in(&pair, &r[0], group_park, &r[0]) == 0);
+    CHECK(cz_res_start_in(&pair, &r[1], group_park, &r[1]) == 0);
+    CHECK(cz_group_room(&pair) == 0 && cz_group_room(&one) == 1);
+    CHECK(cz_res_start_in(&pair, &r[2], group_park, &r[2]) == -CZ_EBUSY);       /* there is a core, but not for them */
+    CHECK(cz_res_start_in(&one, &r[2], group_park, &r[2]) == 0);
+    CHECK(cz_group_room(&one) == 0 && cz_res_start(&r[3], group_park, &r[3]) == -CZ_EBUSY);
+    for (cz_res_status_t s = { 0 }; s.state != CZ_RES_WAITING; )
+        cz_res_wait(&r[1], &s, -1);
+    cz_res_signal(&r[1], CZ_RES_WAKE);
+    group_end(&r[1]);
+    CHECK(cz_group_room(&pair) == 1);
+    CHECK(cz_res_start_in(&pair, &r[3], group_park, &r[3]) == 0);
+    for (int i = 0; i < 4; i++)
+        if (i != 1) {
+            cz_res_signal(&r[i], CZ_RES_CANCEL);
+            group_end(&r[i]);
+        }
+    CHECK(pair.used == 0 && one.used == 0);
+    int ran = 0, started = 0;
+    for (int i = 0; i < 300; i++) {                     /* in any order, also with fewer cores */
+        if (i == 200)
+            cz_smp_set_limit(2);
+        int k = i % 4;
+        if (r[k].status.state != CZ_RES_EXITED)
+            group_end(&r[k]);
+        if (!cz_res_start_in(k == 3 ? NULL : k == 2 ? &one : &pair, &r[k], group_brief, &ran))
+            started++;
+        else
+            r[k].status.state = CZ_RES_EXITED;
+    }
+    for (int k = 0; k < 4; k++)
+        if (r[k].status.state != CZ_RES_EXITED)
+            group_end(&r[k]);
+    cz_smp_set_limit(CZ_MAX_CORES);
+    CHECK(ran == started && started > 100 && pair.used == 0 && one.used == 0);
+    /* task, group (1 pair, 2 one, 0 none), core, workers allowed */
+    const u32 p = 1 + ((u32)(uintptr_t)&pair >> 2) % 1000003u;
+    LOG("groups: group 1 2");
+    LOG("groups: group 2 1");
+    for (u32 i = 0, t = 0; i < cz__res_ntrace; i++) {
+        const u32 v = cz__res_trace[i], g = (v & 0x7fffffff) >> 8;
+        if (v >> 31)
+            LOG("groups: start %u %u %u %u", t++, g == p ? 1 : g ? 2 : 0, (v >> 4) & 15, v & 15);
+        else
+            LOG("groups: exit %u", v);
+        if (i % 16 == 0)
+            cz_sleep_ms(1);
+    }
+}
+
+/* Starts that wait for a core (the design: formal/side/Wait.lean). */
+#include "smp_lend.h"
+extern void cz__res_cancel_proc(cz_proc_t *), cz__res_drain_proc(cz_proc_t *);
+static cz_group_t guests = { .quota = 3 }, works = { .quota = 2, .queue = true },
+                  must = { .quota = 1, .queue = true, .urgent = true };
+typedef enum { JOB_BRIEF, JOB_PARK, JOB_GUEST } job_kind_t;     /* GUEST: goes when its core is wanted */
+typedef struct {
+    cz_resident_t r;
+    job_kind_t kind;
+    u32 turn;                                                   /* it ran, as the how manieth */
+    int rc;                                                     /* of the start */
+} job_t;
+static u32 job_turns;
+static int job_run(void *arg)
+{
+    job_t *j = arg;
+    __atomic_store_n(&j->turn, __atomic_add_fetch(&job_turns, 1, __ATOMIC_RELAXED), __ATOMIC_RELEASE);
+    if (j->kind == JOB_PARK)
+        return group_park(&j->r);
+    while (j->kind == JOB_GUEST && cz_res_checkpoint(&j->r, false) && !cz_res_wanted(&j->r))
+        for (int i = 0; i < 1000; i++)
+            __asm__ volatile("nop");
+    return 0;
+}
+static bool job_start(cz_group_t *g, job_t *j, job_kind_t kind, u32 grace)
+{
+    *j = (job_t){ .kind = kind };
+    g->grace_ms = grace;
+    j->rc = cz_res_start_in(g, &j->r, job_run, j);
+    return j->rc == 0;
+}
+static bool job_ran(job_t *j) { return __atomic_load_n(&j->turn, __ATOMIC_ACQUIRE) != 0; }
+static cz_res_state_t job_state(job_t *j)
+{
+    cz_res_status_t s = { 0 };
+    cz_res_wait(&j->r, &s, 0);
+    return s.state;
+}
+static void job_end(job_t *j)
+{
+    if (j->rc || !j->r.run)
+        return;                                                 /* it was never started */
+    cz_res_signal(&j->r, CZ_RES_CANCEL);
+    group_end(&j->r);
+}
+static void hold_all(job_t h[3], job_kind_t kind)
+{
+    for (int i = 0; i < 3; i++) {
+        CHECK(job_start(&guests, &h[i], kind, 0));
+        WAIT_UNTIL(job_ran(&h[i]), 500);
+    }
+}
+
+static void test_queue(void)
+{
+    static job_t h[3], a, b, c;
+    /* a start waits, and the worker that comes free takes it although core 0 never lets go */
+    hold_all(h, JOB_PARK);
+    CHECK(job_start(&works, &a, JOB_BRIEF, 1000));
+    CHECK(job_state(&a) == CZ_RES_QUEUED && !job_ran(&a));
+    cz_res_signal(&h[1].r, CZ_RES_CANCEL);
+    for (u64 end = cz_time_us() + 500000; !job_ran(&a) && cz_time_us() < end; )
+        ;
+    CHECK(job_ran(&a));
+    job_end(&h[1]);
+    job_end(&a);
+    /* the earlier deadline first, whoever came first */
+    CHECK(job_start(&guests, &h[1], JOB_PARK, 0));
+    CHECK(job_start(&works, &a, JOB_BRIEF, 5000));
+    CHECK(job_start(&works, &b, JOB_BRIEF, 1000));
+    job_end(&h[1]);
+    WAIT_UNTIL(job_ran(&a) && job_ran(&b), 500);
+    CHECK(b.turn && a.turn > b.turn);
+    job_end(&a);
+    job_end(&b);
+    /* and it is the deadline that counts, not how patient somebody is */
+    CHECK(job_start(&guests, &h[1], JOB_PARK, 0));
+    CHECK(job_start(&works, &a, JOB_BRIEF, 700));
+    cz_sleep_ms(300);
+    CHECK(job_start(&works, &b, JOB_BRIEF, 600));
+    job_end(&h[1]);
+    WAIT_UNTIL(job_ran(&a) && job_ran(&b), 500);
+    CHECK(a.turn && b.turn > a.turn);
+    job_end(&a);
+    job_end(&b);
+    /* cancelled while it waits: it ends and never runs */
+    CHECK(job_start(&guests, &h[1], JOB_PARK, 0));
+    CHECK(job_start(&works, &a, JOB_BRIEF, 0));
+    CHECK(cz_res_signal(&a.r, CZ_RES_CANCEL) == 0);
+    WAIT_UNTIL(job_state(&a) == CZ_RES_EXITED, 500);
+    CHECK(job_state(&a) == CZ_RES_EXITED && a.r.status.result == -CZ_ECANCELED);
+    /* so does everything of a program that ends */
+    CHECK(job_start(&works, &b, JOB_BRIEF, 0));
+    cz__res_cancel_proc(cz_proc_self());
+    cz__res_drain_proc(cz_proc_self());
+    WAIT_UNTIL(job_state(&b) == CZ_RES_EXITED, 500);
+    CHECK(job_state(&b) == CZ_RES_EXITED && !job_ran(&a) && !job_ran(&b));
+    CHECK(cz_group_room(&works) == 2 && cz_group_room(&guests) == 3);
+    /* a guest leaves when the deadline has passed, one of them, and not before */
+    hold_all(h, JOB_GUEST);
+    CHECK(job_start(&must, &a, JOB_PARK, 300));
+    CHECK(!cz_res_wanted(NULL) && !job_ran(&a));
+    WAIT_UNTIL(job_ran(&a), 2000);
+    CHECK(job_ran(&a));
+    CHECK((job_state(&h[0]) == CZ_RES_EXITED) + (job_state(&h[1]) == CZ_RES_EXITED) + (job_state(&h[2]) == CZ_RES_EXITED) == 1);
+    /* nobody has to leave for one that its own group keeps waiting */
+    CHECK(job_start(&must, &b, JOB_BRIEF, 0));
+    cz_sleep_ms(50);
+    CHECK(job_state(&b) == CZ_RES_QUEUED && !cz_res_wanted(NULL));
+    job_end(&a);
+    WAIT_UNTIL(job_ran(&b), 500);
+    CHECK(job_ran(&b));
+    job_end(&b);
+    for (int i = 0; i < 3; i++)
+        job_end(&h[i]);
+    /* no worker allowed: what is urgent has one when its deadline has passed, the others when there is one again */
+    cz_smp_set_limit(1);
+    CHECK(job_start(&works, &a, JOB_BRIEF, 0));
+    CHECK(job_start(&must, &b, JOB_BRIEF, 200));
+    CHECK(!job_start(&guests, &c, JOB_BRIEF, 0));
+    CHECK(!job_ran(&b));
+    WAIT_UNTIL(job_ran(&b), 2000);
+    CHECK(job_ran(&b));
+    CHECK(job_state(&a) == CZ_RES_QUEUED && !job_ran(&a));
+    cz_smp_set_limit(CZ_MAX_CORES);
+    WAIT_UNTIL(job_ran(&a), 500);
+    CHECK(job_ran(&a));
+    job_end(&a);
+    job_end(&b);
+    /* in any order, for the model */
+    static job_t j[8];
+    int refused = 0;
+    u32 seed = 1;
+    for (int i = 0; i < 400; i++) {
+        seed = seed * 1103515245u + 12345u;
+        const u32 x = seed >> 16;
+        job_t *q = &j[x % 8];
+        cz_group_t *g = x % 8 < 3 ? &guests : x % 8 < 6 ? &works : &must;
+        if (i % 25 == 24)
+            cz_smp_set_limit(1 + (int)(x >> 3) % CZ_MAX_CORES);
+        else if (q->r.run && !q->rc && job_state(q) != CZ_RES_EXITED)
+            job_end(q);
+        else if (!job_start(g, q, g == &guests ? JOB_GUEST : x & 64 ? JOB_PARK : JOB_BRIEF, (x >> 7) % 6))
+            refused += g != &guests;
+        if (x & 256)
+            cz_sleep_ms(1 + (int)(x >> 9) % 3);
+    }
+    cz_smp_set_limit(CZ_MAX_CORES);
+    for (int i = 0; i < 8; i++)
+        job_end(&j[i]);
+    CHECK(refused == 0 && guests.used == 0 && works.used == 0 && must.used == 0);
+    for (u32 i = 0; i < cz__res_nsteps; i++) {
+        const cz_res_step_t *s = &cz__res_steps[i];
+        const unsigned long long t = s->t;
+        if (s->what == 's')
+            LOG("queue: submit %u %u %u %llu", s->task, s->a, s->b, t);
+        else if (s->what == 'b')
+            LOG("queue: start %u %u %llu", s->task, s->a, t);
+        else if (s->what == 'c')
+            LOG("queue: cancel %u %llu", s->task, t);
+        else
+            LOG("queue: %s %u %llu", s->what == 'e' ? "exit" : "limit", s->a, t);
+        if (i % 16 == 0)
+            cz_sleep_ms(1);
+    }
+}
+
+/* A fiber that walks from core to core: its registers, its stack and its floats come along. */
+typedef struct { cz_fiber_t f; int cores, at; double x; bool good; } walk_t;
+static void walk_down(walk_t *w, int depth, double x)
+{
+    volatile u32 mark = 0x1234u + (u32)depth;
+    register double y = x * 1.5;
+    if (depth) {
+        walk_down(w, depth - 1, x + 1);
+    } else {
+        for (int i = 0; i < 400; i++) {
+            w->at = (int)(cz_read_mpidr() & 3);
+            w->cores |= 1 << w->at;
+            cz_fiber_pause(&w->f);
+            y += 0.25;
+        }
+    }
+    w->good &= mark == 0x1234u + (u32)depth && y == x * 1.5 + (depth ? 0 : 100);
+}
+static void walk(void *arg)
+{
+    walk_t *w = arg;
+    walk_down(w, 20, 1);
+}
+static int walk_on(void *arg)
+{
+    cz_fiber_run(arg);
+    return 0;
+}
+/* Mixes all registers and the flags for n rounds: whoever loses a bit of them on the way gets another number. */
+u64 mix(u64 n);
+extern const u8 mix_end[];
+__asm__(".text\n.align 4\nmix:\n"
+        "stp x29, x30, [sp, #-160]!\nstp x19, x20, [sp, #16]\nstp x21, x22, [sp, #32]\nstp x23, x24, [sp, #48]\n"
+        "stp x25, x26, [sp, #64]\nstp x27, x28, [sp, #80]\nstp d8, d9, [sp, #96]\nstp d10, d11, [sp, #112]\n"
+        "stp d12, d13, [sp, #128]\nstp d14, d15, [sp, #144]\n"
+        "mov x29, x0\nmov x0, #12345\ndup v31.2d, x0\n"
+        ".irp r,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,30\nadd x\\r, x0, #\\r\n.endr\n"
+        ".irp r,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30\ndup v\\r\\().2d, x\\r\n.endr\n"
+        "cmp x0, #0\n1:\n"
+        ".irp r,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,30\n"
+        "adcs x\\r, x\\r, x0\nadcs x0, x0, x\\r\n.endr\n"
+        ".irp r,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30\n"
+        "add v\\r\\().2d, v\\r\\().2d, v31.2d\neor v31.16b, v31.16b, v\\r\\().16b\n.endr\n"
+        "sub x29, x29, #1\ncbnz x29, 1b\n"
+        "umov x1, v31.d[0]\numov x2, v31.d[1]\neor x0, x0, x1\neor x0, x0, x2, ror #17\n"
+        "ldp x19, x20, [sp, #16]\nldp x21, x22, [sp, #32]\nldp x23, x24, [sp, #48]\nldp x25, x26, [sp, #64]\n"
+        "ldp x27, x28, [sp, #80]\nldp d8, d9, [sp, #96]\nldp d10, d11, [sp, #112]\nldp d12, d13, [sp, #128]\n"
+        "ldp d14, d15, [sp, #144]\nldp x29, x30, [sp], #160\nret\nmix_end:\n");
+static void beat(void *arg)
+{
+    volatile u32 *n = arg;
+    while (*n != ~0u) {
+        cz_sleep_ms(5);
+        if (*n != ~0u)
+            (*n)++;
+    }
+}
+static struct { cz_fiber_t f; u64 rounds, sum; int bends, cores, lost; volatile bool stop; } deaf;
+static void deaf_run(void *arg) { (void)arg; deaf.sum = mix(deaf.rounds); }
+static bool deaf_wanted(cz_fiber_t *f) { return cz_read_mpidr() & 3 ? deaf.stop : cz_should_yield(); }
+static void deaf_bend(cz_fiber_t *f)
+{
+    deaf.lost += f != &deaf.f;
+    deaf.bends++;
+    deaf.cores |= 1 << (cz_read_mpidr() & 3);
+    if (cz_read_mpidr() & 3)
+        cz_fiber_pause(&deaf.f);
+    else
+        cz_yield();
+}
+
+/* 0.3 s, most of it where it may not be stopped. */
+static void deaf_mostly(void *arg)
+{
+    (void)arg;
+    for (const u64 end = cz_time_us() + 300000; cz_time_us() < end; ) {
+        cz_delay_us(150);
+        const u64 on = cz_time_us() + 50;
+        while (cz_time_us() < on)
+            deaf.sum += mix(50);
+    }
+}
+
+/* A fiber that never asks leaves a worker soon when it should, lets the other threads of core 0 run, and computes the same. */
+static void test_fiber_watch(void)
+{
+    static cz_resident_t r;
+    void *stack = cz_memalign(16, 32768);
+    u64 t = cz_time_us();
+    const u64 once = mix(20000);
+    t = cz_time_us() - t;
+    CHECK(once == mix(20000) && once != mix(19999));
+    deaf.rounds = 20000 * (400000 / CZ_MAX(t, 1) + 1);          /* 0.4 s */
+    const u64 want = mix(deaf.rounds);
+    cz_fiber_init(&deaf.f, stack, 32768, deaf_run, NULL);
+    CHECK(cz_fiber_watch(&deaf.f, (const void *)mix, mix_end, deaf_wanted, deaf_bend));
+    int visits = 0, passes = 0;
+    u64 longest = 0;
+    volatile u32 beats = 0;
+    for (; !deaf.f.done && passes < 200; passes++) {
+        deaf.stop = false;
+        if (passes < 12 && !cz_res_start(&r, walk_on, &deaf.f)) {
+            cz_sleep_ms(3 + passes);
+            t = cz_time_us();
+            deaf.stop = true;
+            group_end(&r);
+            longest = CZ_MAX(longest, cz_time_us() - t);
+            visits++;
+        } else {                         /* at home, beside a thread that wants to run every 5 ms */
+            cz_thread_t *th = cz_thread_create("beat", beat, (void *)&beats, 4096, CZ_PRIO_HIGH);
+            t = cz_time_us();
+            cz_fiber_run(&deaf.f);
+            CHECK(beats >= (cz_time_us() - t) / 10000);       /* how much was left depends on the computer */
+            beats = ~0u;
+            cz_thread_join(th);
+        }
+    }
+    beats = 0;
+    const bool done = deaf.f.done;
+    cz_fiber_unwatch(&deaf.f);
+    cz_thread_t *th = cz_thread_create("beat", beat, (void *)&beats, 4096, CZ_PRIO_HIGH);
+    cz_sleep_ms(1);
+    const u64 sum = deaf.sum;
+    cz_fiber_init(&deaf.f, stack, 32768, deaf_mostly, NULL);
+    static cz_fiber_t other[CZ_FIBERS_WATCHED];         /* as many as may be, and this is the last of them */
+    for (int i = 0; i < CZ_FIBERS_WATCHED; i++) {
+        other[i] = (cz_fiber_t){ .stack = (u8 *)other, .size = 1 };
+        CHECK(cz_fiber_watch(i < CZ_FIBERS_WATCHED - 1 ? &other[i] : &deaf.f, (const void *)mix, mix_end, deaf_wanted, deaf_bend));
+    }
+    CHECK(!cz_fiber_watch(&other[CZ_FIBERS_WATCHED - 1], (const void *)mix, mix_end, deaf_wanted, deaf_bend));
+    cz_fiber_run(&deaf.f);
+    const u32 heard = beats;
+    beats = ~0u;
+    cz_thread_join(th);
+    deaf.sum = sum;
+    LOG("deaf fiber: %u beats of 60 while it can be stopped a quarter of the time", heard);
+    CHECK(heard >= 30);
+    for (int i = 0; i < CZ_FIBERS_WATCHED - 1; i++)
+        cz_fiber_unwatch(&other[i]);
+    cz_fiber_unwatch(&deaf.f);
+    LOG("deaf fiber: %d visits, %d bends on cores %x, left after %llu us at most", visits, deaf.bends, deaf.cores, (unsigned long long)longest);
+    CHECK(done && !deaf.lost && deaf.sum == want && visits == 12 && deaf.bends > 20 && (deaf.cores & 1) && deaf.cores != 1);
+    CHECK(longest < 100000);
+    cz_free(stack);
+}
+
+static void test_fiber(void)
+{
+    static walk_t w = { .good = true };
+    static cz_resident_t r, park;
+    void *stack = cz_memalign(16, 16384);
+    cz_fiber_init(&w.f, stack, 16384, walk, &w);
+    int steps = 0;
+    for (; !w.f.done && steps < 1000; steps++) {
+        const bool other = steps % 5 == 1 && !cz_res_start(&park, group_park, &park);       /* takes the first core */
+        if (steps % 3 && !cz_res_start(&r, walk_on, &w.f))
+            group_end(&r);
+        else
+            cz_fiber_run(&w.f);
+        if (other) {
+            cz_res_signal(&park, CZ_RES_CANCEL);
+            group_end(&park);
+        }
+    }
+    LOG("fiber: %d steps on cores %x", steps, w.cores);
+    CHECK(w.f.done && w.good && steps == 401 && (w.cores & 1) && __builtin_popcount((u32)w.cores) >= 3);
+    cz_free(stack);
+}
+
+/* A heap that grows by blocks and gives the empty ones back. */
+static void test_private_heap(void)
+{
+    enum { N = 65536 };
+    void *a = cz_malloc(N), *b = cz_malloc(N), *c = cz_malloc(N), *h = cz_private_heap_init(a, N), *p[3];
+    CHECK((p[0] = cz_private_resize(h, NULL, 40000)) && !cz_private_resize(h, NULL, 40000));
+    CHECK(cz_private_add(h, b, N) && cz_private_add(h, c, N));
+    CHECK((p[1] = cz_private_resize(h, NULL, 40000)) && (p[2] = cz_private_resize(h, NULL, 40000)));
+    CHECK(!cz_private_release(h));
+    cz_private_resize(h, p[1], 0);
+    void *back = cz_private_release(h);
+    CHECK((back == b || back == c) && !cz_private_release(h));
+    CHECK(!cz_private_resize(h, NULL, 40000));          /* really gone */
+    cz_private_resize(h, p[2], 0);
+    CHECK(cz_private_release(h) == (back == b ? c : b));
+    cz_private_resize(h, p[0], 0);
+    CHECK(cz_private_used(h) == 0 && !cz_private_release(h));       /* the first one stays */
+    cz_free(a), cz_free(b), cz_free(c);
+}
+#endif
+
 /* Battery: measure what happens while this thread sleeps 1 s.  With nothing
  * else scheduled the CPU must stay in WFI with a single timer wakeup (plus
  * the 10 ms PV poll in the emulator and whatever other modules schedule). */
@@ -1204,6 +1654,13 @@ static void canary_thread(void *arg)
 }
 #endif
 
+static void print_sched(void)
+{
+    char line[160];
+    for (u32 i = 0; cz__sched_text(&i, line, sizeof(line)); )
+        LOG("steps: %s", line);
+}
+
 static void selftest_thread(void *arg)
 {
     test_basic();
@@ -1220,6 +1677,13 @@ static void selftest_thread(void *arg)
     test_heap_bench();
     test_stats();
     test_smp();
+#ifdef CZ_POOL_RESIDENT
+    test_private_heap();
+    test_groups();
+    test_queue();
+    test_fiber();
+    test_fiber_watch();
+#endif
     test_idle();
 
     cz_thread_info_t ti[24];
@@ -1227,6 +1691,7 @@ static void selftest_thread(void *arg)
     for (int i = 0; i < n; i++)
         LOG("thread %-10s state=%d cpu=%lluus stack %zu/%zu", ti[i].name, ti[i].state,
             (unsigned long long)ti[i].cpu_us, ti[i].stack_used_max, ti[i].stack_size);
+    print_sched();
     LOG("%s (%d failures)", fails ? "SELFTEST FAILED" : "SELFTEST PASSED", fails);
 
 #ifdef CZ_SELFTEST_CONSOLE

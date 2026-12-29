@@ -29,7 +29,7 @@ unsafe extern "C" {
     fn native_poll() -> i32;
     fn oxide_write(p: *const u8, n: usize);
     fn cz_time_us() -> u64;
-    fn cz_wallclock() -> i64;
+    fn cz_wallclock_us() -> i64;
     fn cz_setting_get_int(key: *const core::ffi::c_char, fallback: i32) -> i32;
 }
 
@@ -39,7 +39,7 @@ impl Host for Terminal {
         unsafe { oxide_write(bytes.as_ptr(), bytes.len()) }
     }
     fn now_ms(&mut self) -> f64 {
-        unsafe { cz_wallclock() as f64 * 1000.0 }
+        unsafe { cz_wallclock_us() as f64 / 1000.0 }
     }
     // UTC minus local time; the same setting as libc's localtime().
     fn local_tz_offset_minutes(&mut self, _utc_ms: f64) -> i32 {

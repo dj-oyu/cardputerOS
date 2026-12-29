@@ -65,7 +65,8 @@ Everything is timer driven (one-shot `cz_timer` re-armed to the next deadline); 
 firmware's turbo raises the V3D from 250 to 300 MHz together with the CPU, so a program that only kept the V3D busy used to stay
 at the low clocks of both. `cz_pm_work_starts()` (the driver calls it for the first frame after 1 s without one, the Web app for scripts that have run for 5 ms) makes the governor
 count from there and look after 50 ms, instead of up to 4 s later. A light picture (under 30 % in all) still runs at 600/250 MHz.
-Passes of a DMA chain (`cz_v3d_lend`) are not counted.
+Passes of a DMA chain (`cz_v3d_lend`) are not counted. The same holds for the time that worker cores spend in residents
+(`cz_res_busy_us()`, cz/resident.h): a script on core 1 raises the clock although core 0 sleeps.
 
 `cz_pm_request_boost(ms)` gives max clock for `ms`. The min/max come from the firmware on hardware. In QEMU the
 firmware model reports 700 MHz and ignores SET_CLOCK_RATE, so the clock is simulated (600–1000 MHz) and
@@ -86,7 +87,7 @@ throttles at 80-85 °C). It runs with the battery check, once a minute, and when
 four busy cores at 1 GHz went from 45 to 59 °C in 55 s, without throttling (run 47). On battery,
 one busy core draws 111 mA more than the idle system and four draw 398 mA more, for 3.9 times the work: the same work costs about
 9 % less. Sleeping workers draw nothing measurable. The voltage fell by about 45 mV at 95 % charge; it was not measured at a low one,
-so the 10 % limit is an estimate. The governor sees core 0 only, which always takes part in a computation.
+so the 10 % limit is an estimate. One exception: a TypeScript compile that has waited 200 ms gets a core also when the limit allows none ([kernel.md](kernel.md), "Lending a core"). The governor sees core 0 only, which always takes part in a computation.
 
 ## Shutdown / reboot
 

@@ -81,7 +81,7 @@ def selftest(ctx):
     Module self tests (CZ_SELFTEST_<MODULE>) need their own fixtures/environments (and some power
     off or panic on purpose); their owners run them via tests/host/<module>/run.sh (make hosttest)."""
     bdir = ctx.build_dir.rstrip("/") + "-selftest"
-    cmd = [sys.executable, os.path.join(ROOT, "tools", "build.py"), "-B", bdir, "-j4", "-D", "CZ_SELFTEST"]
+    cmd = [sys.executable, os.path.join(ROOT, "tools", "build.py"), "-B", bdir, "-j4", "-D", "CZ_SELFTEST", "-D", "CZ_POOL_RESIDENT"]
     r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=ROOT)
     check(os.path.exists(os.path.join(bdir, "kernel8.img")) and "OK " in r.stdout,
           "selftest build failed: " + r.stdout[-800:])
@@ -98,7 +98,63 @@ def selftest(ctx):
     if m.group(1) != "PASSED" or fails:
         raise Fail("; ".join(f.strip()[:160] for f in fails[:6]) or "SELFTEST FAILED")
     m2 = re.search(r"SELFTEST PASSED[^\n]*", log)
-    return m2.group(0).strip() if m2 else "SELFTEST PASSED"
+    return (m2.group(0).strip() if m2 else "SELFTEST PASSED") + "; groups: " + _replay_groups(ctx, log) + "; queue: " + _replay_queue(ctx, log) + "; scheduler: " + _replay_sched(ctx, log)
+
+
+def _replay_groups(ctx, log):
+    """The cores that the self test lent to groups, step by step on the proved model (formal/side)."""
+    steps = re.findall(r"groups: ((?:group|start|exit) [\d ]+)", log)
+    check(len(steps) > 400, f"only {len(steps)} steps of groups in the log")
+    rc, said = _replay(ctx, "groups", steps)
+    check(rc in (0, 77), "groups: " + said[-1])
+    return said[-1]
+
+
+def _replay(ctx, what, steps):
+    trace = ctx.artifact(what + ".txt")
+    with open(trace, "w", newline="\n") as f:
+        f.write("\n".join(steps) + "\n")
+    r = subprocess.run(["sh", os.path.join(ROOT, "formal", "side", "check.sh"), what, trace], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    return r.returncode, ["not replayed, no lean here"] if r.returncode == 77 else r.stdout.strip().splitlines()
+
+
+# Three pages have the cores; a compile (task 3) and a Worker (task 4) come; then what the code did.
+QUEUE = [f"{w} {i} {a}" for i in range(3) for w, a in (("submit", f"0 0 {i}"), ("start", f"{3 - i} {i}"))] + ["submit 3 2 400 10", "submit 4 1 100 20"]
+QUEUES = {
+    "in turn": (["exit 2 50", "start 4 2 50", "exit 3 60", "start 3 3 60", "exit 2 70"], None),
+    "another core": (["exit 2 50", "start 4 2 50", "limit 0 55", "exit 1 60", "exit 3 60", "limit 3 80", "start 3 1 80"], None),
+    "past the limit": (["limit 0 30", "exit 1 40", "exit 2 41", "start 3 1 410", "cancel 4 450", "exit 3 460"], None),
+    "forgotten": (["exit 2 50", "exit 3 60"], "should have had a core"),
+    "forgotten at the end": (["exit 2 50"], "at the end: task 4 should"),
+    "overtaken": (["exit 2 50", "start 3 2 50"], "out of turn"),
+    "past the limit too early": (["limit 0 30", "exit 1 40", "exit 2 41", "start 3 1 300"], "out of turn"),
+    "a page cuts in": (["exit 2 50", "submit 5 0 0 51"], "should have had a core"),
+    "cancelled, yet begun": (["cancel 4 30", "exit 2 50", "start 3 2 50", "exit 3 60", "start 4 3 60"], "out of turn"),
+}
+
+
+def _replay_queue(ctx, log):
+    """The same for the starts that wait (Wait.lean); in the same run, that the replay tells right from wrong."""
+    steps = re.findall(r"queue: ((?:submit|start|exit|cancel|limit) [\d ]+)", log)
+    parts = [QUEUE + s for s, _ in QUEUES.values()] + [steps]
+    rc, said = _replay(ctx, "queue", "\n--\n".join("\n".join(p) for p in parts).split("\n"))
+    if rc == 77:
+        return said[-1]
+    check(len(said) == len(parts), f"the replay says {said}")
+    for (name, (_, wrong)), answer in zip(QUEUES.items(), said):
+        check((wrong or "all allowed") in answer, f"the replay of '{name}': {answer}")
+    check(len(steps) > 400, f"only {len(steps)} steps of the queue in the log")
+    check(rc == 1 and "all allowed" in said[-1], "queue: " + said[-1])
+    return said[-1]
+
+
+def _replay_sched(ctx, log):
+    """What the scheduler did since the boot, on its specification (Sched.lean)."""
+    steps = [s for ln in re.findall(r"steps: ([^\r\n]+)", log) for s in ln.split(";")]
+    check(len(steps) > 2000, f"only {len(steps)} steps of the scheduler in the log")
+    rc, said = _replay(ctx, "sched", steps)
+    check(rc in (0, 77), "scheduler: " + said[-1])
+    return said[-1]
 
 
 @test("panic-restart", "boot")

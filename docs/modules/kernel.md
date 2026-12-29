@@ -11,6 +11,7 @@ Contracts: `include/cz/kernel.h`, `mem.h`, `hal.h`, `pv_guest.h` (all changes ad
 | `kernel/arch/exceptions.c` | register dump + FP backtrace, panic "CPU exception ... NULL pointer access ..."; EL1 only: faults of ELF apps go to services/elf ([elf.md](elf.md)) |
 | `kernel/arch/uspace.c` | user address spaces and EL0 (`include/cz/uspace.h`, see "EL0") |
 | `kernel/core/sched.c` | cooperative scheduler, wait queues, mutex (priority inheritance), semaphore, join, stack canaries, stats, `cz_thread_set_prio` |
+| `kernel/core/runq.h` | the part of it that decides: ready queues, wait queues, sleepers, mutexes and the priorities they lend, who is next. Nothing of the machine, so `tests/host/sched` runs it on a PC |
 | `kernel/core/smp.c`, `kernel/arch/smp_entry.S` | cores 1-3 as compute workers (`include/cz/smp.h`, see "Worker cores"), shell command `cores` |
 | `kernel/core/resident.c`, `smp_lend.h` | `-D CZ_POOL_RESIDENT`: lends one worker to a long computation (`include/cz/resident.h`) |
 | `kernel/core/proc.c` | processes (`include/cz/proc.h`): PID table, life cycle, signals, handles, atexit, tracked memory; `sched_priv.h` is its private interface to the scheduler |
@@ -47,6 +48,22 @@ RAM size comes from the firmware mailbox (tag 0x00010005) at boot; `cz_mem_layou
 result. The DMA pool is fixed at `CZ_DMA_BASE` (board.h), so the kernel panics early with a clear
 message if ARM RAM ends below it (`gpu_mem` too large). On hardware the area above the DMA pool is
 remapped cacheable and added to the heap (2 MiB granularity).
+
+## Changing the scheduler
+
+`formal/side/Sched.lean` says what the deciding part (`runq.h`) has to do: with the same past, who is ready, who runs next, who gets a mutex and which priority everybody
+has, when the timer rings. Two tests compare every step with it: `tests/host/sched/run.sh` (random calls, seconds; it also breaks `runq.h` in 29 ways that must be
+noticed) and `boot.selftest` (what the real kernel did since the boot, the first 16384 steps). Without `lean` both only run (formal/side/README.md).
+
+* The same behaviour, written differently: change `runq.h`, run the host test. It names the first step that differs.
+* Another behaviour: change `Sched.lean` first, see that the proofs still hold, see the host test fail, then change `runq.h`.
+* On the device: build with `-D CZ_SCHED_TRACE=2097152` (steps, 16 bytes each, from the boot on until the buffer is full), use it, then `schedtrace FILE`; put
+  each step on a line of its own (`tr ';' '\n'`) and run `sh formal/side/check.sh sched FILE`. Last done 2026-12-29 (docs/HW_BRINGUP.md).
+* Not compared: when `cz_thread_user_resched()`
+  stops a thread, switching, stacks, the masking of IRQs, `cz_should_yield()` in the kernel (only on the host), speed.
+* Priorities are passed on along 8 owners (`PI_CHAIN_MAX`); proved is that they are right while no chain has been longer.
+* `cz_thread_abort()` does not end the wait for a mutex. It did, and if the owner unlocked before the thread was back in the queue, the thread waited
+  for a mutex that nobody had. No caller got there: all of them allow it only around a wait on a queue (`cz_thread_set_intr()`).
 
 ## Scheduler / sync (what changed and why)
 * `cz_wait_event()` evaluates `cond` with IRQs masked and sleeps atomically: no lost wakeup when an
@@ -93,7 +110,7 @@ The kernel locks by masking the IRQs of core 0, so all of it stays there. Cores 
   resolve the address with `tools/symbolize.py`).
 * **Stacks**: 32 KiB for items and 8 KiB for exceptions per core, in the unused half of the boot stacks, with a canary.
 * **Users**: the camera's ISP and the HDMI shrinker. Limits: [power.md](power.md).
-* `cores` shows items, busy time and wakeups per core; `cores bench` checks results and speed on 1-4 cores; `cores load
+* `cores` shows items, busy time and wakeups per core, and who waited for one; `cores bench` checks results and speed on 1-4 cores; `cores load
   CORES S` keeps them busy to measure the current; `cores test fault|malloc|yield|hang` panics on purpose.
 * Tests: `run_all.py -k cores`, `test_smp` in the self test. On the device (run 47): started in 113 us, a hand-over
   takes about 2 us, computing is 3.98 times faster on 4 cores. Copying memory is not faster at all: one core already fills
@@ -104,11 +121,37 @@ The TypeScript compiler (`lib/tamago`) runs for seconds and cannot be cut into i
 ends; `cz_parallel_for()` shares its items among the others meanwhile. `smp.c` only has the hooks (`smp_lend.h`), which are
 empty without the flag.
 * With `CZ_WEB` or `CZ_OXIDE_WORKERS` each of the cores 1-3 can be lent, to one resident each. The Web app parses scripts on two (docs/modules/web.md, "Parsing on other cores").
-* Otherwise one at a time. A second start, or one while `power.cores` (or the power manager) allows one core only, gets
-  `-CZ_EBUSY`. The limit is not checked again: what runs may finish, and counts as one of the cores.
+* Otherwise one at a time. A start with all cores in use, or while `power.cores` (or the power manager) allows no more, gets
+  `-CZ_EBUSY`, unless its group has a queue. What runs may finish when the limit goes down, and counts as one of the cores.
 * The rules for items hold. It asks core 0 for something by `cz_res_park()`: its thread waits in `cz_res_wait()`.
 * `cz_res_signal(CANCEL)`, or a signal to the process that started it, is seen at the next `cz_res_checkpoint()`. The
   process ends only after `CZ_RES_EXITED`. Code that reaches no checkpoint cannot be stopped; the 10 s limit of items does not apply to it.
+* **Groups** (`cz_group_t`, `cz_res_start_in()`): residents that belong together have at most `quota` cores at a time, so that a program with much to compute
+  leaves some for others. `cz_group_room()` says how many more could start now. Model and proofs: `formal/side`; `boot.selftest` replays its steps on it.
+* **Waiting for a core**: with `queue` in its group a start never fails for want of a core. The resident is `CZ_RES_QUEUED`, the earliest deadline (the
+  call + `grace_ms`) first, until there is a core and room in the group. The queue is looked at when something changes: a start, a core that comes back (the worker itself takes
+  the next one, also while core 0 is busy), a new limit, a cancellation. Nothing polls. With `urgent` the limit of the power manager does not hold after the deadline (one timer).
+
+  | Group | Cores | Without one |
+  |---|---|---|
+  | `web_cores`: a page's scripts and those who parse for them | 2 | never wait: core 0 does it |
+  | `ow_group`: `Worker`s of all programs | 2 | wait, 100 ms |
+  | `compiler`: TypeScript | 1 | waits, 200 ms, urgent |
+
+* **Giving way**: nobody is moved by force. A resident that can go on elsewhere asks `cz_res_wanted()` at its checkpoints: true if somebody who may have its core waits
+  past the deadline, and then to one resident only for each who waits. The scripts of a page and their parsers do; `Worker`s and the compiler keep their core until they end, also while a `Worker` waits for a message.
+* The rules and what follows from them (no core stays free while somebody may have it, nobody is overtaken, how long a compile waits at most) are proved in `formal/side`, `Wait`. `boot.selftest`
+  replays its log there; `run_all.py -k cores.` has a page, two `Worker`s and a compile at once.
+* `cores` shows how long starts have waited, how far past the deadline, and how long a page kept a core without a look at who waits; `cores reset` clears it.
+  On the device (2026-12-29, docs/HW_BRINGUP.md): a page of plain script looks every 0.4 ms and makes room within 0.3 ms of the deadline; inside a
+  sort of 2 s, where only the interrupt looks, within 4 ms. The parsers of a page's scripts are stopped the same way (`cores.parse`).
+* The compiler needs 128 MB at a fixed address (`cz_alloc_at()`, `RamStart` in `lib/tamago/goos/cz.go`). They are near the upper end of the heap, which fills from below, so a page or program has to
+  use about 250 MB before they collide. Then `node` says `fixed address unavailable` until the page is closed. Test: `cores.memory`.
+* **Fibers** (`include/cz/fiber.h`): a computation with a stack of its own that can pause anywhere and go on on another core, or on a thread of core 0. The Web app's scripts are one, and each parser.
+  `cz_fiber_watch()` stops one that does not ask, between any two instructions of a range of code: an interrupt asks (on a worker its own timer every 5 ms, on core 0 whichever comes), puts all
+  registers on the fiber's stack and sends it to a function that pauses or yields. Elsewhere (`memcpy`, the kernel) it tries again after 50 µs. These are the only interrupts a worker takes.
+  Four fibers at most. `cz_group_wait()` waits on core 0 until a group has room again. Test: `boot.selftest` ("deaf fiber").
+* `cz_res_busy_us()` counts as load for the CPU governor (docs/modules/power.md).
 * Faults and panics take the way of the other workers. The stack is checked when it ends.
 * Tests: `tests/integration/tamago.py --resident` (`schedprobe`, `goprobe`). Not run on the device in this form.
 

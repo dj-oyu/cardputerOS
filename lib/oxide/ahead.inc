@@ -5,12 +5,16 @@
  * nobody has begun, what does not match to the byte, and what went wrong here (errors too, so they are always told the
  * same way): the only thing that can happen is that it takes longer.
  *
- * A thread on core 0 looks after each worker while there is something to do.  The lists belong to core 0.  The worker
+ * A thread on core 0 looks after each worker while there is something to do.  The lists belong to core 0.  When somebody
+ * else needs the core, an interrupt stops the parser in the middle (it is a fiber: cz_fiber_watch).  It goes on when a core
+ * is free, or on core 0 once the engine waits for the tree; nobody finishes it if the page has gone.  The worker
  * calls no part of the kernel (cz/resident.h): the allocator below and the stack's limit are all that Rust asks for. */
+#include <cz/fiber.h>
 #include <cz/resident.h>
 #include <setjmp.h>
 #include "../../kernel/arch/arch.h"
 #include "../web/load.h"
+#include "../web/beside.h"
 
 #define AHEAD_CORES  2                   /* of 3: one is left for drawing, or for somebody else's resident */
 #define AHEAD_MIN    1024u               /* a shorter file is parsed in 2 ms */
@@ -25,7 +29,9 @@
 struct ahead {
     struct ahead *next;
     cz_resident_t res;
+    cz_fiber_t f;
     int refs, waiting;
+    u32 stops, us;
     bool module, done;
     void *tree;                          /* NULL: do it yourself */
     size_t floor, size, n, nname;
@@ -35,14 +41,15 @@ struct ahead {
     cz_sem_t sem;
     u8 *src;
     char name[WEB_URL_MAX];
-    u8 *stack;                           /* of the thread that looks after it */
     u8 rest[] __attribute__((aligned(16)));
 };
 
 static struct {
     ahead_t *first, *last;
     ahead_t *taken;                      /* the engine is making code of it */
-    ahead_t *on[4];                      /* core */
+    ahead_t *on[AHEAD_CORES];            /* at work, on any core: whoever runs on its stack is it */
+    uintptr_t stack[AHEAD_CORES];
+    bool busy[AHEAD_CORES];              /* the thread */
     int threads;
     size_t all;
     u32 used, missed, waits, wait_us;    /* for the log */
@@ -56,8 +63,11 @@ extern void *oxide_ahead(int module, const char *name, size_t nname, const u8 *s
 
 static ahead_t *ahead_self(void)
 {
-    int core = (int)(cz_read_mpidr() & 3);
-    return core ? ahead.on[core] : NULL;
+    const uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
+    for (int i = 0; i < AHEAD_CORES; i++)
+        if (sp - ahead.stack[i] < AHEAD_STACK)
+            return ahead.on[i];
+    return NULL;
 }
 static size_t *ahead_floor(void)
 {
@@ -88,27 +98,33 @@ static bool ahead_has(const void *p)
     return ahead.taken && (uintptr_t)p - (uintptr_t)ahead.taken < ahead.taken->size;
 }
 
-/* ---- on the worker */
-extern int ahead_on_stack(void *top, int (*run)(ahead_t *), ahead_t *);
-__asm__(".text\n.align 4\nahead_on_stack:\n"
-        "stp x19,x30,[sp,#-16]!\nmov x19,sp\nmov sp,x0\nmov x0,x2\n"
-        "blr x1\nmov sp,x19\nldp x19,x30,[sp],#16\nret\n");
-static int ahead_parse(ahead_t *a)
+/* ---- the parser, on a worker or on core 0 */
+static void ahead_parse(void *arg)
 {
+    ahead_t *a = arg;
     if (!setjmp(a->out))
         a->tree = oxide_ahead(a->module, a->name, a->nname, a->src, a->n);
     else
         a->tree = NULL;                  /* Rust gave up, for want of memory most likely */
-    return 0;
 }
 static int ahead_run(void *arg)
 {
-    ahead_t *a = arg;
-    int core = (int)(cz_read_mpidr() & 3);
-    ahead.on[core] = a;
-    int rc = ahead_on_stack(a->stack + AHEAD_STACK, ahead_parse, a);
-    ahead.on[core] = NULL;
-    return rc;
+    cz_fiber_run(&((ahead_t *)arg)->f);
+    return 0;
+}
+/* From an interrupt: does somebody need this core more? */
+static bool ahead_others(cz_fiber_t *f)
+{
+    return cz_res_on_worker() ? cz_res_wanted(&CZ_CONTAINER_OF(f, ahead_t, f)->res) : cz_should_yield();
+}
+static void ahead_give_way(cz_fiber_t *f)
+{
+    if (!cz_res_on_worker()) {
+        cz_yield();
+        if (cz_group_room(&web_cores) <= 0)
+            return;
+    }
+    cz_fiber_pause(f);
 }
 
 /* ---- on core 0 */
@@ -128,6 +144,7 @@ static void ahead_unlink(ahead_t *a)
             if (ahead.last == a)
                 ahead.last = before;
             ahead_unref(a);
+            cz_group_wake();             /* ahead_called() */
             return;
         }
 }
@@ -173,20 +190,56 @@ static ahead_t *ahead_next(void)
     return a;
 }
 
-static void ahead_thread(void *arg)
+/* It stands still; the engine waits for it, or nobody will ask for it any more. */
+static bool ahead_called(void *arg)
 {
-    (void)arg;
-    u8 *stack = cz_memalign(16, AHEAD_STACK);
-    for (ahead_t *a; stack && (a = ahead_next()) != NULL; ) {
-        a->stack = stack;
-        a->floor = (size_t)stack + AHEAD_STACK - AHEAD_ROOM;
-        ahead_kick();                    /* the next one, if there is more to do */
-        bool ran = !cz_res_start(&a->res, ahead_run, a);
-        if (ran) {
+    const ahead_t *a = arg;
+    return a->waiting || a->refs == 1 || cz_proc_stopping();
+}
+
+/* Parses a.  False: there is no core. */
+static bool ahead_work(ahead_t *a, int slot, u8 *stack)
+{
+    extern const u8 __engine_start[], __engine_end[];        /* linker.ld */
+    cz_fiber_init(&a->f, stack, AHEAD_STACK, ahead_parse, a);
+    if (!cz_fiber_watch(&a->f, __engine_start, __engine_end, ahead_others, ahead_give_way))
+        return false;
+    ahead.on[slot] = a;
+    ahead.stack[slot] = (uintptr_t)stack;
+    bool ran = false;
+    while (!a->f.done) {
+        if (!cz_res_start_in(&web_cores, &a->res, ahead_run, a)) {
             cz_res_status_t st = { 0 };
             while (st.state != CZ_RES_EXITED)
                 cz_res_wait(&a->res, &st, -1);
+            a->us += (u32)st.run_us;
+            ran = true;
+        } else if (!ran || (a->refs == 1 && !a->waiting) || cz_proc_stopping()) {
+            break;
+        } else if (a->waiting) {
+            cz_fiber_run(&a->f);
+        } else {
+            cz_group_wait(&web_cores, ahead_called, a);
+            continue;
         }
+        a->stops += !a->f.done;
+    }
+    cz_fiber_unwatch(&a->f);
+    ahead.stack[slot] = 0;
+    ahead.on[slot] = NULL;
+    if (!a->f.done)
+        a->tree = NULL;
+    return ran;
+}
+
+static void ahead_thread(void *arg)
+{
+    const int slot = (int)(uintptr_t)arg;
+    u8 *stack = cz_memalign(16, AHEAD_STACK);
+    for (ahead_t *a; stack && cz_group_room(&web_cores) > 0 && (a = ahead_next()) != NULL; ) {
+        a->floor = (size_t)stack + AHEAD_STACK - AHEAD_ROOM;
+        ahead_kick();                    /* the next one, if there is more to do */
+        bool ran = ahead_work(a, slot, stack);
         if (ran && a->tree) {            /* shrinks where it is */
             size_t keep = (size_t)((u8 *)a->heap - (u8 *)a) + cz_private_trim(a->heap);
             if (keep < a->size && cz_realloc(a, keep) == a) {
@@ -195,8 +248,8 @@ static void ahead_thread(void *arg)
             }
         }
         if (ran)
-            CZ_LOGD("web", "a worker parsed %zu KB%s: %u ms, %zu KB, %zu KB kept", a->n >> 10, a->tree ? "" : " (in vain)", (unsigned)(a->res.status.run_us / 1000),
-                    cz_private_peak(a->heap) >> 10, a->size >> 10);
+            CZ_LOGD("web", "a worker parsed %zu KB%s: %u ms, %zu KB, %zu KB kept, stopped %u times", a->n >> 10, a->tree ? "" : " (in vain)", (unsigned)(a->us / 1000),
+                    cz_private_peak(a->heap) >> 10, a->size >> 10, (unsigned)a->stops);
         a->done = true;
         for (int i = a->waiting; i; i--)
             cz_sem_post(&a->sem);
@@ -205,15 +258,22 @@ static void ahead_thread(void *arg)
             break;                       /* no core to be had: the next file that arrives tries again */
     }
     cz_free(stack);
+    ahead.busy[slot] = false;
     ahead.threads--;
 }
 static void ahead_kick(void)
 {
-    if (ahead.threads == AHEAD_CORES || !web_load_arrived(NULL, AHEAD_MIN, SIZE_MAX))
+    if (ahead.threads == AHEAD_CORES || cz_group_room(&web_cores) <= 0 || !web_load_arrived(NULL, AHEAD_MIN, SIZE_MAX))
         return;
+    int slot = 0;
+    while (ahead.busy[slot])
+        slot++;
+    ahead.busy[slot] = true;
     ahead.threads++;
-    if (!cz_thread_create("webparse", ahead_thread, NULL, 16u << 10, CZ_PRIO_LOW))
+    if (!cz_thread_create("webparse", ahead_thread, (void *)(uintptr_t)slot, 16u << 10, CZ_PRIO_LOW)) {
+        ahead.busy[slot] = false;
         ahead.threads--;
+    }
 }
 void web_ahead_arrived(void) { ahead_kick(); }
 
@@ -235,6 +295,7 @@ void *web_ahead_take(int module, const char *name, size_t nname, const u8 *src, 
     if (!a->done) {
         u64 t = cz_time_us();
         a->waiting++;
+        cz_group_wake();
         while (!a->done)
             cz_sem_wait(&a->sem, -1);
         a->waiting--;

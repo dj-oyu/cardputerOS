@@ -41,6 +41,8 @@ static u32 editor_position;
 #define EMIT_PHASE "G7"
 #endif
 
+/* Its memory is the upper end of the heap: what a page or a program has taken comes from below. */
+_Static_assert(PROBE_BASE + ARENA_SIZE + 64 <= CZ_HEAP_END, "no part of the heap");
 extern int cz_go_enter(uintptr_t entry, u8 *base, u8 *top);
 static cz_tty_t *console;
 static bool interrupted(void)
@@ -54,6 +56,8 @@ static bool stopping;
 
 #ifdef CZ_POOL_RESIDENT
 static cz_resident_t job;
+/* One compile at a time, and somebody looks at the screen meanwhile: late, it may have a core that the power manager forbids. */
+static cz_group_t compiler = { .quota = 1, .queue = true, .urgent = true, .grace_ms = 200 };
 static u64 entered, main_at, exited;
 static u8 entropy[256], output[1024];
 static unsigned consumed, written;
@@ -311,7 +315,7 @@ static int exercise(u8 *base, const char *mode, bool preview)
     unsigned requests = 0;
     cz_res_status_t s = {0};
     u64 started = cz_time_us();
-    int rc = cz_res_start(&job,run_go,base);
+    int rc = cz_res_start_in(&compiler,&job,run_go,base);
     if (rc) return rc == -CZ_ECANCELED ? 130 : 1;
     bool stopped = false;
     bool requested = false;
@@ -701,9 +705,9 @@ static int run_probe(cz_tty_t *tty, int argc, char **argv,
     image_load_t load = {0};
     u64 clear_us = 0, cache_us = 0;
     bool executable = false;
-    u8 *base = cz_memalign(PROBE_BASE, ARENA_SIZE);
+    u8 *base = cz_alloc_at(PROBE_BASE, ARENA_SIZE);
     u64 allocated = cz_time_us();
-    if ((uintptr_t)base != PROBE_BASE) {
+    if (!base) {
         cz_tty_puts(tty,"TamaGo fixed address unavailable\n");
         goto done;
     }

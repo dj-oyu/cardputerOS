@@ -21,6 +21,10 @@ typedef struct {
 } code_list_t;
 
 #ifdef CZ_WEB
+#include <cz/resident.h>
+#include <cz/services.h>
+#include "../web/beside.h"
+#define PAGE_BLOCKS 23
 typedef struct { void *free[33], *slabs; u8 *at, *end; size_t bytes; u32 out; void *heap; } small_t;      /* small.inc */
 #endif
 
@@ -52,13 +56,23 @@ typedef struct {
     /* machine code of this VM; all of it is freed when oxide_execute() returns */
     code_list_t jit;
 #ifdef CZ_WEB
-    small_t small;
+    small_t small;                       /* .heap: all memory of a page comes from there */
+    void *block[PAGE_BLOCKS];
 #endif
 } launch_t;
 
 /* Jobs, allocator callbacks and the frontend run on the VM thread.
  * The scheduler restores its context on every wake, including nested I/O. */
+#ifdef CZ_WEB
+static launch_t *the_page;               /* its scripts may be on a worker, which has no threads (lib/web/beside.c) */
+static launch_t *current_vm(void)        /* asked for each allocation: a look at the stack is cheaper than one at the core */
+{
+    return (uintptr_t)__builtin_frame_address(0) - web_side_stack < WEB_SIDE_STACK ? the_page : cz_thread_context();
+}
+static void *page_resize(launch_t *r, void *p, size_t n);        /* small.inc */
+#else
 static launch_t *current_vm(void) { return cz_thread_context(); }
+#endif
 static int load_czc_file(launch_t *r, const char *path, bool installed, u8 **bytes,
                          size_t *len, bool *hit, char error[256])
 {
@@ -105,13 +119,13 @@ void *take(size_t n)
     launch_t *r = current_vm();
     // Bytecode compilation and teardown can allocate for hundreds of ms
     // without entering the interpreter. Never run JS jobs from this path.
-    if (++r->allocations == 0 && cz_should_yield()) {
 #ifdef CZ_WEB
-        if (r->page) web_js_yield();
-        else
-#endif
-        cz_yield();
+    if (r->page) {
+        if (++r->allocations == 0 && !cz_res_on_worker() && cz_should_yield()) web_js_yield();
+        return page_resize(r,NULL,n);
     }
+#endif
+    if (++r->allocations == 0 && cz_should_yield()) cz_yield();
     void *p = cz_malloc(n);
     if (p) {
 #ifdef CZ_FRAME_STATS
@@ -131,6 +145,12 @@ void give(void *p)
         return;
     }
 #endif
+#ifdef CZ_WEB
+    if (current_vm()->page) {
+        if (p) page_resize(current_vm(),p,0);
+        return;
+    }
+#endif
     if (p) current_vm()->live -= cz_malloc_usable_size(p) + 32;
     cz_free(p);
 }
@@ -140,6 +160,9 @@ void *oxide_resize(void *p, size_t size)
     if (ow_self()) return cz_private_resize(ow_self()->heap,p,size);
 #endif
     launch_t *r = current_vm();
+#ifdef CZ_WEB
+    if (r->page) return page_resize(r,p,size);
+#endif
     uintptr_t address = (uintptr_t)p;
     size_t old = cz_malloc_usable_size(p) + 32;
     void *q = cz_realloc(p, size);
@@ -177,7 +200,13 @@ size_t oxide_memory(int field)
     if (field == 2) return r->io.budget;
     return r->io.used;
 }
-void report(const char *msg) { CZ_LOGD("oxide", "%s", msg); }
+void report(const char *msg)
+{
+#ifdef CZ_WEB
+    if (cz_res_on_worker()) return;
+#endif
+    CZ_LOGD("oxide", "%s", msg);
+}
 void panic_report(void)
 {
 #ifdef CZ_WEB
@@ -203,7 +232,14 @@ void publish_code(const void *p, size_t size)
     if (r->ncode == r->code_cap) {
         size_t cap = r->code_cap ? 2 * r->code_cap : 32;
         size_t bytes=cap*sizeof(*r->code);
+#ifdef CZ_WEB
+        launch_t *page = page_vm();
+        void *list = page ? page_resize(page,r->code,bytes) :
 #ifdef CZ_OXIDE_WORKERS
+                     w ? cz_private_resize(w->heap,r->code,bytes) :
+#endif
+                     cz_realloc(r->code,bytes);
+#elif defined(CZ_OXIDE_WORKERS)
         void *list = w ? cz_private_resize(w->heap,r->code,bytes) : cz_realloc(r->code,bytes);
 #else
         void *list = cz_realloc(r->code,bytes);
@@ -227,6 +263,10 @@ static void retire_code(code_list_t *r)
 #ifdef CZ_OXIDE_WORKERS
     ow_t *w=ow_self();
     if(w) cz_private_resize(w->heap,r->code,0);
+    else
+#endif
+#ifdef CZ_WEB
+    if (page_vm()) page_resize(page_vm(),r->code,0);
     else
 #endif
         cz_free(r->code);
@@ -388,7 +428,7 @@ static void run(launch_t *r)
 }
 
 #ifdef CZ_WEB
-/* The scripts of one page of the Web app (page.rs), on the caller's thread. */
+/* The scripts of one page of the Web app (page.rs): on a worker core, or on the caller's thread (lib/web/beside.c). */
 int oxide_page_run(size_t budget)
 {
     extern int oxide_page(void);
@@ -396,13 +436,20 @@ int oxide_page_run(size_t budget)
     cz_heap_stats(&heap);
     launch_t r = {.page = true};
     r.io.budget = CZ_MIN(budget, heap.free / 2);
+    void *first = cz_malloc(PAGE_FIRST);
+    if (!first) return 1;
+    void *mem = r.small.heap = cz_private_heap_init(first, PAGE_FIRST);
     void *previous = cz_thread_swap_context(&r);
-    int rc = r.io.budget ? oxide_page() : 1;
+    the_page = &r;
+    int rc = r.io.budget ? web_side_run(oxide_page, cz_setting_get_int("web.script_core", 1) != 0) : 1;
     retire_code(&r.jit);
-    r.live -= r.small.out ? 0 : r.small.bytes;
     small_end(&r.small);
+    the_page = NULL;
     cz_thread_swap_context(previous);
-    CZ_LOGI("web", "scripts used %zu KB at most, %zu KB left", r.peak / 1024, r.live / 1024);
+    CZ_LOGI("web", "scripts used %zu KB at most, %zu KB left", cz_private_peak(mem) / 1024, cz_private_used(mem) / 1024);
+    for (int i = 0; i < PAGE_BLOCKS; i++)
+        cz_free(r.block[i]);
+    cz_free(first);
     return rc;
 }
 #endif

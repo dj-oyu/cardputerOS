@@ -51,6 +51,10 @@
     msr     spsr_el1, x1
     ldp     x30, x0, [sp, #240]
     msr     sp_el0, x0
+    LOAD_GP
+.endm
+
+.macro LOAD_GP                      /* x0-x29 */
     ldp     x0, x1, [sp, #0]
     ldp     x2, x3, [sp, #16]
     ldp     x4, x5, [sp, #32]
@@ -150,10 +154,39 @@ vectors:
 el1t_irq:
     SAVE_GP
     SAVE_FP
+#ifdef CZ_POOL_RESIDENT
+    mrs     x0, mpidr_el1
+    tst     x0, #3
+    b.ne    1f                      /* a worker has only its timer: cz/fiber.h */
     bl      cz_irq_dispatch
+1:  add     x0, sp, #FRAME_FP       /* struct cz_regs */
+    bl      cz__fiber_irq
+#else
+    bl      cz_irq_dispatch
+#endif
     RESTORE_FP
     RESTORE_GP
     eret
+
+#ifdef CZ_POOL_RESIDENT
+/* An interrupt sent the fiber (x0) here, with what it was doing on its stack.  Maybe on another core afterwards, so the masks are
+ * the ones of now; the rest of the flags is the fiber's. */
+    .global cz__fiber_bent
+cz__fiber_bent:
+    bl      cz__fiber_bend
+    mrs     x3, daif
+    msr     daifset, #3             /* ELR and SPSR are ours until the eret */
+    RESTORE_FP
+    ldp     x0, x1, [sp, #256]
+    msr     elr_el1, x0
+    and     x1, x1, #0xf0000000
+    orr     x1, x1, x3
+    orr     x1, x1, #4              /* EL1t */
+    msr     spsr_el1, x1
+    ldr     x30, [sp, #240]
+    LOAD_GP
+    eret
+#endif
 
 el1t_fiq:
     SAVE_GP

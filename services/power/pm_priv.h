@@ -29,6 +29,7 @@ extern int  cz_gpio_irq(unsigned pin, unsigned edge, cz_gpio_cb_t cb, void *arg)
 extern int  cz_umount(const char *mountpoint) PM_WEAK_REF;      /* fs/ (cz/vfs.h) */
 extern bool cz_is_mounted(const char *mountpoint) PM_WEAK_REF;
 extern int  cz_vfs_sync_all(void) PM_WEAK_REF;                 /* fs/ (cz/vfs.h) */
+extern u64 cz_res_busy_us(void) PM_WEAK_REF;                   /* kernel/core/resident.c, not in every kernel */
 #define PM_HAVE(fn) ((fn) != NULL)
 
 /* pm thread events */
