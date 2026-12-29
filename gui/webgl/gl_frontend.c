@@ -391,7 +391,7 @@ static bool layer_gather(cz_gl_ctx_t *, unsigned, unsigned, const u8 *, size_t);
 #include "gl_fullscreen.inc"
 #endif
 #endif
-/* Only validated direct triangle VBOs reach this queue. State mutations
+/* Validated VBO ranges and private triangle snapshots. State mutations
  * drain it first. Recheck the actual VBO span in native_draw but avoid
  * repeating array preflight and glBegin/glEnd on the common path. */
 static void flush_stream(cz_gl_ctx_t *c)
@@ -401,6 +401,14 @@ static void flush_stream(cz_gl_ctx_t *c)
     c->batch_int_xy = NULL;
     c->batch_count = 0;
     c->draining = true;
+#ifndef CZ_USER_LIB
+    if (c->batch_indexed) {
+        c->batch_indexed = false;
+        arrays_draw(GL_TRIANGLES, 0, count, (const u8 *)c->batch_indices, sizeof(u32), 1);
+        c->draining = false;
+        return;
+    }
+#endif
     if (c->batch_stride) {
         elf_flush_gather(c, count);
         c->draining = false;
@@ -691,6 +699,7 @@ const u8 *cz_gl_output_rgba(cz_gl_ctx_t *ctx)
 {
     if (!ctx || !ctx->rgba_default) return NULL;
     if (ctx->worker) cz_wait_event(&frame_events, !ctx->worker, -1);
+    if (ctx->batch_count && ctx == g_ctx) flush_stream(ctx);
     return ctx->lost ? NULL : (const u8 *)ctx->out;
 }
 int cz_gl_width(cz_gl_ctx_t *ctx) { return ctx ? ctx->w : 0; }

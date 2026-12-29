@@ -123,6 +123,7 @@ static int check_program(cz_tty_t *tty, cz_gl_ctx_t *ctx)
 #include "instances_probe.inc"
 #include "coverage_probe.inc"
 #include "queries_probe.inc"
+#include "probe_c30.inc"
 #include "resize_probe.inc"
 #include "rgba_probe.inc"
 #include "sweep.inc"
@@ -140,12 +141,14 @@ static int check_program(cz_tty_t *tty, cz_gl_ctx_t *ctx)
 #include "probe_zs.inc"
 #include "probe_wide.inc"
 #include "probe_lines.inc"
+#include "probe_matrix.inc"
 
 static int webgl_test(cz_tty_t *tty, int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1],"sweep")) return sweep_test(tty,false);
     if (argc == 2 && !strcmp(argv[1],"fast")) return sweep_test(tty,true);
     if (argc == 2 && !strcmp(argv[1],"native")) return native_bench(tty);
+    if (argc == 2 && !strcmp(argv[1],"matrix")) return probe_matrix(tty);
     if (argc == 2 && !strcmp(argv[1],"stride")) return cube_stride(tty);
     if (argc == 2 && !strcmp(argv[1],"cube")) return cube_test(tty);
     if (argc == 2 && !strcmp(argv[1],"resize")) return resize_test(tty);
@@ -171,6 +174,7 @@ static int webgl_test(cz_tty_t *tty, int argc, char **argv)
         else if (!strcmp(argv[1], "instances")) probe = check_instances;
         else if (!strcmp(argv[1], "coverage")) probe = check_coverage;
         else if (!strcmp(argv[1], "queries")) probe = check_queries;
+        else if (!strcmp(argv[1], "c30")) probe = probe_c30;
         else if (!strcmp(argv[1], "derivatives")) probe = probe_derivatives;
         else if (!strcmp(argv[1], "samplers")) probe = probe_samplers;
         else if (!strcmp(argv[1], "uniforms")) probe = probe_uniforms;
@@ -195,4 +199,4 @@ static int webgl_test(cz_tty_t *tty, int argc, char **argv)
                   stage || error ? "FAIL" : "PASS",stage,error);
     return !!(stage || error);
 }
-CZ_SHELL_CMD(webgltest, "webgltest [es|storage|formats|mrt|uint|float|uniforms|samplers|derivatives|budget|lines|wide|passes|zs|texnative|arrays|materials|attachments|cube_map|instances|coverage|queries|resize|rgba|stride|cube|native|sweep|fast] - linked GLSL stages, texture, interpolation and discard", webgl_test);
+CZ_SHELL_CMD(webgltest, "webgltest [es|storage|formats|mrt|uint|float|uniforms|samplers|derivatives|budget|lines|wide|passes|zs|texnative|arrays|materials|attachments|cube_map|instances|coverage|queries|c30|resize|rgba|stride|cube|native|matrix|sweep|fast] - linked GLSL stages, texture, interpolation and discard", webgl_test);

@@ -60,6 +60,7 @@ typedef struct {
     int forced;
     const tok_t *instance[8];
     i32 member_var[32];
+    const tok_t *member_name[32]; /* root identifier, including flattened structures */
     i32 varying_var[16];                       /* output variables of the vertex stage */
     const char *src;
     jmp_buf jump;
@@ -576,6 +577,7 @@ static bool type_of(const sl_t *c, const tok_t *t, type_t *out)
         { "vec2", { B_FLOAT, 1, 2 } }, { "vec3", { B_FLOAT, 1, 3 } }, { "vec4", { B_FLOAT, 1, 4 } },
         { "uvec2", { B_INT, 1, 2 } }, { "uvec3", { B_INT, 1, 3 } }, { "uvec4", { B_INT, 1, 4 } },
         { "ivec2", { B_INT, 1, 2 } }, { "ivec3", { B_INT, 1, 3 } }, { "ivec4", { B_INT, 1, 4 } },
+        { "bvec2", { B_BOOL, 1, 2 } }, { "bvec3", { B_BOOL, 1, 3 } }, { "bvec4", { B_BOOL, 1, 4 } },
         { "mat2", { B_FLOAT, 2, 2 } }, { "mat3", { B_FLOAT, 3, 3 } }, { "mat4", { B_FLOAT, 4, 4 } },
         { "sampler2D", { B_SAMPLER, 1, 1 } },
     };
@@ -896,7 +898,8 @@ static i32 dot1(sl_t *c, const i32 *a, const i32 *b, int n)
 
 enum { F_SIN, F_COS, F_TAN, F_ASIN, F_ACOS, F_ATAN, F_POW, F_EXP, F_LOG, F_EXP2, F_LOG2, F_SQRT, F_RSQ, F_ABS, F_SIGN, F_FLOOR, F_CEIL,
        F_TRUNC, F_ROUND, F_FRACT, F_MOD, F_MIN, F_MAX, F_CLAMP, F_MIX, F_STEP, F_SMOOTH, F_RADIANS, F_DEGREES, F_TANH, F_FMA, F_SINH, F_COSH,
-       F_LENGTH, F_DISTANCE, F_DOT, F_CROSS, F_NORMALIZE, F_REFLECT, F_REFRACT, F_FACE };
+       F_LENGTH, F_DISTANCE, F_DOT, F_CROSS, F_NORMALIZE, F_REFLECT, F_REFRACT, F_FACE,
+       F_LT, F_LE, F_GT, F_GE, F_EQ, F_NE, F_ANY, F_ALL, F_NOT };
 static const struct { const char *name; u8 lo, hi; } builtins[] = {
     [F_SIN] = { "sin", 1, 1 }, [F_COS] = { "cos", 1, 1 }, [F_TAN] = { "tan", 1, 1 }, [F_ASIN] = { "asin", 1, 1 }, [F_ACOS] = { "acos", 1, 1 },
     [F_ATAN] = { "atan", 1, 2 }, [F_POW] = { "pow", 2, 2 }, [F_EXP] = { "exp", 1, 1 }, [F_LOG] = { "log", 1, 1 }, [F_EXP2] = { "exp2", 1, 1 },
@@ -905,6 +908,10 @@ static const struct { const char *name; u8 lo, hi; } builtins[] = {
     [F_MOD] = { "mod", 2, 2 }, [F_MIN] = { "min", 2, 2 }, [F_MAX] = { "max", 2, 2 }, [F_CLAMP] = { "clamp", 3, 3 }, [F_MIX] = { "mix", 3, 3 },
     [F_STEP] = { "step", 2, 2 }, [F_SMOOTH] = { "smoothstep", 3, 3 }, [F_RADIANS] = { "radians", 1, 1 }, [F_DEGREES] = { "degrees", 1, 1 },
     [F_TANH] = { "tanh", 1, 1 }, [F_FMA] = { "fma", 3, 3 }, [F_SINH] = { "sinh", 1, 1 }, [F_COSH] = { "cosh", 1, 1 },
+    [F_LT] = { "lessThan", 2, 2 }, [F_LE] = { "lessThanEqual", 2, 2 },
+    [F_GT] = { "greaterThan", 2, 2 }, [F_GE] = { "greaterThanEqual", 2, 2 },
+    [F_EQ] = { "equal", 2, 2 }, [F_NE] = { "notEqual", 2, 2 },
+    [F_ANY] = { "any", 1, 1 }, [F_ALL] = { "all", 1, 1 }, [F_NOT] = { "not", 1, 1 },
     [F_LENGTH] = { "length", 1, 1 }, [F_DISTANCE] = { "distance", 2, 2 }, [F_DOT] = { "dot", 2, 2 }, [F_CROSS] = { "cross", 2, 2 },
     [F_NORMALIZE] = { "normalize", 1, 1 }, [F_REFLECT] = { "reflect", 2, 2 }, [F_REFRACT] = { "refract", 3, 3 }, [F_FACE] = { "faceforward", 3, 3 },
 };
@@ -989,6 +996,50 @@ static i32 each(sl_t *c, u32 f, i32 x, i32 y, i32 z)
 static val_t builtin(sl_t *c, u32 f, val_t *a, int n)
 {
     const char *name = builtins[f].name;
+    /* Scalar bools may be lazy flag tests. A bvec holds one canonical
+     * full-word mask per component, including across swizzles and calls. */
+    if (f >= F_LT) {
+        type_t t = a[0].t;
+        if (t.cols != 1 || t.rows < 2 || t.base > B_BOOL ||
+            (f >= F_ANY ? t.base != B_BOOL : !type_eq(t, a[1].t) || (t.base == B_BOOL && f < F_EQ)))
+            fail(c, "incompatible vector arguments to %s", name);
+        val_t r = val((type_t){B_BOOL, 1, t.rows});
+        if (f == F_ANY || f == F_ALL) {
+            i32 m = a[0].c[0];
+            for (int i = 1; i < t.rows; ++i)
+                m = op2(c, f == F_ANY ? SL_OR : SL_AND, m, a[0].c[i]);
+            return truth((mask_t){m, SL_ZC});
+        }
+        for (int i = 0; i < t.rows; ++i) {
+            i32 x = a[0].c[i];
+            if (f == F_NOT) { r.c[i] = op2(c, SL_XOR, x, kbits(c, ~0u)); continue; }
+            i32 y = a[1].c[i];
+            mask_t m;
+            if (f == F_EQ || f == F_NE) {
+                m = t.base == B_UINT || t.base == B_BOOL ?
+                    (mask_t){op2(c, SL_XOR, x, y), SL_ZS} : equal(c, x, y);
+                if (f == F_NE) m = mnot(m);
+            } else {
+                if (f == F_GT || f == F_LE) { i32 z = x; x = y; y = z; }
+                m = t.base == B_UINT ? (mask_t){op2(c, SL_ULT, x, y), SL_ZC} : less(c, x, y);
+                if (f == F_GE || f == F_LE) m = mnot(m);
+            }
+            r.c[i] = whole(c, m);
+        }
+        return r;
+    }
+    if (f == F_MIX && a[2].t.base == B_BOOL) {
+        type_t t = a[0].t;
+        if (!type_eq(t, a[1].t) || t.cols != 1 || t.base > B_BOOL || t.rows != a[2].t.rows)
+            fail(c, "incompatible boolean mix arguments");
+        val_t r = val(t);
+        for (int i = 0; i < t.rows; ++i) {
+            i32 x = a[0].c[i], y = a[1].c[i];
+            if (type_eq(t, t_bool)) { x = whole(c, mask_of(c, a)); y = whole(c, mask_of(c, a+1)); }
+            r.c[i] = sel(c, a[2].cc, a[2].c[i], y, x);
+        }
+        return r;
+    }
     if (a[0].t.base == B_UINT && (f == F_MIN || f == F_MAX || f == F_CLAMP)) {
         val_t result = val(a[0].t);
         for (int j = 1; j < n; ++j)
@@ -1049,6 +1100,12 @@ static val_t builtin(sl_t *c, u32 f, val_t *a, int n)
 static i32 component(sl_t *c, const val_t *a, type_t want_t, int i)      /* one number for a constructor */
 {
     i32 x = a->c[i];
+    if (want_t.base == B_BOOL) {
+        mask_t m = a->t.base == B_BOOL ? (mask_t){x, a->cc} :
+                   a->t.base == B_UINT ? (mask_t){op2(c, SL_ULT, kbits(c, 0), x), SL_ZC} :
+                   mnot(equal(c, x, KF(0)));
+        return whole(c, m);
+    }
     if (want_t.base == B_UINT) {
         if (a->t.base == B_BOOL) return sel(c, a->cc, x, kbits(c, 1), kbits(c, 0));
         return a->t.base == B_UINT ? x : op1(c, SL_FTOI, x);
@@ -1069,12 +1126,12 @@ static val_t construct(sl_t *c, type_t t, val_t *a, int n)
         if (n != q->n) fail(c, "%.*s() takes %d values", q->len, q->s, q->n);
         for (int j = 0; j < n; j++) {
             const val_t v = to(c, a[j], q->f[j].t);
-            for (int i = 0; i < comps(v.t); i++) r.c[q->f[j].at + i] = v.t.base == B_BOOL ? whole(c, (mask_t){ v.c[0], v.cc }) : v.c[i];
+            for (int i = 0; i < comps(v.t); i++) r.c[q->f[j].at + i] = v.t.base == B_BOOL ? whole(c, (mask_t){ v.c[i], v.cc }) : v.c[i];
         }
         return r;
     }
     if (!n) fail(c, "%s() needs a value", tname(t));
-    if (t.base == B_BOOL) {
+    if (type_eq(t, t_bool)) {
         if (n != 1 || comps(a[0].t) != 1 || a[0].t.base == B_STRUCT) fail(c, "bool() takes one number");
         if (a[0].t.base == B_BOOL) return a[0];
         if (a[0].t.base == B_UINT)
@@ -1223,7 +1280,8 @@ static val_t named_with(sl_t *c, val_t *a)
                 next(c);
                 const sl_block_t *block = &c->stage->block[j];
                 for (u32 m = block->first; m < block->first + block->count; ++m)
-                    if (eq(PEEK, c->stage->uniform[m].name)) i = c->member_var[m];
+                    if (c->member_name[m] && PEEK->len == c->member_name[m]->len &&
+                        !memcmp(PEEK->s, c->member_name[m]->s, PEEK->len)) i = c->member_var[m];
                 if (i < 0) fail(c, "unknown uniform block member");
                 break;
             }
@@ -1469,7 +1527,11 @@ static val_t binary(sl_t *c, int least)
             continue;
         }
         mask_t m;
-        if (a.t.base == B_BOOL && b.t.base == B_BOOL) m = (mask_t){ op2(c, SL_XOR, whole(c, mask_of(c, &a)), whole(c, mask_of(c, &b))), SL_ZS };
+        if (a.t.base == B_BOOL && type_eq(a.t, b.t)) {
+            i32 diff = op2(c, SL_XOR, whole(c, (mask_t){a.c[0], a.cc}), whole(c, (mask_t){b.c[0], b.cc}));
+            for (int i = 1; i < a.t.rows; i++) diff = op2(c, SL_OR, diff, op2(c, SL_XOR, a.c[i], b.c[i]));
+            m = (mask_t){diff, SL_ZS};
+        }
         else {
             if (!a.t.base || a.t.base >= B_BOOL || b.t.base >= B_BOOL || a.t.cols != b.t.cols || a.t.rows != b.t.rows)
                 fail(c, "%s and %s cannot be compared", tname(a.t), tname(b.t));
@@ -1498,7 +1560,7 @@ static val_t assignment(sl_t *c)
         if (x.t.base == B_INT && y.t.base == B_FLOAT) x = to(c, x, y.t);
         y = to(c, y, x.t);
         a = val(x.t);
-        if (x.t.base == B_BOOL) { x.c[0] = whole(c, mask_of(c, &x)); y.c[0] = whole(c, mask_of(c, &y)); }
+        if (type_eq(x.t, t_bool)) { x.c[0] = whole(c, mask_of(c, &x)); y.c[0] = whole(c, mask_of(c, &y)); }
         if (!x.t.base) fail(c, "void is not a value");
         for (int i = 0; i < comps(x.t); i++) a.c[i] = sel(c, m.cc, m.x, x.c[i], y.c[i]);
     } else if (take(c, "=")) {
@@ -1706,6 +1768,8 @@ static void structure(sl_t *c)                  /* after struct                *
     if (c->nst == MAX_STRUCT) fail(c, "too many structs");
     struct_t q = { .s = PEEK->s, .len = PEEK->len };
     if (PEEK->kind != T_ID) fail(c, "a struct needs a name");
+    type_t old;
+    if (type_of(c, PEEK, &old)) fail(c, "duplicate structure type");
     next(c);
     want(c, "{");
     int at = 0;
@@ -1719,6 +1783,9 @@ static void structure(sl_t *c)                  /* after struct                *
         do {
             if (PEEK->kind != T_ID) fail(c, "a name expected before '%.*s'", PEEK->len, PEEK->s);
             if (q.n == MAX_FIELD || at + comps(t) > MAX_COMPS) fail(c, "a struct has at most %d fields and %d numbers", MAX_FIELD, MAX_COMPS);
+            for (int i = 0; i < q.n; i++)
+                if (q.f[i].len == PEEK->len && !memcmp(q.f[i].s, PEEK->s, PEEK->len))
+                    fail(c, "duplicate structure field");
             q.f[q.n].s = PEEK->s; q.f[q.n].len = PEEK->len; q.f[q.n].t = t; q.f[q.n++].at = (u8)at;
             at += comps(t);
             next(c);
@@ -1728,6 +1795,7 @@ static void structure(sl_t *c)                  /* after struct                *
     }
     if (!q.n) fail(c, "the struct is empty");
     c->st[c->nst++] = q;
+    if (c->stage) return; /* instance declaration is handled by the second pass */
     if (take(c, ";")) return;
     declaration(c, (type_t){ B_STRUCT, (u8)(c->nst - 1), (u8)at }, false);
 }
@@ -2172,7 +2240,7 @@ static void stage_field(sl_t *c, sl_field_t *f, const tok_t *name, type_t t, u32
     f->count = (u32)CZ_MAX(elems, 1);
     f->is_array = elems != 0;
     if (t.base >= B_SAMPLER) f->type = t.base == B_VOLUME ? 0x8b5f : t.base == B_ARRAY ? 0x8dc1 : t.base == B_CUBE ? 0x8b60 : 0x8b5e;
-    else if (t.base == B_BOOL) f->type = 0x8b56;
+    else if (t.base == B_BOOL) f->type = 0x8b56 + t.rows - 1;
     else if (t.base == B_UINT) f->type = t.rows == 1 ? 0x1405 : 0x8dc6 + t.rows - 2;
     else if (t.base == B_INT) f->type = t.rows == 1 ? 0x1404 : 0x8b53 + t.rows - 2;
     else if (t.base != B_FLOAT) fail_on(c, name, "unsupported shader interface type");
@@ -2240,6 +2308,50 @@ static void sketch_inputs(sl_t *c)
 
 /* A block retains its std140 layout for uploads. The evaluators see only
  * the same packed scalar slots as ordinary uniforms. */
+/* A structure variable retains its packed compiler slots. Expose one
+ * ordinary GL leaf per qualified name. std140 offsets advance separately:
+ * structures and matrix columns align to vec4, a vec3 may share its tail. */
+static void stage_members(sl_t *c, const tok_t *name, type_t t, u32 offset, sl_block_t *b)
+{
+    const struct_t *q = &c->st[t.cols];
+    if (b) b->words = (b->words + 3u) & ~3u;
+    for (int j = 0; j < q->n; ++j) {
+        char path[sizeof(c->stage->uniform[0].name)];
+        int n = snprintf(path, sizeof path, "%.*s.%.*s", name->len, name->s, q->f[j].len, q->f[j].s);
+        if (n < 0 || (size_t)n >= sizeof path) fail(c, "uniform field name too long");
+        tok_t leaf = {.kind=T_ID, .s=path, .len=(u16)n, .line=name->line};
+        type_t field = q->f[j].t;
+        u32 at = offset + q->f[j].at;
+        if (field.base == B_STRUCT) {
+            stage_members(c, &leaf, field, at, b);
+            continue;
+        }
+        if (c->stage->nuniform == CZ_ARRAY_SIZE(c->stage->uniform)) fail(c, "too many uniform fields");
+        sl_field_t *f = &c->stage->uniform[c->stage->nuniform++];
+        stage_field(c, f, &leaf, field, at, 0);
+        if (b) {
+            unsigned align = field.cols > 1 || field.rows >= 3 ? 4 : field.rows;
+            f->block_word = (b->words + align - 1) & ~(align - 1);
+            b->words = f->block_word + (field.cols > 1 ? field.cols * 4 : field.rows);
+            ++b->count;
+        }
+    }
+    if (b) b->words = (b->words + 3u) & ~3u;
+}
+
+static void stage_struct(sl_t *c, const tok_t *name, type_t t, int elems, sl_block_t *b)
+{
+    if (name->len >= 3 && !memcmp(name->s, "gl_", 3)) fail_on(c, name, "reserved name");
+    if (!elems) { stage_members(c, name, t, c->user, b); return; }
+    for (int i = 0; i < elems; ++i) {
+        char path[sizeof(c->stage->uniform[0].name)];
+        int n = snprintf(path, sizeof path, "%.*s[%d]", name->len, name->s, i);
+        if (n < 0 || (size_t)n >= sizeof path) fail(c, "uniform array name too long");
+        tok_t item = {.kind=T_ID, .s=path, .len=(u16)n, .line=name->line};
+        stage_members(c, &item, t, c->user + i*comps(t), b);
+    }
+}
+
 static void stage_block(sl_t *c)
 {
     sl_stage_t *s = c->stage;
@@ -2257,7 +2369,7 @@ static void stage_block(sl_t *c)
         bool ro = true;
         qualifiers(c, &ro);
         type_t t;
-        if (!type_of(c, PEEK, &t) || !t.base || t.base >= B_STRUCT)
+        if (!type_of(c, PEEK, &t) || !t.base || t.base > B_STRUCT)
             fail(c, "unsupported block member type");
         next(c);
         do {
@@ -2265,22 +2377,27 @@ static void stage_block(sl_t *c)
             if (name->kind != T_ID) fail(c, "expected block member name");
             if (s->nuniform == CZ_ARRAY_SIZE(s->uniform)) fail(c, "too many uniforms");
             for (unsigned j = b->first; j < s->nuniform; j++)
-                if (eq(name, s->uniform[j].name)) fail(c, "duplicate uniform block member");
+                if (c->member_name[j] && name->len == c->member_name[j]->len &&
+                    !memcmp(name->s, c->member_name[j]->s, name->len)) fail(c, "duplicate uniform block member");
             next(c);
             int elems = is(c, "[") ? array_limit(c, uniform_limit(c)) : 0;
             int width = comps(t) * CZ_MAX(1, elems);
             if (elems < 0 || c->user + width > (u32)uniform_limit(c))
                 fail(c, "too many uniform words");
-            sl_field_t *f = &s->uniform[s->nuniform];
-            stage_field(c, f, name, t, c->user, elems);
-            u32 align = elems || t.cols > 1 || t.rows >= 3 ? 4 : t.rows;
-            f->block_word = (b->words + align - 1) & ~(align - 1);
-            b->words = f->block_word + (elems || t.cols > 1 ? 4 * t.cols * f->count : t.rows);
             int var = declare_array(c, NULL, t, elems, 0, true);
-            c->member_var[s->nuniform++] = var;
+            c->member_var[s->nuniform] = var;
+            c->member_name[s->nuniform] = name;
+            if (t.base == B_STRUCT) stage_struct(c, name, t, elems, b);
+            else {
+                sl_field_t *f = &s->uniform[s->nuniform++];
+                stage_field(c, f, name, t, c->user, elems);
+                u32 align = elems || t.cols > 1 || t.rows >= 3 ? 4 : t.rows;
+                f->block_word = (b->words + align - 1) & ~(align - 1);
+                b->words = f->block_word + (elems || t.cols > 1 ? 4 * t.cols * f->count : t.rows);
+                ++b->count;
+            }
             for (int n = 0; n < width; n++)
                 c->slot[c->v[var].slot + n] = add(c, SL_UNIF, 0, c->nv++, (i32)c->user++, 0, 0)->d;
-            ++b->count;
         } while (take(c, ","));
         want(c, ";");
     }
@@ -2292,8 +2409,9 @@ static void stage_block(sl_t *c)
         next(c);
     } else {
         for (u32 j = b->first; j < s->nuniform; j++) {
+            if (!c->member_name[j]) continue;
             var_t *v = &c->v[c->member_var[j]];
-            tok_t member = {.s=s->uniform[j].name, .len=(u16)strlen(s->uniform[j].name)};
+            tok_t member = *c->member_name[j];
             if (find_var(c, &member) >= 0) fail(c, "duplicate block member");
             v->s = member.s;
             v->len = member.len;
@@ -2328,6 +2446,13 @@ static void program(sl_t *c)
         toys = true;
     }
     const i32 builtin_vars = c->nvar;
+    /* Register named structures before uniform layout, in definition order.
+     * Declarations following the closing brace stay in the normal pass. */
+    if (stage) for (i32 i = 0; i < c->ntok; ++i) if (eq(&c->tok[i], "struct")) {
+        c->pos = i + 1;
+        structure(c);
+        i = c->pos - 1;
+    }
     /* the uniforms come first, wherever they are declared */
     for (i32 i = 0; i < c->ntok; i++) if (eq(&c->tok[i], "uniform")) {
         c->pos = i + 1;
@@ -2358,7 +2483,8 @@ static void program(sl_t *c)
             }
             if (stage) {
                 if (stage->nuniform == CZ_ARRAY_SIZE(stage->uniform)) fail_on(c, name, "too many uniforms");
-                stage_field(c, &stage->uniform[stage->nuniform++], name, t,
+                if (t.base == B_STRUCT) stage_struct(c, name, t, elems, NULL);
+                else stage_field(c, &stage->uniform[stage->nuniform++], name, t,
                             t.base >= B_SAMPLER ? (u32)samplers : c->user, elems);
             }
             if (t.base >= B_SAMPLER) {
@@ -2454,7 +2580,18 @@ static void program(sl_t *c)
             continue;
         }
         if (is(c, "varying") || is(c, "in") || is(c, "attribute")) fail(c, "nothing comes from a vertex shader: use gl_FragCoord.xy / iResolution.xy");
-        if (take(c, "struct")) { structure(c); c->nglobal = c->nvar; continue; }
+        if (take(c, "struct")) {
+            if (!stage) structure(c);
+            else {
+                if (!type_of(c, PEEK, &t) || t.base != B_STRUCT) fail(c, "unknown structure type");
+                next(c);
+                want(c, "{");
+                past(c, "{", "}");
+                if (!take(c, ";")) declaration(c, t, false);
+            }
+            c->nglobal = c->nvar;
+            continue;
+        }
         const bool out = take(c, "out");
         qualifiers(c, &ro);
         if (!type_of(c, PEEK, &t)) fail(c, "a type expected before '%.*s'", PEEK->len, PEEK->s);

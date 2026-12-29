@@ -33,6 +33,9 @@
 #define GL_INT_VEC3                         0x8B54
 #define GL_INT_VEC4                         0x8B55
 #define GL_BOOL                             0x8B56
+#define GL_BOOL_VEC2                        0x8B57
+#define GL_BOOL_VEC3                        0x8B58
+#define GL_BOOL_VEC4                        0x8B59
 #define GL_FLOAT_MAT2                       0x8B5A
 #define GL_FLOAT_MAT3                       0x8B5B
 #define GL_FLOAT_MAT4                       0x8B5C

@@ -38,6 +38,9 @@ static void arrays_release(gl_buffer_t *b)
 
 static void arrays_destroy(cz_gl_ctx_t *c)
 {
+#ifndef CZ_USER_LIB
+    cz_free(c->batch_indices);
+#endif
     for (unsigned i = 0; i < ARR_BUFFERS; ++i)
         arrays_release(&c->arrays.pool[i]);
     for (unsigned i = 1; i <= ARR_VAOS; ++i) cz_free(c->arrays.vaos[i]);
@@ -348,7 +351,11 @@ static gl_buffer_t *arrays_map_binding(int target)
     if (!slot) return NULL;
     gl_buffer_t *b = *slot;
     if (!b || b->quarantined) { gl_error(GL_INVALID_OPERATION); return NULL; }
-    if (c->batch_count && c->arrays.stream.buffer == b) {
+    if (c->batch_count && (c->arrays.stream.buffer == b
+#ifndef CZ_USER_LIB
+                           || c->batch_indexed
+#endif
+                           )) {
         flush_stream(c);
         if (c->lost || c->failure) return NULL;
     }
@@ -694,6 +701,44 @@ static unsigned arrays_index(const u8 *indices, size_t width, unsigned i)
     return v;
 }
 
+#ifndef CZ_USER_LIB
+/* Keep the original VBOs live until the next barrier. Indices, unlike
+ * attributes, may be client memory and must be consumed at call time.
+ * Preflight each appended draw before publishing any of its indices. */
+static bool append_indices(cz_gl_ctx_t *c, unsigned first, unsigned count,
+                           const u8 *indices, size_t width)
+{
+    if (c->batch_count >= c->vert_max || count > c->vert_max - c->batch_count) return false;
+    /* stage_inputs can fetch declared inputs even if optimized away.
+     * Do not defer any client array past the call that supplied it. */
+    if (!c->batch_indexed) {
+        for (unsigned j = 0; j < ARR_ATTRIBUTES; ++j) {
+            const gl_array_source_t *a = &c->arrays.attrib[j];
+            if (a->enabled && (!a->buffer || a->divisor)) return false;
+        }
+    }
+    if (!c->batch_indices) {
+        c->batch_indices = cz_malloc(c->vert_max * sizeof(u32));
+        if (!c->batch_indices) return false;
+    }
+    u32 *dst = c->batch_indices + c->batch_count;
+    unsigned last = 0;
+    for (unsigned j = 0; j < count; ++j) {
+        dst[j] = indices ? arrays_index(indices, width, j) : first + j;
+        if (dst[j] > last) last = dst[j];
+    }
+    for (unsigned j = 0; j < ARR_ATTRIBUTES; ++j) {
+        const gl_array_source_t *a = &c->arrays.attrib[j];
+        if (a->enabled && !arrays_element(a, last)) return false;
+    }
+    if (!c->batch_count) c->batch_calls = 0;
+    ++c->batch_calls;
+    c->batch_count += count;
+    c->batch_indexed = true;
+    return true;
+}
+#endif
+
 static void arrays_draw(int mode, unsigned first, unsigned count,
                         const u8 *indices, size_t width, unsigned instances)
 {
@@ -791,7 +836,8 @@ void glDrawArraysInstanced(int mode, int first, int count, int instances)
 #ifndef CZ_USER_LIB
     cz_gl_ctx_t *c = g_ctx;
     if (c && c->batch_count && !c->batch_stride && mode == GL_TRIANGLES && instances == 1 &&
-        first >= 0 && count > 0 && count % 3 == 0 && extend_stream(c, first, count))
+        first >= 0 && count > 0 && count % 3 == 0 &&
+        (c->batch_indexed ? append_indices(c, first, count, NULL, 0) : extend_stream(c, first, count)))
         return;
 #endif
     if (!outside()) return;
@@ -807,6 +853,17 @@ void glDrawArrays(int mode, int first, int count)
 
 void glDrawElementsInstanced(int mode, int count, int type, const void *indices, int instances)
 {
+#ifndef CZ_USER_LIB
+    cz_gl_ctx_t *c = g_ctx;
+    if (c && c->batch_indexed && mode == GL_TRIANGLES && instances == 1 &&
+        count > 0 && count % 3 == 0 && (unsigned)count <= c->vert_max - c->batch_count &&
+        (type == GL_UNSIGNED_BYTE || type == GL_UNSIGNED_SHORT || type == GL_UNSIGNED_INT)) {
+        size_t step = arrays_width(type);
+        gl_buffer_t *ebo = c->arrays.vao->element;
+        const u8 *last = arrays_address(ebo, (uintptr_t)indices, step, count - 1, step);
+        if (last && append_indices(c, 0, count, last - (count - 1) * step, step)) return;
+    }
+#endif
     if (!outside()) return;
     if (!gl_valid_mode(mode) ||
         (type != GL_UNSIGNED_BYTE && type != GL_UNSIGNED_SHORT && type != GL_UNSIGNED_INT)) {

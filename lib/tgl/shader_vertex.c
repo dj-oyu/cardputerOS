@@ -117,6 +117,32 @@ static int alloc_reg(u16 until[64], u32 pc, u16 last)
     return -1;
 }
 
+/* A world matrix may be used both before and after two other products.
+ * Under pressure, discard a cached FIFO value outside the current operand
+ * set. A later use simply emits another uniform token, with no spill RAM.
+ * Stale owners are harmless once their register's live range ends. */
+static int alloc_value(u16 until[64], u32 pc, u16 last, u16 owner[64],
+                       value_t *v, const i32 src[3], int n)
+{
+    int reg = alloc_reg(until, pc, last);
+    if (reg >= 0) {
+        owner[reg - QR_RA_BASE] = 0;
+        return reg;
+    }
+    int best = -1;
+    for (int k = 0; k < 64; ++k) {
+        if (!owner[k] || (best >= 0 && until[k] <= until[best])) continue;
+        int j = 0;
+        while (j < n && src[j] != owner[k] - 1) ++j;
+        if (j == n) best = k;
+    }
+    if (best < 0) return -1;
+    v[owner[best]-1].reg = 0;
+    owner[best] = 0;
+    until[best] = last;
+    return QR_RA_BASE + best;
+}
+
 static bool mark(const sl_prog_t *p, value_t *v, i32 id, u16 use)
 {
     if (id < 0) return (u32)~id < p->nk;
@@ -270,7 +296,7 @@ static bool build(const sl_prog_t *p, const sl_stage_t *s, value_t *v,
     /* Sprite corner offsets occupy the final two rows. Ordinary triangles
      * need only the interface's actual attribute slots, even for padded VBOs. */
     if (feedback) v3d_tf_load(a, inputs);
-    u16 until[64] = {0};
+    u16 until[64] = {0}, owner[64] = {0};
     for (int base = 0; base < inputs; base += 16) {
         int n = CZ_MIN(16, inputs-base);
         QX_LDU(QR_VR_SETUP, v3d_vpm_setup(n, base));
@@ -293,6 +319,33 @@ static bool build(const sl_prog_t *p, const sl_stage_t *s, value_t *v,
         value_t *result = &v[ins->d];
         if (!result->last) continue;
         if (result->reg || a->n >= a->cap) return false;
+        /* Uniform declarations precede all arithmetic. Keeping three mat4s
+         * live here exhausts both banks before the first multiply. Pull each
+         * scalar at its first consumer, in FIFO order. Keep direct
+         * outputs eager since the epilogue reads them outside the IR. */
+        if (ins->op == SL_UNIF && result->last <= p->nraw && p->uniforms > 32) {
+            if ((u32)ins->a >= p->uniforms) return false;
+            result->def = i + 1;
+            continue;
+        }
+        i32 src[3];
+        int n = 0;
+        if (p->uniforms > 32) {
+            if (result->gather) src[n++] = result->gather - 1;
+            else if (!result->pick) n = sl_reads(ins, src);
+            for (int j = 0; j < n; ++j) {
+                if (src[j] < 0 || v[src[j]].reg) continue;
+                const sl_ins_t *def = definition(p, v, src[j]);
+                if (!def || def->op != SL_UNIF || v[src[j]].def > i ||
+                    out->count >= fifo_limit) return false;
+                int r = alloc_value(until, i + 1, v[src[j]].last, owner, v, src, n);
+                if (r < 0) return false;
+                owner[r - QR_RA_BASE] = src[j] + 1;
+                out->input[out->count++] = def->a;
+                QX_MOV(r, QX_USRC);
+                v[src[j]].reg = r;
+            }
+        }
         if (ins->op == SL_VARY) {
             if (ins->a < 4 || (u32)ins->a - 4 >= s->attr_slots) return false;
             if (feedback || rows[ins->a - 4] < 32) {
@@ -300,7 +353,7 @@ static bool build(const sl_prog_t *p, const sl_stage_t *s, value_t *v,
                 continue;
             }
         }
-        int reg = alloc_reg(until, i + 1, result->last);
+        int reg = alloc_value(until, i + 1, result->last, owner, v, src, n);
         if (reg < 0) return false;
         if (ins->op == SL_VARY) {
             if (out->count >= fifo_limit) return false;

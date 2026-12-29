@@ -255,7 +255,24 @@ static int sweep_barrier(cz_tty_t *tty, cz_gl_ctx_t *c)
     if (cz_gl_end_frame(c,NULL) != 4 || glGetError()) return 2;
     const u16 *out = cz_gl_output(c);
     for (int i = 0; i < 4096; ++i) if (out[i] != 0xf800) return 3;
-    return !cz_is_emulated() && cz_webgl_probe_native(c,false).submits != 2 ? 4 : 0;
+    gl_native_stats base = cz_webgl_probe_native(c,false);
+    if (!cz_is_emulated() && base.submits != 2) return 4;
+    /* Reuse only the right half of the VBO. Mixing index widths, changing
+     * a client array and failing a final range check must preserve order. */
+    cz_gl_begin_frame(c);
+    glClear(GL_COLOR_BUFFER_BIT);
+    u16 idx[] = {6,7,8};
+    glDrawElements(GL_TRIANGLES,3,GL_UNSIGNED_SHORT,idx);
+    idx[0] = idx[1] = idx[2] = 0;
+    glDrawElements(GL_TRIANGLES,3,GL_UNSIGNED_BYTE,(u8[]){9,10,11});
+    glDrawElements(GL_TRIANGLES,3,GL_UNSIGNED_INT,(u32[]){6,7,12});
+    if (glGetError() != GL_INVALID_OPERATION) return 5;
+    if (cz_gl_end_frame(c,NULL) != 2 || glGetError()) return 6;
+    out = cz_gl_output(c);
+    for (int i = 0; i < 4096; ++i) if (out[i] != (i%64 < 32 ? 0 : 0xf800)) return 7;
+    gl_native_stats st = cz_webgl_probe_native(c,false);
+    cz_tty_printf(tty,"indexed C41 draws=%u submits=%u\n",st.draws-base.draws,st.submits-base.submits);
+    return !cz_is_emulated() && (st.submits-base.submits != 1 || st.draws-base.draws != 2) ? 8 : 0;
 }
 
 static int sweep_test(cz_tty_t *tty, bool fast)

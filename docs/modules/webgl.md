@@ -731,3 +731,37 @@ it. A fence covers the pending layer even without a clear. Invalidating color
 can drop the queued layer, which has no depth, stencil or shader side effects.
 For large draws, the ARM damage scan stops once the prefix already spans the
 whole target in both dimensions. Otherwise it includes every vertex.
+
+### Browser shader probes (C30–C32)
+
+Run `webgltest c30` and `webgltest storage`. The former covers vector
+comparisons (including lessThanEqual), boolean vectors, any/all/not,
+boolean mix, named struct uniforms such as `lights[1].color` and std140
+members such as `Scene.src[1].power` (byte offset 44 in the fixture).
+Nested named types work within the compiler limits. Arrays of structures
+are supported, but array and sampler fields inside a structure are not.
+Allow up to 16 fields and 32 components per structure, 32 reflected
+fields per stage and 63 bytes per member path.
+
+The storage probe covers GL_SRGB8 and GL_SRGB8_ALPHA8 with unsigned-byte
+RGB and RGBA uploads, including immutable storage and subimages. RGB
+is decoded once on upload, leaving alpha linear. Sampling, filtering
+and mipmap generation use linear half floats (6 or 8 bytes per texel).
+This does not provide sRGB framebuffer encoding.
+
+### Vertex uniforms and small draws (C40 and C41)
+
+For large vertex programs with more than 32 uniform words, the QPU
+compiler loads eligible uniform scalars at first use. Under register
+pressure it can reload them from the uniform FIFO. The compiler still
+checks FIFO and code limits. The ELF 512-word limit can exclude shaders
+that also compute world position and normals.
+
+On the kernel default surface, consecutive triangle draws with stable
+state and buffer-backed attributes can share a submission. Contiguous
+ranges remain direct. Small indexed and split ranges retain indices
+until the batch drains. State changes including new uniform values,
+buffer mutations, glGetError and readback can end a batch.
+Run `webgltest matrix` to compare two and three mat4 transforms and 430
+small draws per case. It checks pixels and prints route and submission
+counts. `webgltest fast` also tests index lifetime and range errors.

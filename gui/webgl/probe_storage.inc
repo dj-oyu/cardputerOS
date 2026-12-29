@@ -43,14 +43,16 @@ static int probe_storage(cz_tty_t *tty)
         "#version 300 es\nprecision mediump float;uniform highp sampler3D tex;"
         "out vec4 col;void main(){col=texture(tex,vec3(0.5,0.5,1.0));}",
         "#version 300 es\nprecision mediump float;uniform highp sampler2DArray tex;"
-        "out vec4 col;void main(){col=texture(tex,vec3(0.5,0.5,0.0));}"
+        "out vec4 col;void main(){col=texture(tex,vec3(0.5,0.5,0.0));}",
+        "#version 300 es\nprecision highp float;uniform sampler2D tex;"
+        "out vec4 col;void main(){col=texture(tex,vec2(0.5));}"
     };
     const float pos[] = {-1,-1, 1,-1, -1,1};
     glVertexAttribPointer(0,2,GL_FLOAT,false,0,pos);
     glEnableVertexAttribArray(0);
     glDisable(GL_CULL_FACE);
     glDisable(GL_DEPTH_TEST);
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < 3; ++i) {
         unsigned p = glCreateProgram();
         for (int j = 0; j < 2; ++j) {
             unsigned sh = glCreateShader(j ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
@@ -71,6 +73,41 @@ static int probe_storage(cz_tty_t *tty)
         if (!v) return 8;
         glUseProgram(p);
         glUniform1i(glGetUniformLocation(p, "tex"),0);
+        if (i == 2) {
+            unsigned ids[2];
+            glGenTextures(2,ids);
+            glBindTexture(GL_TEXTURE_2D,ids[0]);
+            const u8 rgba[] = {128, 64, 255, 96};
+            glTexImage2D(GL_TEXTURE_2D,0,GL_SRGB8_ALPHA8,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,rgba);
+            glDrawArrays(GL_TRIANGLES,0,3);
+            glReadPixels(16,16,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
+            if (glGetError() || pixel[0]<54 || pixel[0]>56 || pixel[1]<12 || pixel[1]>14 ||
+                pixel[2]!=255 || pixel[3]!=96) {
+                cz_tty_printf(tty,"sRGB RGBA %u/%u/%u/%u\n",pixel[0],pixel[1],pixel[2],pixel[3]);
+                return 12;
+            }
+            glBindTexture(GL_TEXTURE_2D,ids[1]);
+            glTexStorage2D(GL_TEXTURE_2D,2,GL_SRGB8,2,1);
+            glTexSubImage2D(GL_TEXTURE_2D,0,0,0,2,1,GL_RGBA,GL_UNSIGNED_BYTE,NULL);
+            if (glGetError()!=GL_INVALID_OPERATION) return 13;
+            const u8 rgb[] = {0,64,255,255,64,0};
+            glTexSubImage2D(GL_TEXTURE_2D,0,0,0,2,1,GL_RGB,GL_UNSIGNED_BYTE,rgb);
+            glGenerateMipmap(GL_TEXTURE_2D);
+            glSamplerParameteri(sampler,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+            glSamplerParameteri(sampler,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+            for (int level=0;level<2;level++) {
+                glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_BASE_LEVEL,level);
+                glDrawArrays(GL_TRIANGLES,0,3);
+                glReadPixels(16,16,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
+                if (glGetError() || pixel[0]<127 || pixel[0]>128 || pixel[1]!=13 ||
+                    pixel[2]<127 || pixel[2]>128 || pixel[3]!=255) {
+                    cz_tty_printf(tty,"sRGB level %d %u/%u/%u/%u\n",level,pixel[0],pixel[1],pixel[2],pixel[3]);
+                    return 14+level;
+                }
+            }
+            glDeleteTextures(2,ids);
+            continue;
+        }
         glDrawArrays(GL_TRIANGLES,0,3);
         glReadPixels(16,16,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
         if (pixel[1+i] != 255 || pixel[2-i] || glGetError()) {
