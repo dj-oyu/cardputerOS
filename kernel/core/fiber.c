@@ -123,7 +123,6 @@ void cz__fiber_irq(struct cz_regs *r)
         if (r->elr >= f->from && r->elr < f->to && r->sp_el0 - (uintptr_t)f->stack >= ROOM) {
             r->sp_el0 -= FRAME;
             memcpy((void *)r->sp_el0, (u8 *)(r + 1) - FRAME, FRAME);
-            ((struct cz_regs *)(r->sp_el0 + FRAME) - 1)->sp_el0 += FRAME;
             r->elr = (uintptr_t)cz__fiber_bent;
             r->x[0] = (uintptr_t)f;
         } else {
@@ -140,6 +139,8 @@ void cz_fiber_run(cz_fiber_t *f)
     if (core) {
         visitor[core] = f;
         ticks(core, true);
+    } else if (f->wanted && f->wanted(f)) {  /* already, so no interrupt will come to say so */
+        cz_timer_hw_set_deadline(cz_time_us() + AGAIN_US);
     }
     cz__fiber_switch(&f->back, f->sp);
     if (core)

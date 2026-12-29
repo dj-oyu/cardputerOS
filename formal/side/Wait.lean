@@ -5,7 +5,8 @@ import Safety
 `Model` は「どの順に渡しても壊れない」ことを扱う。ここでは「いつ、誰に渡すか」を決める。
 
 * **待つ仕事** (`Worker`、コンパイル): コアがなければ待ち行列に並ぶ。締め切り = 頼んだ時刻 + 猶予。
-* **あれば使う仕事** (ページの JS、構文解析): 並ばない。コアがなければコア 0 で進む (`home`)。
+* **あれば使う仕事** (ページの JS と描画、画像、ELF アプリ、構文解析): 並ばない。コアがなければコア 0 で進む (`home`)。
+  構文解析の他は、途中で返せる。モデルではこれらをみな `page` と呼ぶ。
 
 1 つの Action は、ロックを持って行う 1 回の処理にあたる。コアや枠が空く処理は、終わる前に
 `fill` で待ち行列を見る。空いたワーカーが自分で行い、コア 0 を待たない。
@@ -44,6 +45,7 @@ structure Cfg where
   noFill : Bool := false      -- 空いたワーカーが行列を見ずに眠る
   blindAsk : Bool := false    -- 自分の組の枠がなくて待つ仕事のためにも返却を求める
   underLimit : Bool := false  -- コンパイルも電源管理の上限を超えない
+  noCut : Bool := false       -- 電源管理が上限を下げても、動いているものに返却を求めない
 
 structure Good (k : Cfg) : Prop where
   a : k.relative = false
@@ -51,6 +53,7 @@ structure Good (k : Cfg) : Prop where
   c : k.noFill = false
   d : k.blindAsk = false
   e : k.underLimit = false
+  f : k.noCut = false
 
 structure State where
   now : Nat
@@ -111,9 +114,9 @@ def leave (k : Cfg) (s : State) (c t : Nat) (v : TS) : State :=
 
 def released (k : Cfg) (s : State) : State := if k.noFill then s else fill k k.nc s
 
-/-- ページの JS は返すべきか: 自分の組に枠があるのに、締め切りを過ぎて待つ仕事がある -/
+/-- ページの JS は返すべきか: 上限より多くのコアが使われているか、自分の組に枠があるのに、締め切りを過ぎて待つ仕事がある -/
 def asked (k : Cfg) (s : State) : Prop :=
-  k.noAsk = false ∧ ∃ u, u < k.nt ∧ s.st u = .waiting ∧ (k.blindAsk = true ∨ hasRoom k s u) ∧ s.due u ≤ s.now
+  k.noAsk = false ∧ ((k.noCut = false ∧ s.limit < busy k s) ∨ ∃ u, u < k.nt ∧ s.st u = .waiting ∧ (k.blindAsk = true ∨ hasRoom k s u) ∧ s.due u ≤ s.now)
 instance decEx (n : Nat) (p : Nat → Prop) [DecidablePred p] : Decidable (∃ u, u < n ∧ p u) :=
   decidable_of_iff (∃ u ∈ List.range n, p u) (by simp)
 instance (k : Cfg) (s : State) : Decidable (asked k s) := by unfold asked; infer_instance

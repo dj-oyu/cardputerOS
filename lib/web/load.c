@@ -5,6 +5,7 @@
  *
  * All of it runs on one core and only the calls into fetch.c wait, so the list needs no lock. */
 #ifdef CZ_WEB
+#include <cz/away.h>
 #include <cz/kernel.h>
 #include <cz/hal.h>
 #include <cz/mem.h>
@@ -558,6 +559,14 @@ static void take(int id, web_reply_t *out)
     destroy(j);
 }
 
+typedef struct { const char *s; char *out; size_t n, cap; } scan_t;
+static int scan(void *arg)
+{
+    scan_t *c = arg;
+    c->n = web_imports(c->s, c->n, c->out, c->cap);
+    return 0;
+}
+
 /* What a module imports: its address in the end, then a line for each. */
 static void imports(int id, const char *s, size_t sn, web_reply_t *out)
 {
@@ -571,7 +580,13 @@ static void imports(int id, const char *s, size_t sn, web_reply_t *out)
     if (!text)
         return;
     size_t n = (size_t)snprintf(text, IMPORTS, "%s\n", j ? j->res.url : "");
-    n += web_imports(s, sn, text + n, IMPORTS - n);
+    scan_t c = { s, text + n, sn, IMPORTS - n };
+    if (j)
+        j->waiting++;                    /* it stays, although others run meanwhile */
+    cz_away(scan, &c, 16384);            /* a megabyte takes 0.1 s and more */
+    n += c.n;
+    if (j && !--j->waiting && j->gone && !j->running)
+        destroy(j);
     text_of(out, text, n);
 }
 

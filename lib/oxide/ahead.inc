@@ -209,9 +209,8 @@ static bool ahead_work(ahead_t *a, int slot, u8 *stack)
     bool ran = false;
     while (!a->f.done) {
         if (!cz_res_start_in(&web_cores, &a->res, ahead_run, a)) {
-            cz_res_status_t st = { 0 };
-            while (st.state != CZ_RES_EXITED)
-                cz_res_wait(&a->res, &st, -1);
+            cz_res_status_t st;
+            cz_res_join(&a->res, &st);
             a->us += (u32)st.run_us;
             ran = true;
         } else if (!ran || (a->refs == 1 && !a->waiting) || cz_proc_stopping()) {

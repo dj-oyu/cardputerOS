@@ -201,8 +201,8 @@ static void ow_shutdown(launch_t *r)
 {
     for (int i=0;i<2;i++) if (r->workers[i]) cz_res_signal(&r->workers[i]->res,CZ_RES_CANCEL);
     for (int i=0;i<2;i++) if (r->workers[i]) {
-        cz_res_status_t st={0};
-        while (st.state!=CZ_RES_EXITED) cz_res_wait(&r->workers[i]->res,&st,-1);
+        cz_res_status_t st;
+        cz_res_join(&r->workers[i]->res,&st);
         ow_release(&r->workers[i],&st);
     }
 }

@@ -10,7 +10,7 @@ user guide is [docs/USAGE.md](docs/USAGE.md).
 CardputerOS is a bare-metal OS for the M5Stack Cardputer Zero: Raspberry Pi CM0, BCM2710A1,
 Cortex-A53, 512 MB. The Raspberry Pi GPU firmware loads `kernel8.img` and there is no Linux. It is
 freestanding C11 built with `aarch64-elf-gcc` against our own libc (`include/libc`, `lib/libc`). It
-uses one core, cooperative threads and tickless WFI idle; the other three only compute (`cz_parallel_for`). Battery life is a primary goal.
+uses one core, cooperative threads and tickless WFI idle; the other three only compute (`cz_parallel_for`, `cz_offload`, `cz_away`, and ELF apps at EL0). Battery life is a primary goal.
 
 It runs in two places, and `cz_platform()` tells them apart:
 
@@ -259,8 +259,8 @@ tests behind `#ifdef CZ_SELFTEST_<MODULE>`.
   * Wait with `cz_sleep_ms`, wait queues, semaphores or `cz_timer_*`.
   * Long computations call `cz_yield()` about every 5 ms.
   * IRQ handlers stay short and only wake threads.
-* **Worker cores.** `cz_parallel_for()` (`include/cz/smp.h`) shares a long computation with cores 1-3. Its items may
-  read and write memory and nothing else: no kernel call, no static scratch buffer without a slot per core.
+* **Worker cores.** `cz_parallel_for()` (`include/cz/smp.h`) shares a long computation with cores 1-3; `cz_offload()` and `cz_away()` send one there (docs/modules/kernel.md, "Worker cores"). What runs there may
+  read and write memory and use the heap, nothing else: no other kernel call, no static scratch buffer without a slot per core. A `-D CZ_CORECHECK` kernel panics at the usual mistakes.
 * **DMA.**
   * Take buffers from `cz_dma_alloc()` (the non-cacheable pool). Any other buffer always needs
     `cz_dcache_clean` / `cz_dcache_invalidate` (`include/cz/mem.h`), whatever its address: on the

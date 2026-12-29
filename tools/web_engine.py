@@ -158,7 +158,8 @@ PATCHES = [
     ("layout/resume.blood", "    if x.at.ix < was.len() && d.is_connected(x.at) && stays_hidden(d,s,was,x.at) { return true }",
      "    if x.at.ix < was.len() && d.is_connected(x.at) && stays_hidden(d,s,was,x.at) && !(enclosing(t,d,x.at) is .Control) { return true }"),
 ]
-HEAP = ["malloc", "calloc", "realloc", "free", "posix_memalign"]
+# These are lib/web/posix.c's: they count, and they work on every core.
+OURS = ["malloc", "calloc", "realloc", "free", "posix_memalign", "write", "printf", "dprintf", "putchar", "fflush"]
 
 
 def run(cmd, **kw):
@@ -253,7 +254,7 @@ def main():
         lib = os.path.join(out, "czweb.a")
         build(cache, "aarch64-unknown-linux-musl", lib)
         objcopy = os.environ.get("CROSS", "aarch64-elf-") + "objcopy"
-        run([objcopy] + [x for s in HEAP for x in ("--redefine-sym", f"{s}=cz_web_{s}")] + [lib])
+        run([objcopy] + [x for s in OURS for x in ("--redefine-sym", f"{s}=cz_web_{s}")] + [lib])
         print(f"OK {lib} ({os.path.getsize(lib) >> 20} MiB); link it with tools/build.py --web {os.path.relpath(lib)}")
         return
     d = os.path.join(out, "host")

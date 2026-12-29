@@ -1,0 +1,30 @@
+name: Test setup
+description: The compilers, QEMU and tools of the tests, and the kernel of this run laid out like a build directory (build/ci).
+inputs:
+  artifact:
+    description: "build.yml's artifact: kernel8.img, kernel8.elf and the ELF apps"
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Toolchain, QEMU, mtools
+      shell: bash
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -y -q \
+          gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
+          qemu-system-arm qemu-user libsdl2-dev libslirp-dev \
+          ffmpeg lame flac vorbis-tools python3-pil zlib1g-dev mtools clang
+
+    - name: The kernel of this run
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      with:
+        name: ${{ inputs.artifact }}
+        path: dist
+
+    - name: Lay it out like a build directory
+      shell: bash
+      run: |
+        mkdir -p build/ci/elfapps
+        mv dist/kernel8.img dist/kernel8.elf build/ci/
+        mv dist/*.elf build/ci/elfapps/

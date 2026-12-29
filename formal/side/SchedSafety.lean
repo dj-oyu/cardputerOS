@@ -7,6 +7,7 @@ import Sched
 * 期限の来た者は残らず起こされ、来ていない者は起こされない (`late_all`)。起こされた者を忘れて先へは進めない (`owed`)
 -/
 namespace Sched
+variable {π : Policy}
 
 structure Inv (s : State) : Prop where
   run : ∀ t, s.run = some t ↔ s.pl t = .run
@@ -98,117 +99,6 @@ theorem late_mem {s now t} (h : Inv s) :
   rw [key _ h.sorted, h.slp]
   unfold wakeAt; cases s.wake t <;> simp
 
-theorem highest_some {s n p t} (h : highest s n = some (p, t)) :
-    p < n ∧ (s.ready p).head? = some t ∧ ∀ r, p < r → r < n → s.ready r = [] := by
-  induction n with
-  | zero => simp [highest] at h
-  | succ n ih =>
-    unfold highest at h
-    split at h
-    · next hl => cases h; refine ⟨by omega, by simp [hl], ?_⟩; intros; omega
-    · next hl => have := ih h; refine ⟨by omega, this.2.1, ?_⟩; intro r _ _; by_cases r = n <;> grind
-theorem highest_none {s n} (h : highest s n = none) : ∀ p, p < n → s.ready p = [] := by
-  induction n with
-  | zero => intros; omega
-  | succ n ih =>
-    unfold highest at h
-    split at h
-    · simp at h
-    · next hl => intro p _; by_cases p = n <;> grind
-
-theorem front_mem {s p t} (h : front s p = some t) : t ∈ s.ready p ∧ s.hog t = false := by
-  unfold front at h
-  exact ⟨List.mem_of_find?_eq_some h, by simpa using List.find?_some h⟩
-
-theorem oldest_from {s p b t} : ∀ {since}, oldest s p since b = some t → b = some t ∨ ∃ r, r < p ∧ front s r = some t := by
-  induction p generalizing b with
-  | zero => intro _ h; exact .inl h
-  | succ p ih =>
-    intro since h
-    unfold oldest at h
-    split at h
-    · split at h
-      · rcases ih h with e | ⟨r, _, _⟩
-        · cases e; exact .inr ⟨p, by omega, by assumption⟩
-        · exact .inr ⟨r, by omega, by assumption⟩
-      · rcases ih h with e | ⟨r, _, _⟩
-        · exact .inl e
-        · exact .inr ⟨r, by omega, by assumption⟩
-    · rcases ih h with e | ⟨r, _, _⟩
-      · exact .inl e
-      · exact .inr ⟨r, by omega, by assumption⟩
-
-theorem oldest_none_from {s p t} : ∀ {since}, oldest s p since (some t) = none → False := by
-  induction p generalizing t with
-  | zero => simp [oldest]
-  | succ p ih =>
-    intro since h
-    unfold oldest at h
-    split at h
-    · split at h <;> exact ih h
-    · exact ih h
-
-/-- 選ばれた者は、どの列の先頭よりも古い -/
-theorem oldest_le {s p} : ∀ {since b}, (∀ t, b = some t → s.since t = since) →
-    (∀ t, oldest s p since b = some t → s.since t ≤ since ∧ ∀ r u, r < p → front s r = some u → s.since t ≤ s.since u) ∧
-    (oldest s p since b = none → ∀ r u, r < p → front s r = some u → since ≤ s.since u) := by
-  induction p with
-  | zero => intro since b hb; simp only [oldest]; grind
-  | succ p ih =>
-    intro since b hb
-    have lt : ∀ r, r < p + 1 ↔ r < p ∨ r = p := by omega
-    unfold oldest
-    split
-    · next t ht =>
-      split
-      · next lt' =>
-        have ⟨a, c⟩ := ih (since := s.since t) (b := some t) (by simp)
-        refine ⟨fun v hv => ⟨by have := (a v hv).1; omega, fun r u hr hu => ?_⟩, fun hv r u hr hu => ?_⟩
-        · rcases (lt r).1 hr with hr | hr
-          · exact (a v hv).2 r u hr hu
-          · subst hr; rw [ht] at hu; cases hu; exact (a v hv).1
-        · rcases (lt r).1 hr with hr | hr
-          · exact (oldest_none_from hv).elim
-          · exact (oldest_none_from hv).elim
-      · have ⟨a, c⟩ := ih hb
-        refine ⟨fun v hv => ⟨(a v hv).1, fun r u hr hu => ?_⟩, fun hv r u hr hu => ?_⟩
-        · rcases (lt r).1 hr with hr | hr
-          · exact (a v hv).2 r u hr hu
-          · subst hr; rw [ht] at hu; cases hu; have := (a v hv).1; omega
-        · rcases (lt r).1 hr with hr | hr
-          · exact c hv r u hr hu
-          · subst hr; rw [ht] at hu; cases hu; omega
-    · next hn =>
-      have ⟨a, c⟩ := ih hb
-      refine ⟨fun v hv => ⟨(a v hv).1, fun r u hr hu => ?_⟩, fun hv r u hr hu => ?_⟩
-      · rcases (lt r).1 hr with hr | hr
-        · exact (a v hv).2 r u hr hu
-        · subst hr; rw [hn] at hu; cases hu
-      · rcases (lt r).1 hr with hr | hr
-        · exact c hv r u hr hu
-        · subst hr; rw [hn] at hu; cases hu
-
-theorem overdue_some {s p since now t} (h : overdue s p since now = some t) :
-    p ≠ realtime ∧ aged ≤ now - s.since t ∧ s.hog t = false ∧ ∃ r, r < p ∧ t ∈ s.ready r := by
-  unfold overdue at h
-  split at h
-  · simp at h
-  · simp only [Option.filter_eq_some_iff, decide_eq_true_eq] at h
-    obtain ⟨ho, ha⟩ := h
-    rcases oldest_from ho with e | ⟨r, hr, hf⟩
-    · cases e
-    · exact ⟨by assumption, ha, (front_mem hf).2, r, hr, (front_mem hf).1⟩
-
-theorem choose_mem {s now t} (h : choose s now = some t) : ∃ p, t ∈ s.ready p := by
-  unfold choose at h
-  split at h
-  · simp at h
-  · next p u hu =>
-    have hm := List.mem_of_mem_head? (highest_some hu).2.1
-    cases ho : overdue s p (s.since u) now with
-    | none => rw [ho] at h; cases h; exact ⟨p, hm⟩
-    | some v => rw [ho] at h; cases h; obtain ⟨-, -, -, r, -, m⟩ := overdue_some ho; exact ⟨r, m⟩
-
 theorem due_level {s t} (h : Inv s) : due s t < levels := by
   have key : ∀ (l : List Nat) (b : Nat), b < levels → l.foldl (fun p u => max p (s.prio u)) b < levels := by
     intro l; induction l with
@@ -249,21 +139,52 @@ theorem inv_settle {s} (h : Inv s) : Inv (settle s) := by
     exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, hb, h13⟩
   · exact h
 
-theorem inv_step {s s' a} (h : Inv s) (e : step s a = some s') : Inv s' := by
+/-- 誰の居場所も優先度も持ち物も変えない操作 -/
+def same : Action → Bool
+  | .prio .. | .arm _ | .fired | .stay _ | .ask .. | .again _ | .busy _ => true
+  | _ => false
+
+theorem step_same {s s' a} (e : step π s a = some s') (b : same a = true) :
+    ∃ armed said depth, s' = { s with armed, said, depth } := by
+  cases a <;> try cases b
+  all_goals simp only [step] at e
+  all_goals repeat' split at e
+  all_goals first | contradiction | (cases e; exact ⟨_, _, _, rfl⟩)
+
+/-- 起こされた t が列に入ったところ -/
+theorem inv_ready {s t since rest} (h : Inv s) (o : s.owe = t :: rest) :
+    Inv { s with owe := rest, pl := upd s.pl t .ready, since := upd s.since t since,
+                 ready := upd s.ready (s.prio t) (s.ready (s.prio t) ++ [t]) } := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, hb, h13⟩ := h
+  constructor <;> simp only [wakeAt] at * <;> grind [upd]
+
+/-- 走っている t が q の待ち行列に並んだところ -/
+theorem inv_wait {s t q tmo lock} (h : Inv s) (r : s.run = some t) :
+    Inv { stop s t (.blocked q) with wait := upd s.wait q (s.wait q ++ [t]), tmo, lock } := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, hb, h13⟩ := h
+  constructor <;> simp only [stop, wakeAt] at * <;> grind [upd]
+
+/-- 走っている t が終わるか、譲ったところ -/
+theorem inv_leave {s t p owe} (h : Inv s) (r : s.run = some t) (o : s.owe = []) (c : p = .dead ∧ owe = [] ∨ p = .owe ∧ owe = [t]) :
+    Inv { stop s t p with owe } := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, hb, h13⟩ := h
+  rcases c with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> constructor <;> simp only [stop, wakeAt] at * <;> grind [upd]
+
+theorem inv_step {s s' a} (h : Inv s) (e : step π s a = some s') : Inv s' := by
   have h' := h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, hb, h13⟩ := h'
+  by_cases b : same a = true
+  · obtain ⟨_, _, _, rfl⟩ := step_same e b
+    exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, hb, h13⟩
   cases a with
+  | prio | arm | fired | stay | ask | again | busy => exact absurd rfl b
   | ready t since tmo =>
     simp only [step] at e
     split at e <;> try contradiction
     split at e <;> try contradiction
+    rename_i o c
     cases e
-    apply inv_settle
-    constructor <;> simp only [wakeAt] at * <;> grind [upd]
-  | arm d =>
-    simp only [step] at e
-    cases e
-    exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, hb, h13⟩
+    exact inv_settle (inv_ready h (c.1 ▸ o))
   | one q =>
     simp only [step] at e
     split at e <;> try contradiction
@@ -301,8 +222,7 @@ theorem inv_step {s s' a} (h : Inv s) (e : step s a = some s') : Inv s' := by
     rename_i t ht
     split at e <;> try contradiction
     cases e
-    have base : Inv { stop s t (.blocked q) with wait := upd s.wait q (s.wait q ++ [t]), tmo := upd s.tmo t false } := by
-      constructor <;> simp only [stop, wakeAt] at * <;> grind [upd]
+    have base := inv_wait (q := q) (tmo := upd s.tmo t false) (lock := s.lock) h ht
     cases d with
     | none => exact base
     | some d =>
@@ -333,7 +253,7 @@ theorem inv_step {s s' a} (h : Inv s) (e : step s a = some s') : Inv s' := by
     rename_i c
     split at e <;> cases e
     · exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, hb, h13⟩
-    · obtain ⟨p, m⟩ := choose_mem c.2.2
+    · obtain ⟨p, m⟩ := π.waits c.2.2
       constructor <;> simp only [wakeAt] at * <;> grind [upd]
   | new t p =>
     simp only [step] at e
@@ -344,17 +264,15 @@ theorem inv_step {s s' a} (h : Inv s) (e : step s a = some s') : Inv s' := by
   | exit | give now | kick =>
     simp only [step] at e
     split at e <;> try contradiction
+    rename_i np
+    have o : s.owe = [] := by grind
     split at e <;> try contradiction
-    try split at e <;> try contradiction
-    rename_i t ht _
-    cases e
-    constructor <;> simp only [stop, wakeAt] at * <;> grind [upd]
-  | prio t p =>
-    simp only [step] at e
-    split at e <;> try contradiction
-    split at e <;> try contradiction
-    cases e
-    exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, hb, h13⟩
+    all_goals try split at e <;> try contradiction
+    all_goals
+      cases e
+      first
+        | exact inv_leave h (by assumption) o (.inr ⟨rfl, rfl⟩)
+        | exact inv_leave (owe := s.owe) h (by assumption) o (.inl ⟨rfl, o⟩)
   | base t p =>
     simp only [step] at e
     split at e <;> try contradiction
@@ -373,9 +291,10 @@ theorem inv_step {s s' a} (h : Inv s) (e : step s a = some s') : Inv s' := by
     split at e <;> try contradiction
     split at e <;> try contradiction
     split at e <;> try contradiction
+    rename_i heq hr _ _ _ _
+    cases heq
     cases e
-    apply inv_chain
-    constructor <;> simp only [stop, wakeAt] at * <;> grind [upd]
+    exact inv_chain (inv_wait h hr)
   | unlock m =>
     simp only [step] at e
     split at e <;> try contradiction
@@ -391,93 +310,32 @@ theorem inv_step {s s' a} (h : Inv s) (e : step s a = some s') : Inv s' := by
         have := inv_free (late := false) (l := [u]) h (by simp) (fun t m => .inr ⟨_, (h3 t _).1 (by rw [hw]; grind)⟩) (by grind)
         obtain ⟨k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, kb, k13⟩ := this
         exact ⟨k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, kb, k13⟩
-  | stay now | ask now r | fired | take m | again m | busy m =>
+  | take m =>
     simp only [step] at e
     split at e <;> try contradiction
-    try split at e <;> try contradiction
-    try split at e <;> try contradiction
-    all_goals
-      cases e
+    split at e <;> try contradiction
+    split at e <;> try contradiction
+    · cases e
       exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, hb, h13⟩
 
-theorem reach_inv {p s} (hp : p < levels) (r : Reach p s) : Inv s := by
+theorem reach_inv {p s} (hp : p < levels) (r : Reach π p s) : Inv s := by
   induction r with
   | init => exact inv_init hp
   | step _ e ih => exact inv_step ih e
 
 /-- 誰も選ばれないのは、実行待ちが 1 人もいないときだけ -/
-theorem pick_idle {s s' now} (h : Inv s) (e : step s (.pick now none) = some s') : ∀ t, s.pl t ≠ .ready := by
-  have c : choose s now = none := by simp only [step] at e; grind
+theorem pick_idle {s s' now} (h : Inv s) (e : step π s (.pick now none) = some s') : ∀ t, s.pl t ≠ .ready := by
+  have c : π.choose s now = none := by simp only [step] at e; grind
   intro t ht
-  unfold choose at c
-  split at c
-  · next hn =>
-    have := highest_none hn (s.prio t) (h.level t)
-    have := (h.ready t (s.prio t)).2 ⟨ht, rfl⟩
-    grind
-  · cases c
+  have := π.idle c (s.prio t) (h.level t)
+  have := (h.ready t (s.prio t)).2 ⟨ht, rfl⟩
+  grind
 
-theorem pick_choose {s s' now t} (e : step s (.pick now (some t)) = some s') : choose s now = some t := by
+theorem pick_choose {s s' now t} (e : step π s (.pick now (some t)) = some s') : π.choose s now = some t := by
   simp only [step] at e; grind
 
-theorem choose_le {s now t} (h : choose s now = some t) :
-    ∃ p u, highest s levels = some (p, u) ∧ (overdue s p (s.since u) now = some t ∨ (overdue s p (s.since u) now = none ∧ t = u)) := by
-  unfold choose at h
-  split at h
-  · cases h
-  · next p u hu =>
-    refine ⟨p, u, hu, ?_⟩
-    cases ho : overdue s p (s.since u) now with
-    | none => rw [ho] at h; cases h; exact .inr ⟨rfl, rfl⟩
-    | some v => rw [ho] at h; cases h; exact .inl rfl
-
-/-- 選ばれるのは、一番高い列の者か、下で 16 ms 以上待った、落とされていない者 (上がリアルタイムならいない) -/
-theorem pick_who {s s' now t} (h : Inv s) (e : step s (.pick now (some t)) = some s') :
-    (∀ u, s.pl u = .ready → s.prio u ≤ s.prio t) ∨
-    (aged ≤ now - s.since t ∧ s.hog t = false ∧ ∀ u, s.pl u = .ready → s.prio u ≠ realtime) := by
-  obtain ⟨p, u, hu, ho | ⟨-, e'⟩⟩ := choose_le (pick_choose e)
-  all_goals
-    have ⟨_, m, z⟩ := highest_some hu
-    have top : ∀ v, s.pl v = .ready → s.prio v ≤ p := by
-      intro v hv
-      have := (h.ready v (s.prio v)).2 ⟨hv, rfl⟩
-      have := z (s.prio v); have := h.level v
-      grind
-  · right
-    have ⟨a, b, c, _⟩ := overdue_some ho
-    refine ⟨b, c, fun v hv => ?_⟩
-    have := top v hv
-    unfold realtime at *; unfold levels at *; omega
-  · left
-    subst e'
-    have := (h.ready t p).1 (List.mem_of_mem_head? m)
-    intro v hv; have := top v hv; omega
-
-/-- 飢えない: u が列の先頭で 16 ms 以上待っているなら、選ばれるのは u と同じかそれより前から待つ者。
-    順番が来るたびに u より古い者は減る (新しく来る者は u より新しい) -/
-theorem pick_fair {s s' now t u q} (e : step s (.pick now (some t)) = some s') (hu : front s q = some u)
-    (old : aged ≤ now - s.since u) (rt : s.ready realtime = []) (low : ∀ p v, highest s levels = some (p, v) → q < p) :
-    s.since t ≤ s.since u := by
-  obtain ⟨p, v, hv, ho⟩ := choose_le (pick_choose e)
-  have lt := low p v hv
-  have ⟨_, m, _⟩ := highest_some hv
-  have np : p ≠ realtime := by intro c; subst c; rw [rt] at m; cases m
-  have ⟨a, c⟩ := oldest_le (s := s) (p := p) (since := s.since v) (b := none) (by simp)
-  unfold overdue at ho
-  simp only [np, ite_false] at ho
-  cases hx : oldest s p (s.since v) none with
-  | none =>
-    have := c hx q u lt hu
-    rw [hx] at ho; simp at ho; subst ho; exact this
-  | some x =>
-    have := (a x hx).2 q u lt hu
-    rw [hx] at ho
-    have : aged ≤ now - s.since x := by omega
-    simp [Option.filter, this] at ho
-    subst ho; assumption
-
 /-- 期限の来た者は残らず起こされ、残りの期限はすべて先 -/
-theorem late_all {s s' now} (h : Inv s) (e : step s (.late now) = some s') :
+theorem late_all {s s' now} (h : Inv s) (e : step π s (.late now) = some s') :
     (∀ t w, s.wake t = some w → w ≤ now → s'.pl t = .owe) ∧ (∀ t w, s'.wake t = some w → now < w ∧ s.wake t = some w) := by
   have m := @late_mem s now
   simp only [step] at e
@@ -489,7 +347,7 @@ theorem late_all {s s' now} (h : Inv s) (e : step s (.late now) = some s') :
       fun t w a => by have := @m t h; grind⟩
 
 /-- 待つ者がいれば、起こす合図は先頭に届く -/
-theorem one_wakes {s s' q t l} (w : s.wait q = t :: l) (e : step s (.one q) = some s') : s'.owe = [t] ∧ s'.pl t = .owe := by
+theorem one_wakes {s s' q t l} (w : s.wait q = t :: l) (e : step π s (.one q) = some s') : s'.owe = [t] ∧ s'.pl t = .owe := by
   simp only [step] at e
   split at e
   · cases e
@@ -498,8 +356,8 @@ theorem one_wakes {s s' q t l} (w : s.wait q = t :: l) (e : step s (.one q) = so
     · cases e
 
 /-- 起こすと決まった者が列に入るまで、ほかの操作はできない (忘れると再生が止まる) -/
-theorem owed {s s' a} (o : s.owe ≠ []) (e : step s a = some s') :
+theorem owed {s s' a} (o : s.owe ≠ []) (e : step π s a = some s') :
     (∃ t since b, a = .ready t since b ∧ s.owe.head? = some t) ∨ (∃ d, a = .arm d) ∨ ∃ t p, a = .prio t p := by
-  cases a <;> simp only [step] at e <;> grind
+  cases a <;> simp [step, o] at e ⊢ <;> grind
 
 end Sched

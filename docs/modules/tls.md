@@ -75,6 +75,8 @@ cannot be pushed down to 1.2 by somebody in between. `CZ_TLS_NO_13` and `CZ_TLS_
   with "the clock is not set". `CZ_TLS_NO_TIME` skips the dates; `CZ_TLS_INSECURE` skips all checks
   (`-k` in the commands).
 * Memory: about 41 KiB per connection, most of it the record buffers, and as much again for each kept one; the trust anchors are shared (~60 KiB for ~150 of them).
+* The arithmetic of a handshake (key exchange, signatures) runs on a worker core if one is free (`cz_offload()`, `tls_util.c`); the thread waits, so the system stays
+  responsive. So does the parsing of the trust anchors at the first connection (0.25 s; `cz_away()`). The gain in handshake time has not been measured on the device.
 * Randomness: 32 bytes of `cz_random_bytes()` per connection seed the engine's HMAC-DRBG.
 * `cz_tls_last_error()` and `cz_http_last_error()` are one record each for the whole system: read
   them right after the failing call.

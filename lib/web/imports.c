@@ -1,6 +1,7 @@
 /* What a module imports, found without compiling it: strings, comments, templates and (nearly always) regular
  * expressions are stepped over.  A mistake costs a request or saves none; the engine asks for what it needs itself. */
 #ifdef CZ_WEB
+#include <cz/away.h>
 #include <string.h>
 #include "imports.h"
 
@@ -34,6 +35,8 @@ static void template_text(scan_t *z)
 static bool before_value(const u8 *w, size_t n)
 {
     static const char *const words[] = { "return", "typeof", "case", "in", "of", "delete", "void", "throw", "new", "else", "do", "await", "yield", "instanceof", NULL };
+    if (n < 2 || n > 10)                 /* nearly every word of a script that was made small */
+        return false;
     for (int i = 0; words[i]; i++)
         if (strlen(words[i]) == n && !memcmp(words[i], w, n))
             return true;
@@ -107,7 +110,9 @@ size_t web_imports(const char *src, size_t n, char *out, size_t cap)
     scan_t z = { .s = (const u8 *)src, .n = n };
     size_t o = 0;
     token_t t = next(&z);
-    while (t.kind) {
+    for (u32 turns = 1; t.kind; turns++) {
+        if (turns % 1024 == 0)
+            cz_breathe();
         bool import = is(&z, t, "import"), export = is(&z, t, "export");
         if (z.depth || (!import && !export)) {
             t = next(&z);

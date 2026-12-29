@@ -12,6 +12,8 @@ unsigned char *web_font(int which, size_t *len);
 void *cz_malloc(size_t n) { return malloc(n); }
 void *cz_realloc(void *p, size_t n) { return realloc(p, n); }
 void cz_free(void *p) { free(p); }
+int cz_away(int (*fn)(void *), void *arg, size_t stack) { (void)stack; return fn(arg); }
+void cz_breathe(void) { }
 
 #define W 320
 #define H 147

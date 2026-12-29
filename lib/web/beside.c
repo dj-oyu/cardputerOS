@@ -28,7 +28,7 @@
 #define SHORT_US 150                     /* on a worker: this was not worth it */
 #define SHORTS   2                       /* so often in a row */
 
-/* The scripts and those who parse for them (ahead.inc): of three workers one is left to everybody else. */
+/* The scripts and those who parse for them (ahead.inc): and the renderer; of three workers one is left to everybody else. */
 cz_group_t web_cores = { .quota = 2 };
 uintptr_t web_side_stack;
 
@@ -136,11 +136,14 @@ static bool others(cz_fiber_t *f)
 static void give_way(cz_fiber_t *f)
 {
     (void)f;
-    if (!cz_res_on_worker()) {
-        if (B.serving)
-            return;
-        web_js_yield();
+    if (cz_res_on_worker()) {            /* others() has said so, and that counts */
+        B.stay = true;
+        cz_fiber_pause(&B.f);
+        return;
     }
+    if (B.serving)
+        return;
+    web_js_yield();
     web_side_move();
 }
 

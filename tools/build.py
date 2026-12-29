@@ -323,9 +323,11 @@ def main():
         args.D = [d for d in args.D if d.split("=")[0] not in js]
     if "CZ_ZCLAW" in args.D and not {"CZ_ZCODE","CZ_CZGITFS"}.issubset(args.D):
         ap.error("CZ_ZCLAW requires CZ_ZCODE and CZ_CZGITFS")
+    if "CZ_POOL_RESIDENT" not in args.D:
+        args.D.append("CZ_POOL_RESIDENT")      # long computations on the other cores (kernel/core/resident.c, away.c)
     if args.oxide:
         args.strict = True
-        args.D.extend(["CZ_SELFTEST_TAMAGO", "CZ_POOL_RESIDENT", "CZ_SELFTEST_ESBUILD",
+        args.D.extend(["CZ_SELFTEST_TAMAGO", "CZ_SELFTEST_ESBUILD",
                        "CZ_SELFTEST_TSGO", "CZ_SELFTEST_TSGO_CHECK", "CZ_OXIDE_CZC", "CZ_OXIDE_SHELL"])
 
     os.chdir(ROOT)

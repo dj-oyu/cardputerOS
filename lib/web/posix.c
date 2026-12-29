@@ -3,7 +3,9 @@
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include "web.h"
 
@@ -12,25 +14,17 @@
 /* ---- memory ----
  * tools/web_engine.py renames the library's malloc family to these.  All its
  * memory counts against one limit, and every few allocations, or a large one, are a place
- * where other threads get the CPU: nothing else stops a long layout. */
+ * where other threads get the CPU or the computation another core (an interrupt does the same, engine.c).
+ * All of this runs where the renderer does, on any core: only the heap and web_engine_*() may be called. */
 static size_t held, limit = 128u << 20;
-static u64 last_yield, longest;
 size_t web_engine_mapped(void) { return held; }
 void web_engine_limit(size_t bytes) { limit = bytes; }
-u32 web_engine_longest_us(void) { u64 t = longest; longest = 0; return (u32)t; }
-void web_engine_ran(void) { last_yield = cz_time_us(); }
 
 static void breathe(size_t size)
 {
     static u32 n;
-    if (++n % 32 && size < 65536)
-        return;
-    u64 now = cz_time_us();
-    if (now - last_yield < 4000)
-        return;
-    longest = CZ_MAX(longest, now - last_yield);
-    web_engine_yield();
-    last_yield = cz_time_us();
+    if (++n % 32 == 0 || size >= 65536)
+        web_engine_look();
 }
 
 static bool fits(size_t n)
@@ -38,7 +32,7 @@ static bool fits(size_t n)
     breathe(n);
     if (n <= limit && held <= limit - n)
         return true;
-    CZ_LOGW("web", "over the limit of %u MB", (unsigned)(limit >> 20));
+    web_engine_say("over the limit of %u MB", (unsigned)(limit >> 20));
     errno = ENOMEM;
     return false;
 }
@@ -132,7 +126,7 @@ static struct { u8 *p; size_t size, gone; } maps[MAPS];
  * ends to align a block: a mapping is freed once all of it is unmapped. */
 void *mmap(void *at, size_t n, int prot, int flags, int fd, long off)
 {
-    (void)at; (void)flags; (void)off;
+    (void)at; (void)prot; (void)flags; (void)off;
     n = (n + 4095) & ~4095ul;
     if (fd >= 0 || !fits(n))
         return MAP_FAILED;
@@ -147,10 +141,9 @@ void *mmap(void *at, size_t n, int prot, int flags, int fd, long off)
         maps[i].size = n;
         maps[i].gone = 0;
         held += n;
-        CZ_LOGD("web", "mmap %u KB prot %d", (unsigned)(n / 1024), prot);
         return p;
     }
-    CZ_LOGE("web", "mmap of %u KB failed", (unsigned)(n / 1024));
+    web_engine_say("mmap of %u KB failed", (unsigned)(n / 1024));
     errno = ENOMEM;
     return MAP_FAILED;
 }
@@ -169,7 +162,7 @@ int munmap(void *at, size_t n)
         }
         return 0;
     }
-    CZ_LOGE("web", "munmap of an unknown range");
+    web_engine_say("munmap of an unknown range");
     errno = EINVAL;
     return -1;
 }
@@ -210,11 +203,11 @@ int mprotect(void *p, size_t n, int prot) { (void)p; (void)n; (void)prot; return
 
 static int refuse(const char *what)
 {
-    CZ_LOGD("web", "%s refused", what);
+    web_engine_say("%s refused", what);
     errno = ENOSYS;
     return -1;
 }
-long syscall(long nr, ...) { CZ_LOGD("web", "syscall %ld refused", nr); (void)nr; errno = ENOSYS; return -1; }
+long syscall(long nr, ...) { web_engine_say("syscall %ld refused", nr); errno = ENOSYS; return -1; }
 int open(const char *path, int flags, ...) { (void)path; (void)flags; return refuse("open"); }
 int close(int fd) { (void)fd; return refuse("close"); }
 int fcntl(int fd, int cmd, ...) { (void)fd; (void)cmd; return refuse("fcntl"); }
@@ -228,14 +221,45 @@ char **cz_web_environ_ptr = cz_web_environ;
 unsigned long getauxval(unsigned long type) { return type == 6 ? 4096 : 0; }
 unsigned long __getauxval(unsigned long type) { return getauxval(type); }
 int getppid(void) { return 1; }
-int sched_yield(void) { cz_yield(); return 0; }
+int sched_yield(void) { web_engine_look(); return 0; }
 int sigprocmask(int how, const void *set, void *old) { (void)how; (void)set; (void)old; return 0; }
 void *dlsym(void *h, const char *name) { (void)h; (void)name; return NULL; }
 char *dlerror(void) { return NULL; }
-unsigned long pthread_self(void) { return (unsigned long)cz_thread_self(); }
+unsigned long pthread_self(void) { return 1; }              /* there is one, on whatever core */
 int pthread_key_create(unsigned *key, void (*fn)(void *)) { (void)fn; *key = 0; return 0; }
 int pthread_setspecific(unsigned key, const void *v) { (void)key; (void)v; return 0; }
 int pthread_atfork(void (*a)(void), void (*b)(void), void (*c)(void)) { (void)a; (void)b; (void)c; return 0; }
+
+/* What a trap prints. */
+int cz_web_dprintf(int fd, const char *fmt, ...)
+{
+    char s[200];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(s, sizeof s, fmt, ap);
+    va_end(ap);
+    (void)fd;
+    web_engine_say("%s", s);
+    return n;
+}
+int cz_web_printf(const char *fmt, ...)
+{
+    char s[200];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(s, sizeof s, fmt, ap);
+    va_end(ap);
+    web_engine_say("%s", s);
+    return n;
+}
+ssize_t cz_web_write(int fd, const void *p, size_t n)
+{
+    (void)fd;
+    web_engine_say("%.*s", (int)CZ_MIN(n, 199u), (const char *)p);
+    return (ssize_t)n;
+}
+int cz_web_putchar(int c) { return c; }
+int cz_web_fflush(void *f) { (void)f; return 0; }
 
 CZ_NORETURN void _exit(int code) { cz_panic("web: _exit(%d)", code); }
 #endif

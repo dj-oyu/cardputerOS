@@ -33,6 +33,11 @@
 static u32 period_ms;
 static u32 last;
 static u32 stalled_ms;
+#ifdef CZ_SAMPLE                        /* sample.c: a look every ms, of which every period_ms-th is the guard's */
+extern bool cz__sampling;
+void cz__sample(const struct cz_regs *r);
+static u32 looks;
+#endif
 
 void cz__guard_arm(u32 ms)
 {
@@ -40,6 +45,10 @@ void cz__guard_arm(u32 ms)
     period_ms = ms;
     last = cz__progress;
     stalled_ms = 0;
+#ifdef CZ_SAMPLE
+    looks = 0;
+    ms = cz__sampling ? 1 : ms;
+#endif
     __asm__ volatile("msr cntp_tval_el0, %0\n msr cntp_ctl_el0, %1\n isb" :: "r"(frq * ms / 1000), "r"(1ull));
 }
 
@@ -54,6 +63,15 @@ void cz__guard_fiq(struct cz_regs *r)
     __asm__ volatile("mrs %0, cntp_ctl_el0" : "=r"(ctl));
     if ((ctl & 5) != 5)                    /* enabled and due? */
         return;
+#ifdef CZ_SAMPLE
+    if (cz__sampling) {
+        cz__sample(r);
+        if (++looks < period_ms) {
+            __asm__ volatile("msr cntp_tval_el0, %0\n isb" :: "r"(cz_read_cntfrq() / 1000));
+            return;
+        }
+    }
+#endif
     if (cz__progress != last) {
         cz__guard_arm(cz__thread_is_hog() ? HOG_MS : CHECK_MS);
         return;

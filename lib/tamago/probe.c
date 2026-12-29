@@ -235,7 +235,7 @@ static int test_owner(void *arg)
               !sums[s.core] && (sums[1] || sums[2]);
     cz_sem_post(ready);
     if (!ok) cz_res_signal(&r, CZ_RES_CANCEL);
-    while (s.state != CZ_RES_EXITED) cz_res_wait(&r, &s, -1);
+    cz_res_join(&r, &s);
     return !(ok && cz_proc_stopping() && s.result == 130);
 }
 
@@ -330,7 +330,7 @@ static int exercise(u8 *base, const char *mode, bool preview)
         if (interrupted()) {
             stopped = true;
             if (s.state != CZ_RES_EXITED) cz_res_signal(&job,CZ_RES_CANCEL);
-            while (s.state != CZ_RES_EXITED) cz_res_wait(&job,&s,-1);
+            cz_res_join(&job, &s);
             break;
         }
         timeout = -1;
@@ -591,7 +591,7 @@ static bool load_image(cz_file_t *f, u8 *base, image_load_t *load)
     if (parallel) {
         u64 t = cz_time_us();
         if (load->available != PROBE_SIZE) cz_res_signal(&job, CZ_RES_CANCEL);
-        while (status.state != CZ_RES_EXITED) cz_res_wait(&job, &status, -1);
+        cz_res_join(&job, &status);
         load->wait_us += cz_time_us()-t;
         load->core = status.core;
         if (status.result) return false;

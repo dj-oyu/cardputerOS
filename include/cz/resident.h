@@ -66,8 +66,11 @@ void cz_group_wait(const cz_group_t *g, bool (*stop)(void *), void *arg);
 void cz_group_wake(void);
 /* Any core: time that the workers have spent in residents, all together. */
 u64  cz_res_busy_us(void);
-/* Wait until status->sequence is out of date (0: never), ms = -1: for ever. */
+/* Wait until status->sequence is out of date (0: never), ms = -1: for ever.  Woken when it waits, reports, goes on after a
+ * WAKE or ends, but not when it begins. */
 void cz_res_wait(cz_resident_t *r, cz_res_status_t *status, int ms);
+/* Until it has ended; its result.  last: how it was in the end, or NULL. */
+int  cz_res_join(cz_resident_t *r, cz_res_status_t *last);
 int  cz_res_signal(cz_resident_t *r, cz_res_cmd_t cmd);
 
 /* Worker.  Both return false once it is cancelled.  checkpoint is cheap;
