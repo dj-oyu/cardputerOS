@@ -9,6 +9,8 @@ struct uniform_runs {
 
 static bool save_uniform_run(cz_gl_ctx_t *c, sg_binary *b)
 {
+    /* Even an empty range can have a cached projection after culling. */
+    c->projection_dirty = true;
     /* Gathered attributes are already independent of the client's VAO.
      * A snapped pixel stream, however, depends on a single factored MVP. */
     if (!c->batch_count || (c->batch_stride && (!c->layer || c->batch_pixels)) ||

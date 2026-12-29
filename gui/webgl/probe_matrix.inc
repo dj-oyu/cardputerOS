@@ -268,6 +268,66 @@ static int matrix_layer_case(cz_tty_t *tty, cz_gl_ctx_t *ctx)
     return bad ? 7 : matrix_grid_case(tty, ctx, loc, tint);
 }
 
+/* A fully rejected middle range must not poison the next translation.
+ * The last two draws also reuse the same client pointer with new data. */
+static int matrix_projection_case(cz_tty_t *tty, cz_gl_ctx_t *ctx)
+{
+    cz_gl_begin_frame(ctx);
+    unsigned vs = array_shader(tty, GL_VERTEX_SHADER,
+        "attribute vec3 pos;attribute vec3 color;"
+        "uniform vec3 camera;uniform vec4 offset;varying vec3 rgb;"
+        "void main(){vec2 p=pos.xy+offset.xy;"
+        "vec2 r=vec2(p.x*camera.x-p.y*camera.y,p.x*camera.y+p.y*camera.x);"
+        "vec2 h=trunc(pos.zz*vec2(.1666667,.5));"
+        "vec2 d=trunc((trunc(r)+h-offset.zw)*camera.z);"
+        "gl_Position=vec4(d*vec2(.00625,.01886792453),0.,1.);rgb=color;}");
+    unsigned fs = array_shader(tty, GL_FRAGMENT_SHADER,
+        "precision mediump float;varying vec3 rgb;void main(){gl_FragColor=vec4(rgb,1.);}");
+    if (!vs || !fs) return 1;
+    unsigned program = glCreateProgram();
+    glAttachShader(program, vs);
+    glAttachShader(program, fs);
+    glBindAttribLocation(program, 0, "pos");
+    glBindAttribLocation(program, 1, "color");
+    glLinkProgram(program);
+    int ok = 0;
+    glGetProgramiv(program, GL_LINK_STATUS, &ok);
+    if (!ok) return 2;
+    glUseProgram(program);
+    int offset = glGetUniformLocation(program, "offset");
+    int camera = glGetUniformLocation(program, "camera");
+    if (offset < 0 || camera < 0) return 3;
+    glEnableVertexAttribArray(0);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_DEPTH_TEST);
+    glClearColor(0,0,0,0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glUniform3f(camera, 1, 0, .125f);
+    i16 xyz[] = {-80,-80,0, 80,-80,0, 0,80,0};
+    const u16 idx[] = {0,1,2};
+    glVertexAttribPointer(0, 3, GL_SHORT, false, 6, xyz);
+    gl_native_stats start = cz_webgl_probe_native(ctx, false);
+    for (int i = 0; i < 5; ++i) {
+        if (i < 3) glUniform4f(offset, i == 0 ? -320 : i == 1 ? 2048 : 320, 0,0,0);
+        if (i == 3) xyz[3] = -79;
+        if (i == 4) xyz[3] = 80;
+        glVertexAttrib4Nub(1, i ? 0 : 255, i == 4 ? 255 : 0, i == 2 ? 255 : 0, 255);
+        glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, idx);
+    }
+    int n = cz_gl_end_frame(ctx, NULL);
+    if (n < 0 || glGetError()) return 4;
+    const u16 *out = cz_gl_output(ctx);
+    if (!out) return 5;
+    unsigned bad = (out[53*320+120] != 0xf800) + (out[53*320+200] != 0x07e0) +
+                   (out[53*320+160] != 0);
+    gl_native_stats end = cz_webgl_probe_native(ctx, false);
+    unsigned rejected = end.rejected_triangles - start.rejected_triangles;
+    cz_tty_printf(tty, "matrix projection rejected=%u bad=%u\n", rejected, bad);
+    if (!cz_is_emulated() && (rejected != 2 || n != 5 || end.scalar_draws != start.scalar_draws))
+        return 6;
+    return bad ? 7 : 0;
+}
+
 static int probe_matrix(cz_tty_t *tty)
 {
     cz_gl_ctx_t *layer = cz_gl_create_layer(128,64);
@@ -275,6 +335,14 @@ static int probe_matrix(cz_tty_t *tty)
     int failed = matrix_layer_case(tty, layer);
     cz_gl_destroy(layer);
     if (failed) cz_tty_printf(tty, "matrix layer stage=%d\n", failed);
+    layer = cz_gl_create_layer(320,106);
+    if (!layer) return 1;
+    int projection = matrix_projection_case(tty, layer);
+    cz_gl_destroy(layer);
+    if (projection) {
+        cz_tty_printf(tty, "matrix projection stage=%d\n", projection);
+        failed = 1;
+    }
     for (int mode = 0; mode < 7; ++mode) {
         cz_gl_ctx_t *ctx = cz_gl_create(320,300);
         if (!ctx) return 1;

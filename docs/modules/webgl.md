@@ -812,3 +812,24 @@ No cached transformed output is shared across submissions or contexts.
 The grid case in `webgltest matrix` overwrites client data, changes colours
 and exercises uniform boundaries. It reports element and packed vertex
 counts. These are input counts, not hardware cache hit counters.
+
+### Conservative rejection before vertex packing
+
+For single-triangle calls in an active indexed batch, the kernel layer
+can discard triangles with two equal projected positions or three
+positions outside the same viewport edge. It keeps the opening draw
+and all other draw sizes. A scalar IR match in `gl_project.inc` checks
+the full position calculation, including the order of truncation,
+constant clip z and w, and viewport scale. This covers a specific
+quantised orthographic transform with integer translation, Q14 rotation
+and power-of-two scaling. Other shaders use the normal indexed path.
+
+A 128-entry table (2 KiB) caches only the coverage test's coordinates.
+Each entry includes the actual short XYZ and a generation advanced after
+uniform writes, including writes after a fully rejected range. Colours
+remain part of the separate packed vertex lookup. Uncertain rotations
+near truncation boundaries, out-of-range coordinates and unsupported
+uniforms retain the original geometry. The QPU still shades surviving
+vertices. Rejected triangles count toward the logical triangle total.
+The projection case in `webgltest matrix` checks an invisible uniform
+range, changes to client memory and a triangle collapsing after truncation.

@@ -4,6 +4,7 @@
 #ifdef CZ_USER_LIB
 extern int cz__gl_elf_submit(u32 *, const char *, const cz_v3d_linked_draw_t *, bool);
 #else
+#include "gl_project.inc"
 /* CPU-readable and GPU-readable indices, charged to the owning context.
  * Cache entries are hints. Never assume a client kept memory unchanged
  * between calls, even when both pointer and index are identical. */
@@ -11,6 +12,11 @@ struct layer_compact {
     /* High 48 bits are the raw XYZ, low 16 bits a one-based vertex ID. */
     struct layer_hit { u64 xyz_id, rg; u32 blue; } hit[128];
     unsigned vertices, run, base;
+    /* A colour change never affects position in a matched program. */
+    struct projected_point { u64 key; layer_point xy; } projected[128];
+    layer_projection projection;
+    unsigned epoch;
+    bool matched, valid;
     u16 indices[16384];
 };
 #endif
@@ -159,7 +165,7 @@ static bool elf_position_layout(const sg_binary *b, int size)
  * collinear points go through clipping and coverage just like float
  * arrays. Equal input pairs remain equal even after FP32 conversion.
  * The common-plane tests compare against exactly representable edges. */
-static inline bool pixel_triangle_reject(const cz_gl_ctx_t *c, layer_point a,
+static inline bool pixel_triangle_reject(const cz_gl_ctx_t *c, int top, layer_point a,
                                          layer_point b, layer_point d)
 {
     _Static_assert(sizeof(layer_point) == sizeof(u64), "two packed GL_INT coordinates");
@@ -167,7 +173,7 @@ static inline bool pixel_triangle_reject(const cz_gl_ctx_t *c, layer_point a,
     __builtin_memcpy(&p, &a, sizeof p);
     __builtin_memcpy(&q, &b, sizeof q);
     __builtin_memcpy(&r, &d, sizeof r);
-    int top = c->layer_top, bottom = top + c->h;
+    int bottom = top + c->h;
     return p == q || p == r || q == r ||
            (a.x < 0 && b.x < 0 && d.x < 0) ||
            (a.x >= c->w && b.x >= c->w && d.x >= c->w) ||
@@ -205,6 +211,47 @@ static bool xyz_client(const cz_gl_ctx_t *c)
 /* Keep the element count for uniform boundaries, statistics and replay.
  * Each run gets a disjoint interval of vertex IDs, including when a
  * shader uses identical positions with a different transform. */
+static inline layer_point projected_at(struct layer_compact *p, const u8 *src, const u8 *at)
+{
+    u16 index;
+    u32 xy;
+    i16 z;
+    __builtin_memcpy(&index, at, 2);
+    __builtin_memcpy(&xy, src + 6*index, 4);
+    __builtin_memcpy(&z, src + 6*index + 4, 2);
+    struct projected_point *slot = &p->projected[index % CZ_ARRAY_SIZE(p->projected)];
+    u64 key = ((u64)(u16)z << 48) | ((u64)xy << 16) | p->epoch;
+    if (slot->key != key) {
+        slot->key = key;
+        slot->xy = layer_project(&p->projection, (i16)xy, (i16)(xy >> 16), z);
+    }
+    return slot->xy;
+}
+
+/* Only reject a triangle before its first packed vertex is allocated.
+ * Keep the initial draw of a batch to establish the stream and its state. */
+static inline bool projected_reject(cz_gl_ctx_t *c, struct layer_compact *p,
+                                    const u8 *src, const u8 *indices)
+{
+    if (c->projection_dirty) {
+        c->projection_dirty = false;
+        if (++p->epoch > 65535) {
+            memset(p->projected, 0, sizeof p->projected);
+            p->epoch = 1;
+        }
+        p->valid = layer_projection_set(&p->projection, sg_current());
+        p->projection.cx = c->w / 2;
+        p->projection.cy = c->h / 2;
+    }
+    if (!p->valid) return false;
+    layer_point a = projected_at(p, src, indices);
+    layer_point b = projected_at(p, src, indices + 2);
+    layer_point d = projected_at(p, src, indices + 4);
+    const int uncertain = -2147483647 - 1;
+    if (a.x == uncertain || b.x == uncertain || d.x == uncertain) return false;
+    return pixel_triangle_reject(c, 0, a, b, d);
+}
+
 static bool compact_append(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
 {
     struct layer_compact *p = c->compact;
@@ -216,6 +263,11 @@ static bool compact_append(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
         p->run = run;
     }
     const u8 *src = (const u8 *)c->arrays.attrib[0].pointer;
+    if (p->matched && count == 3 && c->batch_count && projected_reject(c, p, src, indices)) {
+        ++c->submitted;
+        ++c->native.rejected_triangles;
+        return true;
+    }
     /* Take one bit-exact RGB snapshot per call. Keep it beside the
      * position to avoid a dependent read of an older stream vertex. */
     u64 rg;
@@ -263,6 +315,11 @@ static bool compact_begin(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
     if (!c->compact) {
         c->compact = cz_malloc(sizeof(*c->compact));
         if (!c->compact) return false;
+    }
+    c->compact->matched = layer_projection_match(c, sg_current());
+    if (c->compact->matched) {
+        c->projection_dirty = true;
+        c->compact->epoch = 65535;
     }
     memset(c->compact->hit, 0, sizeof(c->compact->hit));
     c->compact->vertices = c->compact->run = c->compact->base = c->batch_calls = 0;
@@ -324,7 +381,7 @@ static bool elf_append_xy(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
     if (integral && count == 3) {
         layer_point p = layer_load(src, indices), q = layer_load(src, indices+2);
         layer_point t = layer_load(src, indices+4);
-        if (c->batch_pixels && pixel_triangle_reject(c, p, q, t)) {
+        if (c->batch_pixels && pixel_triangle_reject(c, c->layer_top, p, q, t)) {
             ++c->submitted;
             return true;
         }
