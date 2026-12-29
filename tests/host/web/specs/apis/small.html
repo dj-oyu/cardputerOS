@@ -15,6 +15,16 @@ kit.run(function css() {
     kit.is("nonsense", [m("(no-such-thing: 1)"), m("&&&")], [false, false]);
     const l = matchMedia("(min-width:1px)");
     kit.is("list", [l.media, l.onchange, l instanceof EventTarget, l.addListener(() => {})], ["(min-width: 1px)", null, true, undefined]);
+}, function clock() {
+    const steps = [], start = performance.now(), first = Date.now();
+    let last = first, whole = Number.isInteger(first);
+    while (steps.length < 20 && performance.now() - start < 2500) {
+        const t = Date.now();
+        if (t !== last) { whole &&= Number.isInteger(t) && t > last; steps.push(t - last); last = t; }
+    }
+    kit.ok("Date.now() goes in milliseconds", steps.sort((a, b) => a - b)[10] <= 50);
+    kit.ok("Date.now() is a whole number", whole);
+    kit.near("Date.now() and performance.now()", last - first, performance.now() - start, 50);
 }, function times() {
     performance.clearMarks(); performance.clearMeasures();
     const a = performance.mark("a", {startTime: 10, detail: {x: 1}}); performance.mark("b", {startTime: 30});

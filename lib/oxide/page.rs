@@ -24,7 +24,7 @@ unsafe extern "C" {
     fn web_ahead_done();
     fn oxide_memory(field: i32) -> usize;
     fn cz_time_us() -> u64;
-    fn cz_wallclock() -> i64;
+    fn cz_wallclock_us() -> i64;
     #[link_name = "web_js_random"] // these: core 0 does it, wherever we are (lib/web/beside.c)
     fn cz_random_bytes(p: *mut u8, n: usize);
     #[link_name = "web_js_setting"]
@@ -61,7 +61,7 @@ struct Reply {
 struct Page;
 impl Host for Page {
     fn now_ms(&mut self) -> f64 {
-        unsafe { cz_wallclock() as f64 * 1000.0 }
+        unsafe { cz_wallclock_us() as f64 / 1000.0 }
     }
     // UTC minus local time, as in shell.rs
     fn local_tz_offset_minutes(&mut self, _utc_ms: f64) -> i32 {

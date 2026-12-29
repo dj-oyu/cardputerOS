@@ -3920,3 +3920,14 @@ CPU は 1 GHz (`power boost`)、44〜46 °C、スロットリングなし。各 
 - example.com、ja.wikipedia.org、news.ycombinator.com、github.com の公開リポジトリを開いて画面を目視。スクリプトの停止や
   クラッシュなし。github.com では JS が最大 77.5 MB、ページ操作 28568 回。JIT 版との表示時間の比較はしていない。
 - TS は型付きの小さなファイルを `node` で 3 回実行して正しい結果、zcode の起動を目視。操作中の応答と消費電流は未計測。
+
+### 2026-12-29 スクリプトの Date.now() をミリ秒単位に
+
+同じ端末で、前節の確認中に `Date.now()` が 1 秒刻みと判明 (`cz_wallclock()` を 1000 倍していた)。
+`lib/oxide/shell.rs` と `page.rs` を `cz_wallclock_us()` に変更。ビルド ded4cc7e3a065aec を導入。
+
+- `oxide.clock` と同じスクリプトを `node` で実行 (JS 2 回、TS 1 回): 刻みの中央値 1 ms、
+  40 回変わるまで `Date.now()` で 40 ms、`performance.now()` で 39〜40 ms。後戻りなし。
+- カードから開いた検査ページ: small 78 件 (時計の 3 件を含む)、intl 46 件すべて合格。
+- 速度は前のビルドと同じ (3 回の中央値の差 1 % 以内)。ja.wikipedia.org と news.ycombinator.com を開いて目視。
+- 時刻合わせの瞬間の動作は見ていない。

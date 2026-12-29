@@ -176,6 +176,8 @@ tree takes; 128 MB or half of the free heap for all together. The log says for e
 types the compiler found. Pages have none, so it mostly calls a helper for each instruction, and compiles each function at its first call. On the device the interpreter takes 10-27 % less time for work on the
 document, 12-53 % less for computing, and 16-19 % less memory (table in docs/HW_BRINGUP.md, 2026-12-29).
 
+**The clock.** `Date.now()` is the system's wall clock in milliseconds (`cz_wallclock_us()`), so it jumps when SNTP or the user sets the clock; `performance.now()` never does. Test: `apis/small.html`.
+
 **Scripts on a core of their own** (`beside.c`, `side.c`; setting `web.script_core`, default 1). The engine runs as a fiber (`cz/fiber.h`) with its own stack and heap. A worker core has it
 while it computes; everything it needs of the system core 0 does on the thread `webjs`, so `js.c`, `load.c`, `state.c` and `gl.c` keep their state on core 0 without locks.
 * **Posted**: operations whose answer nobody looks at (`no_answer()` in `js.c`: set and remove attributes, remove nodes, log lines, WebGL commands and data) go into a queue of 256 places, and the script goes on
