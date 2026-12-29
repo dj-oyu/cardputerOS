@@ -793,7 +793,8 @@ def web_modlimits(ctx):
     """A graph of modules as deep as allowed (at least 200) and a deeper one, a large module, one that never ends, and leaving
     the page while one loads."""
     _scripts(ctx)
-    with _Browser(ctx, "web-modlimits", sd=ctx.sd_image("web-modlimits", no_music=True, settings=["web.script_seconds=3"])) as b:
+    with _Browser(ctx, "web-modlimits", sd=ctx.sd_image("web-modlimits", no_music=True,
+                                                    settings=["web.script_seconds=3", "power.dim_s=0", "power.sleep_s=0"])) as b:
         first = int(b.open("/index.html").group(13))
         b.open("/long-chain/200", r"script: chain end 1", 60)
         check(not b.g.faulted(), f"fault: {b.g.faulted()}")

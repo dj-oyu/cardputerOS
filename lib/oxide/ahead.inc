@@ -17,10 +17,10 @@
 #define AHEAD_STACK  (640u << 10)        /* with AHEAD_ROOM the same limit as on the page's thread (page.rs) */
 #define AHEAD_ROOM   (512u << 10)
 #define AHEAD_ALL    (128u << 20)         /* for all that wait to be used */
-/* Minified code needs up to 31 bytes for each of its own, thousands of tiny functions 95 (685 files measured); the cache of
- * tokens is there in any case, and lists that grow need room for the old and the new one.  What the tree does not take
+/* Minified code needs up to 36 bytes for each of its own, thousands of tiny functions 64 and more; the tree has a copy of the
+ * text, and lists that grow need room for the old and the new one.  What the tree does not take
  * goes back. */
-#define AHEAD_HEAP(n) ((1u << 20) + (n) * 40 + CZ_MIN((size_t)(n), (size_t)96 << 10) * 130)
+#define AHEAD_HEAP(n) ((1u << 20) + (n) * 48 + CZ_MIN((size_t)(n), (size_t)96 << 10) * 130)
 
 struct ahead {
     struct ahead *next;

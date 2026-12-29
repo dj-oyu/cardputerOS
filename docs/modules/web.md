@@ -55,6 +55,7 @@ adds about 7 MB to the kernel image, 4 MB of it dictionaries and tables.
 | `gl.c` | runs those commands on the kernel's WebGL C API (`gui/webgl`) and puts the picture on the canvas |
 | `js.c` | the thread `webjs` (1 MB stack): all that `page.js` can call, the limits, and the news for the app |
 | `../oxide/page.rs` | the engine and its event loop |
+| `../oxide/page_gl.rs` | the short way for the uniform calls of WebGL |
 | `engine.c` | the thread `web` (2 MB stack) that runs the session, the `czweb_*` functions it calls, the view it leaves for the app |
 | `fetch.c` | addresses: `http(s)`, `file:///sd/...`, `web:start`; what is no HTML (text, pictures) gets some around it |
 | `web.c` | the app: keys, mouse, history, choice of links, the shell command `web` |
@@ -153,7 +154,9 @@ which are always signalled. Not there, because the C API lacks them (ordered in 
 integer textures, depth textures and shadow samplers, renderbuffers with samples (`MAX_SAMPLES` is 0), `framebufferTextureLayer`, `copyBufferSubData`, queries, `gl_FrontFacing`, and a fragment varying that is declared but neither read nor written by the vertex shader (the current three.js stops at these two). `SRGB8` and `SRGB8_ALPHA8` pictures are decoded when they are sampled. A script that calls a missing function gets a TypeError.
 
 What a script calls goes into a list of numbers (`webgl.js`), whose writers are one function for each length, written out: a page such as cubictime.ru (three.js r72) makes about 5000 calls a frame,
-3800 of them for uniforms. A call takes 7 to 14 us in QEMU, a matrix 26 (before: 16 to 34). The `length` of a typed array is a double in the engine, and what is added to it stays one, so `uniform()` makes it an integer first.
+3900 of them for uniforms. The uniform calls therefore are native functions (`lib/oxide/page_gl.rs`, made with `native(7, ...)`), which write the usual case into the list themselves: `Float32Array`s of just one value, `false` for the
+transposition, numbers. They leave everything else (errors, an empty or nearly full list, other types) to the function of `webgl.js` they were made from. A call takes 2.1 to 2.6 us in QEMU without the work of GL; written as a script it takes 6 to 10.
+The other calls take 3 to 7. In the engine a number is an integer or a double, and what is computed from a double stays one and is slower: `host()` and `native()` give whole numbers as integers, and `uniform()` makes one of the `length` of a typed array.
 With `web.profile=1` the log also counts the commands by their number in `gl.c`.
 
 The log says once for each page what it asked `getContext` for (`canvas: webgl`, `canvas: bitmaprenderer is not there`). The log says for each context at its end what a frame took (`webgl: 152x110 for 150x110, ...`). `requestAnimationFrame` comes 16 ms after the last frame began, and at least 4 ms after it is asked for; on the device an empty frame takes 16.8 ms, one with 8 ms of work 19.0 ms (run 91). The turning cube of
@@ -180,12 +183,17 @@ pictures. Imported sheets are only known when the sheet is read, and come one af
 connections (`cz_http_cancel`), but those with `keepalive`. The log says for each page: `files: 9 for the page, 3 at once, cache: 2 used, 1 asked for again, 1 of them unchanged`.
 21 files of 100 ms took 3.8 s before, 1.9 s with two to a server, 1.4 s with three and with four, 1.2 s with six (QEMU). A request takes 140 KB of heap, 180 KB with TLS.
 
-**Parsing on other cores.** The front end of the engine's compiler (text to tree) is about 70 % of the time to compile and touches nothing of the engine. `lib/oxide/ahead.inc` gives every script or
+**Parsing on other cores.** The front end of the engine's compiler (text to tree) is a bit more than half of the time to compile and touches nothing of the engine. `lib/oxide/ahead.inc` gives every script or
 module of 1 KB and more that has arrived and is not in use yet to a worker core (`cz_res_start()`, two at once, one core is left for drawing), with a heap of its own in one block. A
 thread on core 0 (`webparse`) looks after each worker and has its stack, none while there is nothing to parse. When the page gets to the script, `page.rs` asks for the tree (`web_ahead_take()`: the same kind, name and
 bytes), makes the code from it on core 0, and the block goes. The page's thread parses itself what nobody has begun, inline scripts, texts that are not UTF-8, scripts with an error (so errors are the same) and
-those for which the block was too small: a panic on the worker only gives up that block. The block is generous (1 MB, 170 bytes for each byte of the text up to 96 KB, 40 after that) and shrinks to what the
+those for which the block was too small: a panic on the worker only gives up that block. The block is generous (1 MB, 178 bytes for each byte of the text up to 96 KB, 48 after that) and shrinks to what the
 tree takes; 128 MB or half of the free heap for all together. The log says for each page: `scripts: 57 (2700 KB) parsed on other cores, 0 ms waited for 0, 10 (60 KB) here`. Test: `web.ahead`.
+What is left to the page's thread it also parses as a whole (`Parsed` in the engine): the usual way of the compiler since upstream v0.6.0, one function after the other, needs less memory but reads the text twice
+and takes about 15 % longer. Compiling became slower with v0.6.0, which optimizes more: 541 KB of a bundle take 52 ms instead of 43 on a PC, 23 of them on core 0 instead of 10.
+
+**No JIT.** The scripts of pages run in the engine's interpreter (`backend_mode(2)` in `page.rs`; the cargo feature `web` brings `oracle`, which has the loop). TypeScript apps keep the JIT, which works from the
+types the compiler found. Pages have none, so it mostly calls a helper for each instruction, and compiles each function at its first call. A frame of cubictime.ru takes 292 ms of script with the JIT and 169 ms without (QEMU).
 
 **The source of functions.** `String(f)` gives a page's function as it was written (`DebugInfoMode::SharedSource` in the engine). All functions of a file share one copy of its text, which lives as long as one of
 them. MediaWiki keeps its modules in `localStorage` this way and evaluates them at the next visit; `[native code]` instead was a syntax error there. The built-in scripts still have no source. Test: `web.spec_basics`.

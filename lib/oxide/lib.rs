@@ -79,5 +79,7 @@ mod engine;
 mod shell;
 #[cfg(feature = "web")]
 mod page;
+#[cfg(feature = "web")]
+mod page_gl;
 #[cfg(feature = "zclaw")]
 mod actions;

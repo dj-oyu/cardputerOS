@@ -230,12 +230,12 @@ unsafe extern "C" fn oxide_ahead(module: i32, name: *const u8, nn: usize, s: *co
     }
 }
 /// What `f` makes of the tree that a worker made of this text, if there is one.
-fn ahead<T>(module: bool, name: &str, source: &[u8], f: impl FnOnce(&Parsed) -> T) -> Option<T> {
+fn ahead<T>(module: bool, name: &str, source: &[u8], f: impl FnOnce(&mut Parsed) -> T) -> Option<T> {
     let tree = unsafe { web_ahead_take(module as i32, name.as_ptr(), name.len(), source.as_ptr(), source.len()) }.cast::<Parsed>();
     if tree.is_null() {
         return None;
     }
-    let v = f(unsafe { &*tree });
+    let v = f(unsafe { &mut *tree });
     unsafe {
         drop(Box::from_raw(tree));
         web_ahead_done();
@@ -287,9 +287,13 @@ fn load_module(compiler: &mut Compiler<'_>, name: &str, _: &[(String, String)]) 
         }
     }
     let source = source.strip_prefix('\u{feff}').unwrap_or(&source).as_bytes();
-    let (mut module, _) = timed(5, || match ahead(true, name, source, |tree| tree.module(compiler, Some(source))) {
+    let (mut module, _) = timed(5, || match ahead(true, name, source, |tree| tree.module(compiler)) {
         Some(made) => made,
-        None => compile_module(compiler, name, source, DebugInfoMode::SharedSource),
+        // All at once is faster than function by function; what is wrong with a text, compile_module() tells.
+        None => match Parsed::new(ParsedKind::Module, name, source, DebugInfoMode::SharedSource) {
+            Ok(mut tree) => tree.module(compiler),
+            Err(_) => compile_module(compiler, name, source, DebugInfoMode::SharedSource),
+        },
     }).map_err(|e| match e {
         ModuleCompileError::Front(e) => front_compile_error(&e, source, url),
         ModuleCompileError::Core(e) => e,
@@ -331,7 +335,7 @@ fn guarded_compiler(compiler: &mut Compiler<'_>, request: &CompileRequest<'_>) -
     let text = String::from_utf16_lossy(request.source);
     Parsed::new(ParsedKind::Script, request.filename, text.as_bytes(), DebugInfoMode::Full)
         .map_err(|e| front_compile_error(&e, text.as_bytes(), request.filename))?
-        .script(compiler, None)
+        .script(compiler)
         .map_err(|e| CompileError::new(ErrorKind::Internal, e))
 }
 
@@ -397,11 +401,20 @@ fn own(cx: &mut oxide_core::NativeCx<'_>, n: &[i32; 4], s: &mut [String; 2]) -> 
 
 /// The error: what the script threw, or why it does not compile.
 fn eval_with(rt: &mut Runtime, src: &[u8], name: &str) -> Result<Value, Result<Value, String>> {
-    let f = timed(3, || match ahead(false, name, src, |tree| tree.script(&mut rt.compiler(), Some(src))) {
+    let f = timed(3, || match ahead(false, name, src, |tree| tree.script(&mut rt.compiler())) {
         Some(made) => made,
-        None => publish_script(rt, src, name, DebugInfoMode::SharedSource),
+        None => match Parsed::new(ParsedKind::Script, name, src, DebugInfoMode::SharedSource) {
+            Ok(mut tree) => tree.script(&mut rt.compiler()),
+            Err(_) => publish_script(rt, src, name, DebugInfoMode::SharedSource),
+        },
     }).map_err(Err)?;
     timed(4, || rt.run_script(f)).map_err(|e| Ok(e.0))
+}
+
+/// A number for the scripts. A whole one has to be an integer in the engine, or all that is computed with it is slow.
+fn whole(x: f64) -> Value {
+    let i = x as i32;
+    if f64::from(i) == x && (i != 0 || x.is_sign_positive()) { Value::int32(i) } else { Value::number(x) }
 }
 
 fn host_function(rt: &mut Runtime) -> Option<Value> {
@@ -432,7 +445,7 @@ fn host_function(rt: &mut Runtime) -> Option<Value> {
                 let mut r = Reply { text: core::ptr::null(), len: 0, number: 0.0, kind: 0 };
                 unsafe { web_js_host(n[0], n[1..].as_ptr(), s[0].as_ptr(), s[0].len(), s[1].as_ptr(), s[1].len(), &mut r) };
                 match r.kind {
-                    0 => Ok(Value::number(r.number)),
+                    0 => Ok(whole(r.number)),
                     1 if r.len == 0 => cx.new_string("").map_err(|_| Throw(Value::UNDEFINED)),
                     1 => {
                         let text = String::from_utf8_lossy(unsafe { core::slice::from_raw_parts(r.text, r.len) });
@@ -468,6 +481,9 @@ fn bytes_function(rt: &mut Runtime) -> Option<Value> {
             Rc::new(|cx, call| {
                 let op = call.arg(cx, 0).as_int32().unwrap_or(-1);
                 let arg = call.arg(cx, 1);
+                if op == 7 {
+                    return crate::page_gl::quick(cx, &call, 1); // for webgl.js
+                }
                 if op == 0 {
                     let text = cx.string_lossy(arg).unwrap_or_default();
                     return buffer(cx, text.as_bytes());
@@ -503,7 +519,7 @@ fn bytes_function(rt: &mut Runtime) -> Option<Value> {
                     unsafe { web_js_host(a[0], a[1..].as_ptr(), bytes.as_ptr(), bytes.len(), text.as_ptr(), text.len(), &mut r) };
                     return match r.kind {
                         1 if r.len > 0 => buffer(cx, unsafe { core::slice::from_raw_parts(r.text, r.len) }),
-                        0 => Ok(Value::number(r.number)),
+                        0 => Ok(whole(r.number)),
                         _ => Ok(Value::NULL),
                     };
                 }
@@ -576,7 +592,9 @@ unsafe extern "C" fn oxide_page() -> i32 {
         rt.set_compiler(guarded_compiler);
     }
     rt.set_module_host(ModuleHost { normalize, load: load_module });
-    rt.backend_mode(1);
+    // The interpreter (feature "oracle"). Without the type hints of a TypeScript app the JIT mostly calls a helper for
+    // each instruction: scripts took 1.1 to 2.1 times as long with it, and more memory (docs/modules/web.md, "No JIT").
+    rt.backend_mode(2);
     let scripts = match timed(1, || crate::shell::page_scripts(&mut rt)) {
         Ok(all) => all,
         Err(text) => {
