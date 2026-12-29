@@ -1,7 +1,7 @@
 # A page's scripts on a core of their own: models and proofs
 
 Lean 4 (4.37.1, no Mathlib). `sh formal/side/check.sh` checks all proofs; it needs `lean` (`LEAN=...`, `PATH`, or an unpacked
-release in `tools/cache/lean-*`) and ends with 77 without one. No `sorry`, and no axioms but Lean's own three: the script looks for both.
+release in `tools/cache/lean-*`) and ends with 77 without one, but fails if `LEAN` names a wrong one. CI sets it (`.github/workflows/ci.yml`). No `sorry`, and no axioms but Lean's own three: the script looks for both.
 From nothing it takes about 10 s; what has not changed is not proved again (`build/formal-side`, which a CI job may cache). An `import` has to
 follow the rows of files in the script. The comments in the Lean files are in Japanese.
 

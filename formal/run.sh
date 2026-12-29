@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Formal verification runner (Quint state-machine checks + CBMC C bounded model checks).
+# Formal verification runner (Quint state-machine checks, CBMC C bounded model checks, Lean proofs).
 # Runs identically in local WSL Ubuntu and GitHub Actions CI.
 set -euo pipefail
 

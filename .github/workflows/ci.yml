@@ -1,7 +1,10 @@
 name: verify
 
-# The checks after the build: host unit tests, a boot in QEMU, the formal models.  build.yml
-# calls this with the kernel it has just built, so nothing is built twice.
+# The checks after the build: host unit tests, a boot in QEMU, the kernel's self test, the formal models.  build.yml
+# calls this with the kernel it has just built; only the self test needs a kernel of its own.
+#
+# Lean checks the proofs of formal/side, and what side.c and the kernel really did is replayed on the proved models.
+# LEAN is set, so nothing of that is skipped.  The version is that of formal/side/check.sh.
 on:
   workflow_call:
     inputs:
@@ -12,6 +15,10 @@ on:
 
 permissions:
   contents: read
+
+env:
+  LEAN_VERSION: "4.37.1"
+  LEAN_SHA256: "dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1"
 
 jobs:
   verify:
@@ -32,6 +39,26 @@ jobs:
 
       - name: Install Quint
         run: npm install -g @informalsystems/quint@0.35.0
+
+      - name: Lean download cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/lean-dl
+          key: lean-${{ env.LEAN_VERSION }}-linux-x86_64
+
+      - name: Lean
+        run: |
+          set -eu
+          f="lean-$LEAN_VERSION-linux.tar.zst"
+          dl="$HOME/lean-dl"
+          mkdir -p "$dl" "$RUNNER_TEMP/lean"
+          if [ ! -f "$dl/$f" ]; then
+            curl -fsSL --retry 3 -o "$dl/$f" "https://github.com/leanprover/lean4/releases/download/v$LEAN_VERSION/$f"
+          fi
+          echo "$LEAN_SHA256  $dl/$f" | sha256sum -c -
+          tar --zstd -xf "$dl/$f" -C "$RUNNER_TEMP/lean" --strip-components=1
+          "$RUNNER_TEMP/lean/bin/lean" --version
+          echo "LEAN=$RUNNER_TEMP/lean/bin/lean" >> "$GITHUB_ENV"
 
       - name: The kernel of this run
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
@@ -73,5 +100,9 @@ jobs:
           python3 tools/emu/czrun.py -k build/ci/kernel8.img --sd build/ci/sd.img \
             --timeout 30 --run "wait boot complete; serial version\n; serial vchiq status\n; sleep 1"
 
-      - name: Formal verification (Quint + CBMC)
+      - name: Kernel self test, its groups and queues replayed on the proved models
+        run: |
+          CROSS=aarch64-linux-gnu- python3 tests/integration/run_all.py -B build/ci --artifacts build/ci/test-artifacts -j1 -k boot.selftest
+
+      - name: Formal verification (Quint + CBMC + Lean)
         run: bash formal/run.sh

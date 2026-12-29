@@ -4,7 +4,8 @@
 #   sh formal/side/check.sh side N FILE        replays a trace on the models (Replay.lean)
 #   sh formal/side/check.sh groups FILE
 #   sh formal/side/check.sh queue FILE
-# LEAN names the program lean; otherwise PATH or tools/cache/lean-*/bin.  Ends with 77 if there is none.
+# LEAN names the program lean, and it has to be there (CI: nothing is skipped); otherwise PATH or tools/cache/lean-*/bin.
+# Ends with 77 if there is none.
 # A proof is checked again only when it or one that it builds on may have changed (build/formal-side; may be cached).
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -16,6 +17,10 @@ Safety Counter Weak DomSafety DomCounter
 Results Wait
 Join WaitResults
 JoinResults WaitCounter"
+if [ -n "$LEAN" ] && ! "$LEAN" --version 2>/dev/null | grep -qF "version $VERSION,"; then
+    echo "formal/side: LEAN=$LEAN is not lean $VERSION"
+    exit 1
+fi
 for l in "$LEAN" "$(command -v lean || true)" "$ROOT"/tools/cache/lean-*/bin/lean "$ROOT"/tools/cache/lean-*/bin/lean.exe; do
     [ -n "$l" ] && [ -x "$l" ] && break
     l=
