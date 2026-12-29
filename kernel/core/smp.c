@@ -218,7 +218,17 @@ int cz_smp_cores(void)
     return started ? CZ_MIN(limit, __builtin_popcount(__atomic_load_n(&online, __ATOMIC_ACQUIRE))) : limit;
 }
 
-void cz_smp_set_limit(int cores) { limit = CZ_CLAMP(cores, 1, CZ_MAX_CORES); }
+void cz_smp_set_limit(int cores)
+{
+    limit = CZ_CLAMP(cores, 1, CZ_MAX_CORES);
+    cz__smp_lend_limit(limit - 1);
+}
+
+void cz__smp_start(void)
+{
+    if (!started)
+        start_workers();
+}
 
 void cz_parallel_for(int n, cz_par_fn fn, void *arg)
 {
@@ -234,10 +244,10 @@ void cz_parallel_for(int n, cz_par_fn fn, void *arg)
         return;
     }
     busy = true;                            /* cooperative: no other thread since the check */
-    if (!started)
-        start_workers();
+    cz__smp_start();
     u32 on = __atomic_load_n(&online, __ATOMIC_ACQUIRE);
     int want = CZ_MIN(limit, n) - 1, rung[CZ_MAX_CORES], k = 0;
+    const cz_irqflags_t f = cz__smp_lend_lock();
     cz__smp_lend_adjust(&on, &want, limit);
     for (int c = 1; c < CZ_MAX_CORES && k < want; c++)
         if (on & (1u << c))
@@ -250,6 +260,7 @@ void cz_parallel_for(int n, cz_par_fn fn, void *arg)
     CZ_DSB();                               /* before the mailbox writes */
     for (int i = 0; i < k; i++)
         mmio_write32(MBOX_SET(rung[i]), MSG_WORK);
+    cz__smp_lend_unlock(f);
     k ? jobs++ : solo++;
     run_items(&w[0], 0);
     /* counted in waits of 1 s: a suspended emulator is no hang */
@@ -416,8 +427,15 @@ static int cmd_cores(cz_tty_t *t, int argc, char **argv)
         cz_tty_printf(t, "no panic: no worker core took part\n");
         return 1;
     }
+#ifdef CZ_POOL_RESIDENT
+    cz_res_waits_t v;
+    const bool reset = !strcmp(c, "reset");
+    cz__smp_lend_waits(&v, reset);
+    if (reset)
+        return 0;
+#endif
     if (*c) {
-        cz_tty_printf(t, "usage: cores [bench | load CORES [SECONDS] | test fault|malloc|yield|hang (panics)]\n");
+        cz_tty_printf(t, "usage: cores [reset | bench | load CORES [SECONDS] | test fault|malloc|yield|hang (panics)]\n");
         return 2;
     }
     cz_smp_stats_t s;
@@ -429,6 +447,10 @@ static int cmd_cores(cz_tty_t *t, int argc, char **argv)
     for (int i = 0; i < CZ_MAX_CORES; i++)
         cz_tty_printf(t, "core %d    %u items, %llu ms busy, %u wakeups\n", i, s.items[i],
                       (unsigned long long)(s.busy_us[i] / 1000), s.wakes[i]);
+#ifdef CZ_POOL_RESIDENT
+    cz_tty_printf(t, "waits     %u of %u starts, %u us at most, %u us past the deadline\n", v.waited, v.starts, v.longest, v.late);
+    cz_tty_printf(t, "pages     had a core for %u us between two looks at who waits, %u us without any (parsing, short visits)\n", v.look, v.blind);
+#endif
     return 0;
 }
-CZ_SHELL_CMD(cores, "cores [bench | load CORES [S]] - worker cores 1-3: state, speed, load", cmd_cores);
+CZ_SHELL_CMD(cores, "cores [reset | bench | load CORES [S]] - worker cores 1-3: state, waits, speed, load", cmd_cores);

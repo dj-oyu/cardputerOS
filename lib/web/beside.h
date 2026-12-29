@@ -16,7 +16,7 @@ void web_side_call(void (*fn)(void *), void *arg);
 /* The short way for the scripts at home: true, and they are core 0 until web_side_leave(). */
 bool web_side_enter(void);
 void web_side_leave(void);
-void web_side_move(void);                /* goes to a worker if it is on core 0 and there is one now */
+void web_side_move(void);                /* to a worker, if there is one now; or back, if somebody else needs the core */
 bool web_side_scripts(void);             /* are we the scripts? */
 /* Core 0: do the scripts run on another core at this moment? */
 bool web_side_away(void);

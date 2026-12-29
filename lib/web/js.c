@@ -329,9 +329,9 @@ int web_js_poll(void)
             web_js_yield();
         if (web_side_away())
             return ending();
-        if (web_side_scripts())
-            web_side_move();
     }
+    if (web_side_scripts())
+        web_side_move();
     const u64 now = cz_time_us(), ran = now - J.t0;
     if (ran > 5000 && now - J.woke > 300000) {     /* the governor may look once a second only */
         J.woke = now;

@@ -87,7 +87,7 @@ throttles at 80-85 °C). It runs with the battery check, once a minute, and when
 four busy cores at 1 GHz went from 45 to 59 °C in 55 s, without throttling (run 47). On battery,
 one busy core draws 111 mA more than the idle system and four draw 398 mA more, for 3.9 times the work: the same work costs about
 9 % less. Sleeping workers draw nothing measurable. The voltage fell by about 45 mV at 95 % charge; it was not measured at a low one,
-so the 10 % limit is an estimate. The governor sees core 0 only, which always takes part in a computation.
+so the 10 % limit is an estimate. One exception: a TypeScript compile that has waited 200 ms gets a core also when the limit allows none ([kernel.md](kernel.md), "Lending a core"). The governor sees core 0 only, which always takes part in a computation.
 
 ## Shutdown / reboot
 

@@ -187,7 +187,8 @@ while it computes; everything it needs of the system core 0 does on the thread `
 * **Chatter stays on core 0.** A call from a worker costs two messages and two switches more. After two visits of less than 150 us the scripts stay on core 0 until they have computed for 300 us without a call.
   They are there too when no core is to be had (`power.cores`, heat, battery) or with `web.script_core=0`. There, a call or a post is a plain function call (`web_side_enter()`).
   Against scripts that only knew core 0, `web.speed` in QEMU: pages of small operations take 0-15 % longer, building and walking the tree 25-30 %.
-* **Cores**: the scripts and those who parse for them are one group (`web_cores`, at most two workers), so one is left for drawing.
+* **Cores**: the scripts and those who parse for them are one group (`web_cores`, at most two workers), so one is left for drawing. The scripts give theirs back when a `Worker` or the compiler has waited for one
+  past its deadline (`make_room()`, looked at every 1000 steps of the interpreter), go on at core 0, and take a core again when one is free (docs/modules/kernel.md, "Lending a core").
 * **Memory**: a private heap that grows by blocks (4 MB, later half of what it has) which core 0 gets; empty ones go back while the page rests. All of it goes with the page.
 * **Time**: `web.script_seconds` does not count waiting for core 0 of more than 20 ms.
 * The log says for each page `scripts ran 126 times on a core of their own, 1 times on core 0`.

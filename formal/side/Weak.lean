@@ -99,81 +99,106 @@ structure Inv (k : Cfg) (s : State) : Prop where
 
 theorem inv_init (k : Cfg) : Inv k {} := by constructor <;> simp
 
+/-! 操作ごとに 1 つの補題にする: 並列に検査できる -/
+
+theorem step_write {k : Cfg} {s s' : State} {x} (I : Inv k s)
+    (h : step k s (.write x) = some s') : Inv k s' := by
+  obtain ⟨o1, o2, o3, o4, o5, g, w1, w2, w3, r1, r2, r3, c, l, nr, olen, oval⟩ := I
+  simp only [step] at h; split at h <;> simp at h
+  rename_i hg; obtain ⟨hf, hb⟩ := hg
+  -- 同じ場所を使う前の値は、もう読み終えたと知っている
+  have safe : s.lastR (s.wr % k.N) ≤ s.pKnows := by
+    rcases l (s.wr % k.N) with h0 | ⟨j, hj, he, hle⟩
+    · omega
+    · have : j < s.rdSeen := Classical.byContradiction fun hn => Ring.mod_ne (N := k.N) (a := j) (b := s.wr) (by omega) (by omega) he
+      exact Nat.le_trans hle (r3 j this)
+  have apart : ∀ j, s.rd ≤ j → j < s.wr → j % k.N ≠ s.wr % k.N := fun j h1 h2 => Ring.mod_ne h2 (by omega)
+  subst h
+  constructor <;> (try simp only [upd])
+  case nr => simp [nr]; omega
+  case c =>
+    intro j h1 h2
+    by_cases e : j = s.wr
+    · subst e; simp
+    · have := apart j h1 (by omega); simp [this, e]; exact c j h1 (by omega)
+  case oval => intro j h; have := oval j h; rw [this, ite_eq_right (by omega)]
+  case g => intro v hv; have := g v hv; refine ⟨this.1, ?_⟩; rw [ite_eq_right (by omega)]; exact this.2
+  all_goals first | assumption | grind
+
+theorem step_storeWr {k : Cfg} (hw : k.syncWr = true) {s s' : State} (I : Inv k s)
+    (h : step k s (.storeWr) = some s') : Inv k s' := by
+  obtain ⟨o1, o2, o3, o4, o5, g, w1, w2, w3, r1, r2, r3, c, l, nr, olen, oval⟩ := I
+  simp only [step] at h; split at h <;> simp at h
+  rename_i hf; subst h
+  constructor <;> (try simp only [upd, hw])
+  case oval => exact oval
+  all_goals first | assumption | grind
+
+theorem step_loadRd {k : Cfg} {s s' : State} {m} (I : Inv k s)
+    (h : step k s (.loadRd m) = some s') : Inv k s' := by
+  obtain ⟨o1, o2, o3, o4, o5, g, w1, w2, w3, r1, r2, r3, c, l, nr, olen, oval⟩ := I
+  simp only [step] at h; split at h <;> simp at h
+  subst h
+  constructor <;> (try simp only [])
+  case oval => exact oval
+  all_goals first | assumption | grind
+
+theorem step_loadWr {k : Cfg} {s s' : State} {n} (I : Inv k s)
+    (h : step k s (.loadWr n) = some s') : Inv k s' := by
+  obtain ⟨o1, o2, o3, o4, o5, g, w1, w2, w3, r1, r2, r3, c, l, nr, olen, oval⟩ := I
+  simp only [step] at h; split at h <;> simp at h
+  subst h
+  constructor <;> (try simp only [])
+  case oval => exact oval
+  case l => intro i; rcases l i with h | ⟨j, h1, h2⟩; exact .inl h; exact .inr ⟨j, by omega, h2⟩
+  all_goals first | assumption | grind
+
+theorem step_read {k : Cfg} {s s' : State} (I : Inv k s)
+    (h : step k s (.read) = some s') : Inv k s' := by
+  obtain ⟨o1, o2, o3, o4, o5, g, w1, w2, w3, r1, r2, r3, c, l, nr, olen, oval⟩ := I
+  simp only [step] at h; split at h <;> simp at h
+  rename_i hg
+  have hc := c s.rd (Nat.le_refl _) (by omega)
+  have := w3 s.rd hg
+  subst h
+  constructor <;> (try simp only [upd])
+  case nr => simp [nr, hc.2]; omega
+  case l =>
+    intro i
+    by_cases e : i = s.rd % k.N
+    · exact .inr ⟨s.rd, hg, e.symm, by simp [e]⟩
+    · rcases l i with h | ⟨j, h1, h2, h3⟩
+      · exact .inl (by simp [e, h])
+      · refine .inr ⟨j, h1, h2, ?_⟩
+        have : j ≠ s.rd := by intro x; subst x; exact e h2.symm
+        simp [e, this, h3]
+  case oval => exact oval
+  all_goals first | assumption | grind
+
+theorem step_storeRd {k : Cfg} (hr : k.syncRd = true) {s s' : State} (I : Inv k s)
+    (h : step k s (.storeRd) = some s') : Inv k s' := by
+  obtain ⟨o1, o2, o3, o4, o5, g, w1, w2, w3, r1, r2, r3, c, l, nr, olen, oval⟩ := I
+  simp only [step] at h; split at h <;> simp at h
+  rename_i v hv; have hg := g v hv
+  subst h
+  constructor <;> (try simp only [upd, hr])
+  case oval =>
+    intro j h; simp at h
+    by_cases e : j < s.out.length
+    · rw [List.getElem_append_left e]; exact oval j e
+    · have : j = s.out.length := by omega
+      subst this; simp [olen, hg.2]
+  all_goals first | assumption | grind
+
 theorem inv_step {k : Cfg} (hw : k.syncWr = true) (hr : k.syncRd = true) {s s' : State} {a : Act} (I : Inv k s)
     (h : step k s a = some s') : Inv k s' := by
-  obtain ⟨o1, o2, o3, o4, o5, g, w1, w2, w3, r1, r2, r3, c, l, nr, olen, oval⟩ := I
   cases a with
-  | write x =>
-    simp only [step] at h; split at h <;> simp at h
-    rename_i hg; obtain ⟨hf, hb⟩ := hg
-    -- 同じ場所を使う前の値は、もう読み終えたと知っている
-    have safe : s.lastR (s.wr % k.N) ≤ s.pKnows := by
-      rcases l (s.wr % k.N) with h0 | ⟨j, hj, he, hle⟩
-      · omega
-      · have : j < s.rdSeen := Classical.byContradiction fun hn => Ring.mod_ne (N := k.N) (a := j) (b := s.wr) (by omega) (by omega) he
-        exact Nat.le_trans hle (r3 j this)
-    have apart : ∀ j, s.rd ≤ j → j < s.wr → j % k.N ≠ s.wr % k.N := fun j h1 h2 => Ring.mod_ne h2 (by omega)
-    subst h
-    constructor <;> (try simp only [upd])
-    case nr => simp [nr]; omega
-    case c =>
-      intro j h1 h2
-      by_cases e : j = s.wr
-      · subst e; simp
-      · have := apart j h1 (by omega); simp [this, e]; exact c j h1 (by omega)
-    case oval => intro j h; have := oval j h; rw [this, ite_eq_right (by omega)]
-    case g => intro v hv; have := g v hv; refine ⟨this.1, ?_⟩; rw [ite_eq_right (by omega)]; exact this.2
-    all_goals grind
-  | storeWr =>
-    simp only [step] at h; split at h <;> simp at h
-    rename_i hf; subst h
-    constructor <;> (try simp only [upd, hw])
-    case oval => exact oval
-    all_goals grind
-  | loadRd m =>
-    simp only [step] at h; split at h <;> simp at h
-    subst h
-    constructor <;> (try simp only [])
-    case oval => exact oval
-    all_goals grind
-  | loadWr n =>
-    simp only [step] at h; split at h <;> simp at h
-    subst h
-    constructor <;> (try simp only [])
-    case oval => exact oval
-    case l => intro i; rcases l i with h | ⟨j, h1, h2⟩; exact .inl h; exact .inr ⟨j, by omega, h2⟩
-    all_goals grind
-  | read =>
-    simp only [step] at h; split at h <;> simp at h
-    rename_i hg
-    have hc := c s.rd (Nat.le_refl _) (by omega)
-    have := w3 s.rd hg
-    subst h
-    constructor <;> (try simp only [upd])
-    case nr => simp [nr, hc.2]; omega
-    case l =>
-      intro i
-      by_cases e : i = s.rd % k.N
-      · exact .inr ⟨s.rd, hg, e.symm, by simp [e]⟩
-      · rcases l i with h | ⟨j, h1, h2, h3⟩
-        · exact .inl (by simp [e, h])
-        · refine .inr ⟨j, h1, h2, ?_⟩
-          have : j ≠ s.rd := by intro x; subst x; exact e h2.symm
-          simp [e, this, h3]
-    case oval => exact oval
-    all_goals grind
-  | storeRd =>
-    simp only [step] at h; split at h <;> simp at h
-    rename_i v hv; have hg := g v hv
-    subst h
-    constructor <;> (try simp only [upd, hr])
-    case oval =>
-      intro j h; simp at h
-      by_cases e : j < s.out.length
-      · rw [List.getElem_append_left e]; exact oval j e
-      · have : j = s.out.length := by omega
-        subst this; simp [olen, hg.2]
-    all_goals grind
+  | write x => exact step_write I h
+  | storeWr => exact step_storeWr hw I h
+  | loadRd m => exact step_loadRd I h
+  | loadWr n => exact step_loadWr I h
+  | read => exact step_read I h
+  | storeRd => exact step_storeRd hr I h
 
 theorem inv_reach {k : Cfg} (hw : k.syncWr = true) (hr : k.syncRd = true) {s : State} (r : Reach k s) : Inv k s := by
   induction r with

@@ -91,10 +91,23 @@ void web_side_leave(void)
 
 bool web_side_scripts(void) { return cz_res_on_worker() || (B.thread && cz_thread_self() == B.thread && !B.serving); }
 
-/* At home: is there a core now? */
+/* On the worker, now and then: does somebody wait for a core past the deadline?  Then the scripts go on at home. */
+static void make_room(void)
+{
+    if (cz_res_wanted(&B.r)) {
+        B.stay = true;
+        cz_fiber_pause(&B.f);
+    }
+}
+
+/* At home: is there a core now?  One that is free is wanted by nobody else: who waits for one gets it first. */
 void web_side_move(void)
 {
-    if (!B.wanted || cz_res_on_worker())
+    if (cz_res_on_worker()) {
+        make_room();
+        return;
+    }
+    if (!B.wanted)
         return;
     const u64 now = cz_time_us();
     if (B.calls != B.seen) {

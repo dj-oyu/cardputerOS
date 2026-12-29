@@ -1185,6 +1185,173 @@ static void test_groups(void)
     }
 }
 
+/* Starts that wait for a core (the design: formal/side/Wait.lean). */
+#include "smp_lend.h"
+extern void cz__res_cancel_proc(cz_proc_t *), cz__res_drain_proc(cz_proc_t *);
+static cz_group_t guests = { .quota = 3 }, works = { .quota = 2, .queue = true },
+                  must = { .quota = 1, .queue = true, .urgent = true };
+typedef enum { JOB_BRIEF, JOB_PARK, JOB_GUEST } job_kind_t;     /* GUEST: goes when its core is wanted */
+typedef struct {
+    cz_resident_t r;
+    job_kind_t kind;
+    u32 turn;                                                   /* it ran, as the how manieth */
+    int rc;                                                     /* of the start */
+} job_t;
+static u32 job_turns;
+static int job_run(void *arg)
+{
+    job_t *j = arg;
+    __atomic_store_n(&j->turn, __atomic_add_fetch(&job_turns, 1, __ATOMIC_RELAXED), __ATOMIC_RELEASE);
+    if (j->kind == JOB_PARK)
+        return group_park(&j->r);
+    while (j->kind == JOB_GUEST && cz_res_checkpoint(&j->r, false) && !cz_res_wanted(&j->r))
+        for (int i = 0; i < 1000; i++)
+            __asm__ volatile("nop");
+    return 0;
+}
+static bool job_start(cz_group_t *g, job_t *j, job_kind_t kind, u32 grace)
+{
+    *j = (job_t){ .kind = kind };
+    g->grace_ms = grace;
+    j->rc = cz_res_start_in(g, &j->r, job_run, j);
+    return j->rc == 0;
+}
+static bool job_ran(job_t *j) { return __atomic_load_n(&j->turn, __ATOMIC_ACQUIRE) != 0; }
+static cz_res_state_t job_state(job_t *j)
+{
+    cz_res_status_t s = { 0 };
+    cz_res_wait(&j->r, &s, 0);
+    return s.state;
+}
+static void job_end(job_t *j)
+{
+    if (j->rc || !j->r.run)
+        return;                                                 /* it was never started */
+    cz_res_signal(&j->r, CZ_RES_CANCEL);
+    group_end(&j->r);
+}
+static void hold_all(job_t h[3], job_kind_t kind)
+{
+    for (int i = 0; i < 3; i++) {
+        CHECK(job_start(&guests, &h[i], kind, 0));
+        WAIT_UNTIL(job_ran(&h[i]), 500);
+    }
+}
+
+static void test_queue(void)
+{
+    static job_t h[3], a, b, c;
+    /* a start waits, and the worker that comes free takes it although core 0 never lets go */
+    hold_all(h, JOB_PARK);
+    CHECK(job_start(&works, &a, JOB_BRIEF, 1000));
+    CHECK(job_state(&a) == CZ_RES_QUEUED && !job_ran(&a));
+    cz_res_signal(&h[1].r, CZ_RES_CANCEL);
+    for (u64 end = cz_time_us() + 500000; !job_ran(&a) && cz_time_us() < end; )
+        ;
+    CHECK(job_ran(&a));
+    job_end(&h[1]);
+    job_end(&a);
+    /* the earlier deadline first, whoever came first */
+    CHECK(job_start(&guests, &h[1], JOB_PARK, 0));
+    CHECK(job_start(&works, &a, JOB_BRIEF, 5000));
+    CHECK(job_start(&works, &b, JOB_BRIEF, 1000));
+    job_end(&h[1]);
+    WAIT_UNTIL(job_ran(&a) && job_ran(&b), 500);
+    CHECK(b.turn && a.turn > b.turn);
+    job_end(&a);
+    job_end(&b);
+    /* and it is the deadline that counts, not how patient somebody is */
+    CHECK(job_start(&guests, &h[1], JOB_PARK, 0));
+    CHECK(job_start(&works, &a, JOB_BRIEF, 700));
+    cz_sleep_ms(300);
+    CHECK(job_start(&works, &b, JOB_BRIEF, 600));
+    job_end(&h[1]);
+    WAIT_UNTIL(job_ran(&a) && job_ran(&b), 500);
+    CHECK(a.turn && b.turn > a.turn);
+    job_end(&a);
+    job_end(&b);
+    /* cancelled while it waits: it ends and never runs */
+    CHECK(job_start(&guests, &h[1], JOB_PARK, 0));
+    CHECK(job_start(&works, &a, JOB_BRIEF, 0));
+    CHECK(cz_res_signal(&a.r, CZ_RES_CANCEL) == 0);
+    WAIT_UNTIL(job_state(&a) == CZ_RES_EXITED, 500);
+    CHECK(job_state(&a) == CZ_RES_EXITED && a.r.status.result == -CZ_ECANCELED);
+    /* so does everything of a program that ends */
+    CHECK(job_start(&works, &b, JOB_BRIEF, 0));
+    cz__res_cancel_proc(cz_proc_self());
+    cz__res_drain_proc(cz_proc_self());
+    WAIT_UNTIL(job_state(&b) == CZ_RES_EXITED, 500);
+    CHECK(job_state(&b) == CZ_RES_EXITED && !job_ran(&a) && !job_ran(&b));
+    CHECK(cz_group_room(&works) == 2 && cz_group_room(&guests) == 3);
+    /* a guest leaves when the deadline has passed, one of them, and not before */
+    hold_all(h, JOB_GUEST);
+    CHECK(job_start(&must, &a, JOB_PARK, 300));
+    CHECK(!cz_res_wanted(NULL) && !job_ran(&a));
+    WAIT_UNTIL(job_ran(&a), 2000);
+    CHECK(job_ran(&a));
+    CHECK((job_state(&h[0]) == CZ_RES_EXITED) + (job_state(&h[1]) == CZ_RES_EXITED) + (job_state(&h[2]) == CZ_RES_EXITED) == 1);
+    /* nobody has to leave for one that its own group keeps waiting */
+    CHECK(job_start(&must, &b, JOB_BRIEF, 0));
+    cz_sleep_ms(50);
+    CHECK(job_state(&b) == CZ_RES_QUEUED && !cz_res_wanted(NULL));
+    job_end(&a);
+    WAIT_UNTIL(job_ran(&b), 500);
+    CHECK(job_ran(&b));
+    job_end(&b);
+    for (int i = 0; i < 3; i++)
+        job_end(&h[i]);
+    /* no worker allowed: what is urgent has one when its deadline has passed, the others when there is one again */
+    cz_smp_set_limit(1);
+    CHECK(job_start(&works, &a, JOB_BRIEF, 0));
+    CHECK(job_start(&must, &b, JOB_BRIEF, 200));
+    CHECK(!job_start(&guests, &c, JOB_BRIEF, 0));
+    CHECK(!job_ran(&b));
+    WAIT_UNTIL(job_ran(&b), 2000);
+    CHECK(job_ran(&b));
+    CHECK(job_state(&a) == CZ_RES_QUEUED && !job_ran(&a));
+    cz_smp_set_limit(CZ_MAX_CORES);
+    WAIT_UNTIL(job_ran(&a), 500);
+    CHECK(job_ran(&a));
+    job_end(&a);
+    job_end(&b);
+    /* in any order, for the model */
+    static job_t j[8];
+    int refused = 0;
+    u32 seed = 1;
+    for (int i = 0; i < 400; i++) {
+        seed = seed * 1103515245u + 12345u;
+        const u32 x = seed >> 16;
+        job_t *q = &j[x % 8];
+        cz_group_t *g = x % 8 < 3 ? &guests : x % 8 < 6 ? &works : &must;
+        if (i % 25 == 24)
+            cz_smp_set_limit(1 + (int)(x >> 3) % CZ_MAX_CORES);
+        else if (q->r.run && !q->rc && job_state(q) != CZ_RES_EXITED)
+            job_end(q);
+        else if (!job_start(g, q, g == &guests ? JOB_GUEST : x & 64 ? JOB_PARK : JOB_BRIEF, (x >> 7) % 6))
+            refused += g != &guests;
+        if (x & 256)
+            cz_sleep_ms(1 + (int)(x >> 9) % 3);
+    }
+    cz_smp_set_limit(CZ_MAX_CORES);
+    for (int i = 0; i < 8; i++)
+        job_end(&j[i]);
+    CHECK(refused == 0 && guests.used == 0 && works.used == 0 && must.used == 0);
+    for (u32 i = 0; i < cz__res_nsteps; i++) {
+        const cz_res_step_t *s = &cz__res_steps[i];
+        const unsigned long long t = s->t;
+        if (s->what == 's')
+            LOG("queue: submit %u %u %u %llu", s->task, s->a, s->b, t);
+        else if (s->what == 'b')
+            LOG("queue: start %u %u %llu", s->task, s->a, t);
+        else if (s->what == 'c')
+            LOG("queue: cancel %u %llu", s->task, t);
+        else
+            LOG("queue: %s %u %llu", s->what == 'e' ? "exit" : "limit", s->a, t);
+        if (i % 16 == 0)
+            cz_sleep_ms(1);
+    }
+}
+
 /* A fiber that walks from core to core: its registers, its stack and its floats come along. */
 typedef struct { cz_fiber_t f; int cores, at; double x; bool good; } walk_t;
 static void walk_down(walk_t *w, int depth, double x)
@@ -1367,6 +1534,7 @@ static void selftest_thread(void *arg)
 #ifdef CZ_POOL_RESIDENT
     test_private_heap();
     test_groups();
+    test_queue();
     test_fiber();
 #endif
     test_idle();

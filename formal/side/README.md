@@ -1,7 +1,9 @@
 # A page's scripts on a core of their own: models and proofs
 
 Lean 4 (4.37.1, no Mathlib). `sh formal/side/check.sh` checks all proofs; it needs `lean` (`LEAN=...`, `PATH`, or an unpacked
-release in `tools/cache/lean-*`) and ends with 77 without one. No `sorry`. The comments in the Lean files are in Japanese.
+release in `tools/cache/lean-*`) and ends with 77 without one. No `sorry`, and no axioms but Lean's own three: the script looks for both.
+From nothing it takes about 10 s; what has not changed is not proved again (`build/formal-side`, which a CI job may cache). An `import` has to
+follow the rows of files in the script. The comments in the Lean files are in Japanese.
 
 | File | What |
 |---|---|
@@ -10,6 +12,7 @@ release in `tools/cache/lean-*`) and ends with 77 without one. No `sorry`. The c
 | `Ring`, `Weak`, `Bell` | the queue on ARM's weak memory; clearing the bell, looking and WFI |
 | `Join`, `JoinResults` | all of them together: no race, no lost answer, no deadlock, nothing freed too early |
 | `Own`, `Shared`, `Dma`, `Icache`, `Time` | memory that is handed over, shared flags, DMA buffers, compiled code on another core, bounds of time |
+| `Wait`, `WaitResults`, `WaitCounter` | starts that wait for a core, with deadlines. `fill()` and `cz_res_wanted()` in `resident.c` |
 | `Replay` | not a proof: replays what the C code did |
 
 Each part also has designs with a fault (`bad_...`) for which the model finds the failure, so that it is not true of everything.
@@ -19,6 +22,22 @@ before it, with the same values:
 
 * `tests/host/side/run.sh`: `lib/web/side.c` itself, with threads as cores. Then `side.c` is broken in seven ways, and each has to be noticed.
 * `boot.selftest`: the cores that the kernel's self test lends to groups.
+* The same test for the starts that wait (`queue`). Traces with a
+  mistake are replayed along with it and have to be found out.
 
 What this does not cover: `lib/web/beside.c` and `js.c` around the queue, the fiber's assembly, and anything about real time. When `side.c` or the rules for groups
 change, change the model first, see the proofs or the replay fail, then change the code.
+
+## Waiting for a core (`Wait`)
+
+`Worker` and the compiler wait in a queue, earliest deadline (time of the request + a grace) first. Page scripts and parsing never queue: without a
+core they go on at core 0. A core that comes free looks at the queue itself; a page's script gives its core back at a checkpoint
+if somebody with room in their group is past the deadline.
+
+* Proved: no core stays free while a job that may use it waits; nobody cuts in; a script that gives its core back always lets a waiting
+  job start (unless the power manager's limit was exceeded); a cancelled job never starts.
+* The bound: a compile starts by *max(its deadline, the end of the compile before it) + max(P, L)*, also when the power manager allows no
+  worker at all. A `Worker` too, while the limit is all three cores and it has room in its group.
+* Assumed: a script reaches a checkpoint within `P` and a file is parsed within `L`. Measured on the device: `P` is 0.4 ms for plain script but up to
+  1.6 s with long built-in functions, `L` up to 0.7 s (docs/HW_BRINGUP.md). The delay of timers, of the switch and of `cz_parallel_for` comes on top. One lock covers each step.
+* Needed: `Worker`s and compiles together may hold no more than the three cores (2 + 1); `bad_workers` shows why.

@@ -37,34 +37,53 @@ end
 def held (k : Cfg) (s : State) (g : Nat) : Nat :=
   cnt k.nc fun c => match s.core c with | some t => decide (k.grp t = g) | none => false
 
-theorem busy_step {k : Cfg} {s s' : State} {a : Action} (occ : ∀ c t, s.core c = some t → c < k.nc)
+/-- 片付けの残り: 実行中 3、返事待ち 2、そのほかの途中 1 -/
+def TS.weight : TS → Nat
+  | .running => 3 | .waitReply => 2 | .ready => 1 | .waitEvent => 1 | .new => 0 | .done => 0
+
+/-- 1 手で起こること: 動くのは高々 1 つの仕事。何もない、コアの外で変わる、コアを離れる、コアに乗る、のどれか -/
+inductive Moves (k : Cfg) (s s' : State) (a : Action) : Prop
+  | same (st : s'.st = s.st) (core : s'.core = s.core)
+  | rest (t : Nat) (v : TS) (ht : t < k.nt) (was : s.st t ≠ .running) (hv : v ≠ .running) (st : s'.st = upd s.st t v)
+      (core : s'.core = s.core) (w : s.cancel (k.grp t) = true → v.weight ≤ (s.st t).weight)
+  | off (c t : Nat) (v : TS) (at' : s.core c = some t) (hv : v ≠ .running) (st : s'.st = upd s.st t v)
+      (core : s'.core = upd s.core c none)
+  | on (c t j : Nat) (e : a = .dispatch c t j) (ok : canDispatch k s c t j) (st : s'.st = upd s.st t .running)
+      (core : s'.core = upd s.core c (some t))
+
+theorem moves {k : Cfg} (G : Good k) {s s' : State} {a : Action} (I : Inv k s) (h : step k s a = some s') : Moves k s s' a := by
+  cases a <;> simp only [step] at h <;> (repeat' split at h) <;> simp at h <;> try subst h
+  case submit.isTrue hg => exact .rest _ .ready hg.1 (by simp [hg.2.1]) (by simp) rfl rfl (by simp [hg.2.2])
+  case dispatch.isTrue hg => exact .on _ _ _ rfl hg rfl rfl
+  case reply.isTrue.isFalse hv hw => exact absurd ((I.serve _).1 hv) hw
+  case reply.isTrue.isTrue hw =>
+    exact .rest _ .ready (I.rng _ (by simp [hw])) (by simp [hw]) (by simp) rfl rfl (by simp [hw, TS.weight])
+  case event.isTrue.isTrue hw =>
+    exact .rest _ .ready (I.rng _ (by simp [hw])) (by simp [hw]) (by simp) rfl rfl (by simp [hw, TS.weight])
+  case drop.isTrue hg =>
+    simp [canDrop, G.c] at hg
+    exact .rest _ .done (I.rng _ (by intro e; simp [e] at hg)) (by intro e; simp [e] at hg) (by simp) rfl rfl (by simp [TS.weight])
+  all_goals first
+    | exact .same rfl rfl
+    | exact .off _ _ _ (by assumption) (by simp) rfl rfl
+    | (obtain ⟨_, h⟩ := h; subst h; exact .off _ _ _ (by assumption) (by simp) rfl rfl)
+
+theorem busy_step {k : Cfg} (G : Good k) {s s' : State} {a : Action} (I : Inv k s)
     (h : step k s a = some s') : busy k s' ≤ busy k s ∨ (∃ c t j, a = .dispatch c t j ∧ busy k s' = busy k s + 1) := by
-  have off : ∀ (c t : Nat) (s'' : State), s.core c = some t → s''.core = upd s.core c none → busy k s'' ≤ busy k s := by
-    intro c t s'' hc e
-    have := cnt_one (n := k.nc) (p := fun d => (s''.core d).isSome) (q := fun d => (s.core d).isSome) c (occ c t hc)
+  have one : ∀ (c : Nat) (x : Option Nat), c < k.nc → s'.core = upd s.core c x →
+      busy k s' + (if (s.core c).isSome then 1 else 0) = busy k s + if x.isSome then 1 else 0 := by
+    intro c x hc e
+    simpa [busy, e, upd] using cnt_one (n := k.nc) (p := fun d => (s'.core d).isSome) (q := fun d => (s.core d).isSome) c hc
       (by intro j hj; simp [e, upd, hj])
-    simp [e, upd, hc] at this; simp only [busy, e, upd]; omega
-  cases a <;> simp only [step] at h
-  case dispatch c t j =>
-    split at h <;> simp at h
-    rename_i hg
-    refine Or.inr ⟨c, t, j, rfl, ?_⟩
-    have := cnt_one (n := k.nc) (p := fun d => ((upd s.core c (some t)) d).isSome) (q := fun d => (s.core d).isSome) c hg.1
-      (by intro j hj; simp [upd, hj])
-    simp [upd, hg.2.1] at this
-    subst h; simp only [busy, upd]; omega
-  all_goals
-    left
-    repeat' (split at h)
-    all_goals first
-      | (simp at h; done)
-      | (simp at h; subst h; exact Nat.le_refl _)
-      | (simp at h; subst h; exact off _ _ _ (by assumption) rfl)
+  cases moves G I h with
+  | same _ core | rest _ _ _ _ _ _ core _ => left; simp [busy, core]
+  | off c t _ hc _ _ core => have := one c none (I.occ c t hc).1 core; simp [hc] at this; omega
+  | on c t j e ok _ core => have := one c (some t) ok.1 core; simp [ok.2.1] at this; exact .inr ⟨c, t, j, e, this⟩
 
 /-- F. 電源管理が上限を下げた後、使用数は増えない。上限より下なら上限を超えない -/
 theorem limit_respected {k : Cfg} (G : Good k) {n : Nat} {s s' : State} {a : Action} (r : Reach k n s)
     (h : step k s a = some s') : busy k s' ≤ max (busy k s) s.limit := by
-  rcases busy_step (fun c t hc => ((inv_reach G r).occ c t hc).1) h with h1 | ⟨c, t, j, rfl, h1⟩
+  rcases busy_step G (inv_reach G r) h with h1 | ⟨c, t, j, rfl, h1⟩
   · omega
   · simp only [step] at h; split at h <;> simp at h
     rename_i hg; have := hg.2.2.2.2.2.2.1; omega
@@ -72,7 +91,7 @@ theorem limit_respected {k : Cfg} (G : Good k) {n : Nat} {s s' : State} {a : Act
 /-- G. カーネルが hold 個を頼んでいる間、ほかのグループはその分を取らない -/
 theorem hold_respected {k : Cfg} (G : Good k) {n : Nat} {s s' : State} {c t j : Nat} (r : Reach k n s)
     (hp : k.grp t ≠ 0) (h : step k s (.dispatch c t j) = some s') : busy k s' + s.hold ≤ s.limit := by
-  have hb := busy_step (fun c t hc => ((inv_reach G r).occ c t hc).1) h
+  have hb := busy_step G (inv_reach G r) h
   simp only [step] at h; split at h <;> simp at h
   rename_i hg; have := hg.2.2.2.2.2.2.1; simp [reserve, hp] at this
   rcases hb with h1 | ⟨_, _, _, _, h1⟩ <;> omega
@@ -84,68 +103,25 @@ theorem held_used {k : Cfg} (G : Good k) {n : Nat} {s : State} (r : Reach k n s)
     simp [held, used, init, z]
   | @step s s' a r h ih =>
     have I := inv_reach G r
-    have off : ∀ (c t : Nat) (v : TS) (s'' : State), s.core c = some t → v ≠ .running → s''.core = upd s.core c none →
-        s''.st = upd s.st t v → held k s'' g = used k s'' g := by
-      intro c t v s'' hc hv e e'
-      have ⟨h1, h2, h3⟩ := I.occ c t hc
-      have a1 := used_upd k s s'' t v h2 e' g
-      have a2 := cnt_one (n := k.nc) (p := fun d => match s''.core d with | some t => decide (k.grp t = g) | none => false)
-        (q := fun d => match s.core d with | some t => decide (k.grp t = g) | none => false) c h1
+    have one : ∀ (c : Nat) (x : Option Nat), c < k.nc → s'.core = upd s.core c x →
+        held k s' g + (if (match s.core c with | some t => decide (k.grp t = g) | none => false) then 1 else 0) =
+          held k s g + if (match x with | some t => decide (k.grp t = g) | none => false) then 1 else 0 := by
+      intro c x hc e
+      simpa [held, e, upd] using cnt_one (n := k.nc) (p := fun d => match s'.core d with | some t => decide (k.grp t = g) | none => false)
+        (q := fun d => match s.core d with | some t => decide (k.grp t = g) | none => false) c hc
         (by intro j hj; simp [e, upd, hj])
-      simp [e, upd, hc] at a2
-      simp [hv, h3] at a1
-      simp only [held, e, upd] at *; omega
-    have same : ∀ (t : Nat) (v : TS) (s'' : State), t < k.nt → s.st t ≠ .running → v ≠ .running → s''.core = s.core →
-        s''.st = upd s.st t v → held k s'' g = used k s'' g := by
-      intro t v s'' ht h1 h2 e e'
-      have a1 := used_upd k s s'' t v ht e' g
-      simp [h1, h2] at a1
-      simp only [held, e] at *; omega
-    cases a <;> simp only [step] at h
-    case submit t =>
-      split at h <;> simp at h; rename_i hg; subst h
-      exact same t .ready _ hg.1 (by simp [hg.2.1]) (by simp) rfl rfl
-    case dispatch c t j =>
-      split at h <;> simp at h; rename_i hg; subst h
-      have a1 := used_upd k s { s with core := upd s.core c (some t), st := upd s.st t .running, slot := upd s.slot t (newSlot k s c t j) } t .running hg.2.2.1 rfl g
-      have a2 := cnt_one (n := k.nc) (p := fun d => match (upd s.core c (some t)) d with | some t => decide (k.grp t = g) | none => false)
-        (q := fun d => match s.core d with | some t => decide (k.grp t = g) | none => false) c hg.1
-        (by intro j hj; simp [upd, hj])
-      simp [upd, hg.2.1] at a2
-      simp [hg.2.2.2.1] at a1
-      simp only [held, upd] at *; omega
-    case yield c =>
-      split at h <;> try simp at h
-      obtain ⟨_, h⟩ := h; subst h; exact off _ _ .ready _ (by assumption) (by simp) rfl rfl
-    case request c =>
-      split at h <;> try simp at h
-      obtain ⟨_, h⟩ := h; subst h; exact off _ _ .waitReply _ (by assumption) (by simp) rfl rfl
-    case reply t =>
-      split at h <;> simp at h; rename_i hv
-      have hw := (I.serve t).1 hv
-      simp only [hw, ite_true] at h; subst h
-      exact same t .ready _ (I.rng t (by simp [hw])) (by simp [hw]) (by simp) rfl rfl
-    case park c =>
-      split at h <;> try simp at h
-      obtain ⟨_, h⟩ := h
-      split at h <;> simp at h <;> subst h
-      · exact ih
-      · exact off _ _ .waitEvent _ (by assumption) (by simp) rfl rfl
-    case event t =>
-      split at h <;> try simp at h
-      split at h <;> simp at h <;> subst h
-      · rename_i hw; exact same t .ready _ (I.rng t (by simp [hw])) (by simp [hw]) (by simp) rfl rfl
-      · exact ih
-    case finish c =>
-      split at h <;> simp at h; subst h
-      exact off _ _ .done _ (by assumption) (by simp) rfl rfl
-    case cancel => simp at h; subst h; exact ih
-    case drop t =>
-      split at h <;> simp at h; rename_i hg; simp [canDrop, G.c] at hg; subst h
-      exact same t .done _ (I.rng t (by intro e; simp [e] at hg)) (by intro e; simp [e] at hg) (by simp) rfl rfl
-    case free => split at h <;> simp at h; subst h; exact ih
-    case setLimit => split at h <;> simp at h; subst h; exact ih
-    case setHold => simp at h; subst h; exact ih
+    cases moves G I h with
+    | same st core => simpa [held, used, st, core] using ih
+    | rest t v ht was hv st core _ =>
+      have := used_upd k s s' t v ht st g
+      simp [was, hv] at this; simp only [held, core] at *; omega
+    | off c t v hc hv st core =>
+      have ⟨h1, h2, h3⟩ := I.occ c t hc
+      have := used_upd k s s' t v h2 st g; have := one c none h1 core
+      simp [hc, hv, h3] at *; omega
+    | on c t j _ ok st core =>
+      have := used_upd k s s' t .running ok.2.2.1 st g; have := one c (some t) ok.1 core
+      simp [ok.2.1, ok.2.2.2.1] at *; omega
 
 /-- H. ページの割り当てを nc - 1 以下にすれば、ページが使っていないコアが必ず 1 つはある -/
 theorem spare_core {k : Cfg} (G : Good k) {n : Nat} {s : State} (r : Reach k n s) {g : Nat} (hq : k.quota g < k.nc) :
@@ -209,9 +185,6 @@ theorem sum_pos {n : Nat} {p : Nat → Nat} (h : 0 < sum n p) : ∃ i, i < n ∧
     · exact ⟨n, by omega, e⟩
     · obtain ⟨i, hi, hp⟩ := ih (by omega); exact ⟨i, by omega, hp⟩
 
-/-- 片付けの残り: 実行中 3、返事待ち 2、そのほかの途中 1 -/
-def TS.weight : TS → Nat
-  | .running => 3 | .waitReply => 2 | .ready => 1 | .waitEvent => 1 | .new => 0 | .done => 0
 def work (k : Cfg) (s : State) (g : Nat) : Nat := sum k.nt fun t => if k.grp t = g then (s.st t).weight else 0
 
 theorem work_upd (k : Cfg) (s s' : State) (t : Nat) (v : TS) (ht : t < k.nt) (h : s'.st = upd s.st t v) (g : Nat) :
@@ -231,48 +204,13 @@ theorem work_le (k : Cfg) (s s' : State) (t : Nat) (v : TS) (ht : t < k.nt) (h :
 theorem drain_mono {k : Cfg} (G : Good k) {n : Nat} {s s' : State} {a : Action} (r : Reach k n s) {g : Nat}
     (hc : s.cancel g = true) (h : step k s a = some s') : work k s' g ≤ work k s g := by
   have I := inv_reach G r
-  cases a <;> simp only [step] at h
-  case submit t =>
-    split at h <;> simp at h; rename_i hg; subst h
-    exact work_le k s _ t .ready hg.1 rfl g (by intro e; rw [e, hc] at hg; simp at hg)
-  case dispatch c t j =>
-    split at h <;> simp at h; rename_i hg; subst h
-    exact work_le k s _ t .running hg.2.2.1 rfl g (by intro e; have := hg.2.2.2.2.1; rw [e, hc] at this; simp at this)
-  case yield c =>
-    split at h <;> try simp at h
-    rename_i t hcore; obtain ⟨_, h⟩ := h; subst h; have ⟨_, ht, hs⟩ := I.occ c t hcore
-    exact work_le k s _ t .ready ht rfl g (by simp [hs, TS.weight])
-  case request c =>
-    split at h <;> try simp at h
-    rename_i t hcore; obtain ⟨_, h⟩ := h; subst h; have ⟨_, ht, hs⟩ := I.occ c t hcore
-    exact work_le k s _ t .waitReply ht rfl g (by simp [hs, TS.weight])
-  case reply t =>
-    split at h <;> simp at h; rename_i hv
-    have hw := (I.serve t).1 hv
-    simp only [hw, ite_true] at h; subst h
-    exact work_le k s _ t .ready (I.rng t (by simp [hw])) rfl g (by simp [hw, TS.weight])
-  case park c =>
-    split at h <;> try simp at h
-    rename_i t hcore; obtain ⟨_, h⟩ := h; have ⟨_, ht, hs⟩ := I.occ c t hcore
-    split at h <;> simp at h <;> subst h
-    · exact Nat.le_refl _
-    · exact work_le k s _ t .waitEvent ht rfl g (by simp [hs, TS.weight])
-  case event t =>
-    split at h <;> try simp at h
-    split at h <;> simp at h <;> subst h
-    · rename_i hw; exact work_le k s _ t .ready (I.rng t (by simp [hw])) rfl g (by simp [hw, TS.weight])
-    · exact Nat.le_refl _
-  case finish c =>
-    split at h <;> simp at h
-    rename_i t hcore; subst h; have ⟨_, ht, hs⟩ := I.occ c t hcore
-    exact work_le k s _ t .done ht rfl g (by simp [TS.weight])
-  case cancel => simp at h; subst h; exact Nat.le_refl _
-  case drop t =>
-    split at h <;> simp at h; rename_i hg; simp [canDrop, G.c] at hg; subst h
-    exact work_le k s _ t .done (I.rng t (by intro e; simp [e] at hg)) rfl g (by simp [TS.weight])
-  case free => split at h <;> simp at h; subst h; exact Nat.le_refl _
-  case setLimit => split at h <;> simp at h; subst h; exact Nat.le_refl _
-  case setHold => simp at h; subst h; exact Nat.le_refl _
+  cases moves G I h with
+  | same st _ => simp [work, st]
+  | rest t v ht _ _ st _ w => exact work_le k s _ t v ht st g fun e => w (e ▸ hc)
+  | off c t v h1 _ st _ =>
+    have ⟨_, ht, hs⟩ := I.occ c t h1
+    exact work_le k s _ t v ht st g fun _ => by rw [hs]; cases v <;> decide
+  | on c t _ _ ok st _ => exact work_le k s _ t _ ok.2.2.1 st g fun e => by have := ok.2.2.2.2.1; simp [e, hc] at this
 
 /-- K2. 残りがあれば、それを必ず減らす手が 1 つはできる: 走っている仕事が終わる、コア 0 が返事をする、待つ仕事を捨てる -/
 theorem drain_step {k : Cfg} (G : Good k) {n : Nat} {s : State} (r : Reach k n s) {g : Nat}
@@ -297,12 +235,8 @@ theorem drain_step {k : Cfg} (G : Good k) {n : Nat} {s : State} (r : Reach k n s
     have hv := (I.serve t).2 hs
     exact ⟨.reply t, { s with serving := upd s.serving t false, st := upd s.st t .ready },
       by simp only [step, hv, hs, ite_true], key _ .ready rfl (by simp [hs, TS.weight]), hc⟩
-  | ready =>
-    have hd : canDrop k s t := ⟨by rw [hg]; exact hc, Or.inl hs⟩
-    exact ⟨.drop t, { s with st := upd s.st t .done, slot := upd s.slot t none },
-      by simp only [step, hd, ite_true], key _ .done rfl (by simp [hs, TS.weight]), hc⟩
-  | waitEvent =>
-    have hd : canDrop k s t := ⟨by rw [hg]; exact hc, Or.inr (Or.inl hs)⟩
+  | ready | waitEvent =>
+    have hd : canDrop k s t := ⟨by rw [hg]; exact hc, by simp [hs]⟩
     exact ⟨.drop t, { s with st := upd s.st t .done, slot := upd s.slot t none },
       by simp only [step, hd, ite_true], key _ .done rfl (by simp [hs, TS.weight]), hc⟩
 

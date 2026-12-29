@@ -93,7 +93,7 @@ The kernel locks by masking the IRQs of core 0, so all of it stays there. Cores 
   resolve the address with `tools/symbolize.py`).
 * **Stacks**: 32 KiB for items and 8 KiB for exceptions per core, in the unused half of the boot stacks, with a canary.
 * **Users**: the camera's ISP and the HDMI shrinker. Limits: [power.md](power.md).
-* `cores` shows items, busy time and wakeups per core; `cores bench` checks results and speed on 1-4 cores; `cores load
+* `cores` shows items, busy time and wakeups per core, and who waited for one; `cores bench` checks results and speed on 1-4 cores; `cores load
   CORES S` keeps them busy to measure the current; `cores test fault|malloc|yield|hang` panics on purpose.
 * Tests: `run_all.py -k cores`, `test_smp` in the self test. On the device (run 47): started in 113 us, a hand-over
   takes about 2 us, computing is 3.98 times faster on 4 cores. Copying memory is not faster at all: one core already fills
@@ -104,13 +104,32 @@ The TypeScript compiler (`lib/tamago`) runs for seconds and cannot be cut into i
 ends; `cz_parallel_for()` shares its items among the others meanwhile. `smp.c` only has the hooks (`smp_lend.h`), which are
 empty without the flag.
 * With `CZ_WEB` or `CZ_OXIDE_WORKERS` each of the cores 1-3 can be lent, to one resident each. The Web app parses scripts on two (docs/modules/web.md, "Parsing on other cores").
-* Otherwise one at a time. A second start, or one while `power.cores` (or the power manager) allows one core only, gets
-  `-CZ_EBUSY`. The limit is not checked again: what runs may finish, and counts as one of the cores.
+* Otherwise one at a time. A start with all cores in use, or while `power.cores` (or the power manager) allows no more, gets
+  `-CZ_EBUSY`, unless its group has a queue. What runs may finish when the limit goes down, and counts as one of the cores.
 * The rules for items hold. It asks core 0 for something by `cz_res_park()`: its thread waits in `cz_res_wait()`.
 * `cz_res_signal(CANCEL)`, or a signal to the process that started it, is seen at the next `cz_res_checkpoint()`. The
   process ends only after `CZ_RES_EXITED`. Code that reaches no checkpoint cannot be stopped; the 10 s limit of items does not apply to it.
 * **Groups** (`cz_group_t`, `cz_res_start_in()`): residents that belong together have at most `quota` cores at a time, so that a program with much to compute
   leaves some for others. `cz_group_room()` says how many more could start now. Model and proofs: `formal/side`; `boot.selftest` replays its steps on it.
+* **Waiting for a core**: with `queue` in its group a start never fails for want of a core. The resident is `CZ_RES_QUEUED`, the earliest deadline (the
+  call + `grace_ms`) first, until there is a core and room in the group. The queue is looked at when something changes: a start, a core that comes back (the worker itself takes
+  the next one, also while core 0 is busy), a new limit, a cancellation. Nothing polls. With `urgent` the limit of the power manager does not hold after the deadline (one timer).
+
+  | Group | Cores | Without one |
+  |---|---|---|
+  | `web_cores`: a page's scripts and those who parse for them | 2 | never wait: core 0 does it |
+  | `ow_group`: `Worker`s of all programs | 2 | wait, 100 ms |
+  | `compiler`: TypeScript | 1 | waits, 200 ms, urgent |
+
+* **Giving way**: nobody is moved by force. A resident that can go on elsewhere asks `cz_res_wanted()` at its checkpoints: true if somebody who may have its core waits
+  past the deadline, and then to one resident only for each who waits. The scripts of a page do; `Worker`s and the compiler keep their core until they end, also while a `Worker` waits for a message.
+* The rules and what follows from them (no core stays free while somebody may have it, nobody is overtaken, how long a compile waits at most) are proved in `formal/side`, `Wait`. `boot.selftest`
+  replays its log there; `run_all.py -k cores.` has a page, two `Worker`s and a compile at once.
+* `cores` shows how long starts have waited, how far past the deadline, and how long a page kept a core without a look at who waits; `cores reset` clears it.
+  On the device (2026-12-29, docs/HW_BRINGUP.md): a page of plain script looks every 0.4 ms and makes room within 0.3 ms of the deadline. Built-in functions do not look: a page
+  that did `JSON.parse`, `replace` and sorting on large data one after the other kept its core for up to 1.6 s, and the longest run of parsing or script without a look on real sites was 0.7 s.
+  A start may be that late.
+* The compiler needs its memory at a fixed address. With a page open that uses much memory, `node` may say `fixed address unavailable`; that has nothing to do with cores.
 * **Fibers** (`include/cz/fiber.h`): a computation with a stack of its own that can pause anywhere and go on on another core, or on a thread of core 0. The Web app's scripts are one.
 * `cz_res_busy_us()` counts as load for the CPU governor (docs/modules/power.md).
 * Faults and panics take the way of the other workers. The stack is checked when it ends.

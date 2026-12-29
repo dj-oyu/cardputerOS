@@ -181,17 +181,7 @@ theorem inv_js {k : Cfg} {s : State S} {e : Dom.State S} {a : Dom.Act S} (I : In
   constructor <;> simp only [js, h1, h2, h3]
   case dr => exact I.dr.step hd
   case fl => intro h; obtain ⟨l, hl'⟩ := I.fl h; obtain ⟨t, ht⟩ := hl; exact ⟨l ++ t, by rw [ht, hl']; rfl⟩
-  case lk => intro h; exact absurd hr' h
-  case s1 => simp
-  case s2 => intro h; simp [hr'] at h
-  case s3 => simp
-  case sl => simp
-  case wr => exact I.wr
-  case gr => exact I.gr
-  case va => exact I.va
-  case rg => exact I.rg
-  case fr => exact I.fr
-  case rc => exact I.rc
+  all_goals first | (simp [hr']; done) | (cases I; assumption)
 
 theorem inv_step {k : Cfg} (G : Good k) {s s' : State S} {a : Act S} (I : Inv k s) (h : step k s a = some s') : Inv k s' := by
   have W := Weak.inv_reach (k := k.weak) rfl rfl I.wr
@@ -235,15 +225,7 @@ theorem inv_step {k : Cfg} (G : Good k) {s s' : State S} {a : Act S} (I : Inv k 
       · simp [e]
       · simp only [e, ite_false]; exact I.va j (by simp at hj; omega)
     case fl => intro _; exact ⟨l, by simp [hloc]⟩
-    case lk => intro h; exact absurd hr' h
-    case s1 => simp
-    case s2 => intro h; simp [hr'] at h
-    case s3 => simp
-    case sl => simp
-    case gr => exact I.gr
-    case rg => exact I.rg
-    case fr => exact I.fr
-    case rc => exact I.rc
+    all_goals first | (simp [*]; done) | (cases I; assumption)
   | publish =>
     simp only [step] at h; split at h <;> simp at h
     rename_i hr; obtain ⟨w, hw, rfl⟩ := h
@@ -260,16 +242,7 @@ theorem inv_step {k : Cfg} (G : Good k) {s s' : State S} {a : Act S} (I : Inv k 
       have : s.w.wr - s.w.rd < k.N := by have := W.o1; have : s.w.wr < s.w.rdSeen + k.N := cap; omega
       simp [Dom.step, abs, hl, q_len, Cfg.dom, this, q_push s.items rw1]
     case va => intro j hj; exact I.va j (by simp at hj; have := hf; grind)
-    case fl => simp
-    case lk => intro h; exact absurd hr' h
-    case s1 => simp
-    case s2 => intro h; simp [hr'] at h
-    case s3 => simp
-    case sl => simp
-    case gr => exact I.gr
-    case rg => exact I.rg
-    case fr => exact I.fr
-    case rc => exact I.rc
+    all_goals first | (simp [*]; done) | (cases I; assumption)
   | seeRd m =>
     simp only [step] at h; split at h <;> simp at h
     rename_i hr; obtain ⟨w, hw, rfl⟩ := h
@@ -295,47 +268,26 @@ theorem inv_step {k : Cfg} (G : Good k) {s s' : State S} {a : Act S} (I : Inv k 
     split at hs <;> simp at hs <;> rename_i hd <;> subst hs
     · constructor <;> simp only [G.a, ite_true]
       case gr => exact I.gr.step hs'
-      case s1 => simp
-      case s2 => intro h; simp [hr'] at h
-      case s3 => simp
-      case sl => simp
-      case wr => exact I.wr
-      case dr => exact I.dr
-      case va => exact I.va
-      case fl => exact I.fl
-      case rg => exact I.rg
-      case fr => exact I.fr
-      case rc => exact I.rc
-      case lk => simp
+      all_goals first | (simp [*]; done) | (cases I; assumption)
     · have h1 := I.s1 hk.1 (by simp [hr', TS.live]) (by simpa using hd)
       constructor <;> simp only [G.a, ite_true]
       case gr => exact I.gr.step hs'
-      case s1 => simp
       case s2 => intro _; exact ⟨h1.1, fun h => by simp [h1.2 h] at hk, by have := hk.2.2; rwa [h1.1] at this⟩
-      case s3 => simp
-      case sl => simp
-      case wr => exact I.wr
-      case dr => exact I.dr
-      case va => exact I.va
-      case fl => exact I.fl
-      case rg => exact I.rg
-      case fr => exact I.fr
-      case rc => exact I.rc
-      case lk => simp
+      all_goals first | (simp [*]; done) | (cases I; assumption)
   | seeWr n =>
     simp only [step] at h; simp at h
     obtain ⟨w, hw, rfl⟩ := h
     have hw' := hw
     simp only [Weak.step] at hw; split at hw <;> simp at hw
     subst hw
-    exact ⟨I.wr.step hw', I.gr, I.dr, I.va, I.fl, I.rg, I.fr, I.lk, I.rc, I.s1, I.s2, I.s3, I.sl⟩
+    exact { I with wr := I.wr.step hw' }
   | begin =>
     simp only [step] at h; split at h <;> simp at h
     rename_i hg; obtain ⟨w, hw, rfl⟩ := h
     have hw' := hw
     simp only [Weak.step] at hw; split at hw <;> simp at hw
     rename_i hlt; subst hw
-    refine ⟨I.wr.step hw', I.gr, ?_, I.va, I.fl, by simp, I.fr, I.lk, I.rc, I.s1, I.s2, I.s3, I.sl⟩
+    refine { I with wr := I.wr.step hw', dr := ?_, rg := by simp }
     refine I.dr.step (a := .begin) ?_
     simp [Dom.step, abs, hg, q_pop s.items (Nat.lt_of_lt_of_le hlt W.o3)]
   | apply =>
@@ -386,12 +338,8 @@ theorem inv_step {k : Cfg} (G : Good k) {s s' : State S} {a : Act S} (I : Inv k 
     case wr => exact I.wr.step hw'
     case gr => exact q1
     case dr => exact dr'
-    case va => exact I.va
-    case fl => exact I.fl
-    case rg => simp
     case fr => intro h; exact q2 _ (I.fr h)
     case lk => intro h; exact I.lk (q3 h)
-    case rc => exact I.rc
     case s1 =>
       intro h1 h2 h3
       rw [q6] at h2
@@ -401,17 +349,18 @@ theorem inv_step {k : Cfg} (G : Good k) {s s' : State S} {a : Act S} (I : Inv k 
     case s2 => intro h; exact absurd h q4
     case s3 => intro h; exact I.s3 (q5 h)
     case sl => intro h; exact absurd h q4
+    all_goals first | (simp [*]; done) | (cases I; assumption)
   | app a =>
     simp [step, Dom.step, Cfg.dom] at h; subst h
-    exact ⟨I.wr, I.gr, I.dr.step (a := .app a) (by simp [Dom.step, abs, Cfg.dom]), I.va, I.fl, I.rg, I.fr, I.lk, I.rc, I.s1, I.s2, I.s3, I.sl⟩
+    exact { I with dr := I.dr.step (a := .app a) (by simp [Dom.step, abs, Cfg.dom]) }
   | halt =>
     simp [step, Dom.step] at h; subst h
-    exact ⟨I.wr, I.gr, I.dr.step (a := .halt) (by simp [Dom.step, abs]), I.va, I.fl, I.rg, I.fr, I.lk, I.rc, I.s1, I.s2, I.s3, I.sl⟩
+    exact { I with dr := I.dr.step (a := .halt) (by simp [Dom.step, abs]) }
   | «open» =>
     simp only [step] at h; simp at h; obtain ⟨e, he, rfl⟩ := h
     simp only [Dom.step] at he; split at he <;> simp at he
     rename_i hg; subst he
-    exact ⟨I.wr, I.gr, I.dr.step (a := .open) (ite_eq_left hg), I.va, I.fl, I.rg, I.fr, I.lk, I.rc, I.s1, I.s2, I.s3, I.sl⟩
+    exact { I with dr := I.dr.step (a := .open) (ite_eq_left hg) }
   | start =>
     simp only [step] at h; split at h <;> simp at h
     rename_i hn; obtain ⟨e, he, rfl⟩ := h
@@ -433,9 +382,8 @@ theorem inv_step {k : Cfg} (G : Good k) {s s' : State S} {a : Act S} (I : Inv k 
       · simp [hn, TS.live]
       · have := Groups.cnt_zero hz.2 s.e.page (GI.rng _ hn); simpa using this
     have nr : s.g.st s.e.page ≠ .running := by intro h; simp [h, TS.live] at dead
-    refine ⟨I.wr, I.gr.step hs', I.dr.step (a := .free) (ite_eq_left hg), I.va, I.fl, I.rg, ?_, I.lk, ?_, I.s1, I.s2, I.s3, I.sl⟩
-    · intro _; simp [Groups.upd]
-    · simp [I.rc, I.lk nr]
+    exact { I with gr := I.gr.step hs', dr := I.dr.step (a := .free) (ite_eq_left hg), fr := fun _ => by simp [Groups.upd],
+                   rc := by simp [I.rc, I.lk nr] }
   | g a =>
     simp only [step] at h; split at h <;> simp at h
     rename_i ok; obtain ⟨g, hs, rfl⟩ := h

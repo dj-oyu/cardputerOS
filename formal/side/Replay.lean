@@ -1,11 +1,14 @@
 import Join
 import DomCounter
+import Wait
 /-!
 Replays what the C code did (tests/host/side, and the group trace of the kernel self test) on the proved models.
 Every line must be a step the model allows; a race, a wrong answer or a step out of turn ends with its line number.
 
   lean --run Replay.lean side N FILE       the queue between a page's scripts and core 0 (lib/web/side.c), N slots
   lean --run Replay.lean groups FILE       cores given to groups (kernel/core/resident.c)
+  lean --run Replay.lean queue FILE        starts that wait for a core (the same file; times in us); several traces, with a
+                                           line `--` after each but the last, get an answer each
 -/
 namespace Replay
 open Groups (TS)
@@ -111,7 +114,72 @@ def groupLine (g : G) (l : List String) : R G := do
   | ["exit", c] => go g (.finish ((← num c) - 1)) "exit"
   | _ => throw s!"unknown: {l}"
 
-def play {σ} (lines : Array String) (init : σ) (line : σ → List String → R σ) (tidy : σ → σ) : IO UInt32 := do
+/-- `submit TASK KIND GRACE T` (0 a page's work, 1 `Worker`, 2 a compile), `start TASK CORE T`, `exit CORE T`, `cancel TASK T`,
+    `limit N T`.  After every line but `start`, the jobs that the model has begun because of it have to follow as `start`s:
+    a core that the code forgot to give, or gave to somebody else, is found at the next line. -/
+structure Q where
+  kinds : Array Wait.Kind := #[]
+  grace : Array Nat := #[]
+  s : Wait.State := Wait.init 3
+  sure : List Nat := []          -- begun in the model and in the code
+
+def far := 1000000000000000
+def Q.cfg (q : Q) : Wait.Cfg :=
+  let kinds := q.kinds; let grace := q.grace
+  { nc := 3, nt := kinds.size, kind := fun t => kinds.getD t .page, grace := fun t => grace.getD t 0,
+    quota := fun g => if g = 0 then 3 else if g = 1 then 2 else 1, P := far, L := far }
+
+def Q.running (q : Q) : List Nat := (List.range 3).filterMap q.s.core
+
+def Q.act (q : Q) (a : Wait.Action) (why : String) : R Q :=
+  match Wait.step q.cfg q.s a with | some s => .ok { q with s } | none => .error s!"{why}: the model does not allow it"
+
+/-- To the time t in one step: until then nothing happened -/
+def Q.at (q : Q) (t : Nat) : R Q :=
+  if q.s.now < t then { q with s := { q.s with now := t - 1 } }.act .tick "time" else .ok q
+
+def Q.settled (q : Q) : R Unit :=
+  match q.running.filter (!q.sure.contains ·) with
+  | [] => .ok ()
+  | t :: _ => .error s!"task {t} should have had a core before this"
+
+def queueLine (q : Q) (l : List String) : R Q := do
+  let num (w : String) : R Nat := match w.toNat? with | some n => .ok n | none => .error s!"not a number: {w}"
+  match l with
+  | ["start", t, c, at'] =>
+    let q ← q.at (← num at'); let t ← num t; let c := (← num c) - 1
+    let q ← if q.s.st t = .home then q.act (.offer t) "start" else pure q
+    let some d := (List.range 3).find? (fun d => q.s.core d = some t) | throw s!"task {t} got a core out of turn"
+    if q.sure.contains t then throw s!"task {t} begins twice"
+    -- which of the free cores it is makes no difference
+    let other := q.s.core c
+    if d ≠ c ∧ other.any q.sure.contains then throw s!"core {c + 1} is taken"
+    let core := Groups.upd (Groups.upd q.s.core d other) c (some t)
+    let stamp := Groups.upd (Groups.upd q.s.stamp d (q.s.stamp c)) c (q.s.stamp d)
+    pure { q with s := { q.s with core, stamp }, sure := t :: q.sure }
+  | _ =>
+    q.settled
+    match l with
+    | ["submit", t, k, g, at'] =>
+      let q ← q.at (← num at'); let t ← num t
+      if t ≠ q.kinds.size then throw s!"task {t} is not the next one"
+      let kind ← match k with | "0" => pure Wait.Kind.page | "1" => pure .worker | "2" => pure .compile | _ => throw s!"kind {k}"
+      { q with kinds := q.kinds.push kind, grace := q.grace.push (← num g) }.act (.submit t) "submit"
+    | ["exit", c, at'] =>
+      let q ← q.at (← num at'); let c := (← num c) - 1
+      let gone := q.s.core c
+      let q ← q.act (.finish c) "exit"
+      pure { q with sure := q.sure.filter (some · ≠ gone) }
+    | ["cancel", t, at'] => (← q.at (← num at')).act (.cancel (← num t)) "cancel"
+    | ["limit", n, at'] => (← q.at (← num at')).act (.setLimit (← num n)) "limit"
+    | _ => throw s!"unknown: {l}"
+
+def tidyQ (q : Q) : Q :=
+  let s := q.s; let n := q.kinds.size
+  let core := tab 3 s.core; let st := tab n s.st; let due := tab n s.due; let stamp := tab 3 s.stamp; let opened := tab 3 s.opened
+  { q with s := { s with core := at' core none, st := at' st .new, due := at' due 0, stamp := at' stamp 0, opened := at' opened 0 } }
+
+def play {σ} (lines : Array String) (init : σ) (line : σ → List String → R σ) (tidy : σ → σ) (last : σ → R Unit := fun _ => .ok ()) : IO UInt32 := do
   let mut s := init
   let mut n := 0
   for l in lines do
@@ -121,8 +189,11 @@ def play {σ} (lines : Array String) (init : σ) (line : σ → List String → 
     match line s w with
     | .ok s' => s := if n % 32 = 0 then tidy s' else s'
     | .error e =>
-      IO.eprintln s!"line {n} \"{l.trimAscii}\": {e}"
+      IO.println s!"line {n} \"{l.trimAscii}\": {e}"
       return 1
+  if let .error e := last s then
+    IO.println s!"at the end: {e}"
+    return 1
   if n = 0 then
     IO.eprintln "an empty trace"
     return 1
@@ -138,4 +209,13 @@ def main (a : List String) : IO UInt32 := do
     Replay.play (← IO.FS.lines f) (Join.init Replay.T k (.r ())) (Replay.sideLine k) Replay.tidy
   | ["groups", f] =>
     Replay.play (← IO.FS.lines f) ({} : Replay.G) Replay.groupLine fun g => { g with s := Replay.tidyG Replay.nTasks g.s }
-  | _ => IO.eprintln "Replay.lean side N FILE | groups FILE"; return 2
+  | ["queue", f] =>
+    let mut rc := 0
+    let mut part := #[]
+    for l in (← IO.FS.lines f).push "--" do
+      if l ≠ "--" then part := part.push l
+      else
+        rc := max rc (← Replay.play part ({} : Replay.Q) Replay.queueLine Replay.tidyQ Replay.Q.settled)
+        part := #[]
+    return rc
+  | _ => IO.eprintln "Replay.lean side N FILE | groups FILE | queue FILE"; return 2

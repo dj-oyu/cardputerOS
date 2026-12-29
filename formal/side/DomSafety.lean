@@ -38,6 +38,14 @@ inductive Talk (s : State S) : Prop
       (t : s.told = s.actual ++ vans (S.view s.doc) ws)
   | replied (x : S.X) (h : s.phase = .replied) (p : pend s = []) (b : s.box = some x) (t : s.actual = s.told ++ [x])
 
+/-- 会話に関わる部分が同じなら、約束も同じ -/
+theorem Talk.keep {s s' : State S} (T : Talk s) (h : s'.phase = s.phase) (p : pend s' = pend s) (b : s'.box = s.box)
+    (t : s'.told = s.told) (a : s'.actual = s.actual) (d : s'.doc = s.doc) : Talk s' := by
+  cases T with
+  | idle ws h1 h2 h3 h4 => exact .idle ws (h ▸ h1) (p ▸ h2) (b ▸ h3) (by rw [t, a, d, h4])
+  | wait ws o h1 h2 h3 h4 => exact .wait ws o (h ▸ h1) (p ▸ h2) (b ▸ h3) (by rw [t, a, d, h4])
+  | replied x h1 h2 h3 h4 => exact .replied x (h ▸ h1) (p ▸ h2) (b ▸ h3) (by rw [t, a, h4])
+
 structure Inv (s : State S) : Prop where
   ser : serial S.d0 s.log = (s.doc, s.actual)
   tag : ∀ e ∈ s.log, ∀ o, e.2 = .js o → e.1 = s.ep
@@ -101,17 +109,8 @@ theorem inv_step (L : Lawful S) {k : Cfg} (G : Good k) {s s' : State S} {a : Act
     rename_i i l hloc
     obtain ⟨_, h⟩ := h
     have pe : pend s' = pend s := by subst h; simp [pend, hloc]
-    have : s'.log = s.log ∧ s'.doc = s.doc ∧ s'.actual = s.actual ∧ s'.ep = s.ep ∧ s'.page = s.page ∧ s'.live = s.live ∧
-      s'.reading = s.reading ∧ s'.freed = s.freed ∧ s'.issued = s.issued ∧ s'.sh = s.sh ∧ s'.phase = s.phase ∧
-      s'.box = s.box ∧ s'.told = s.told := by subst h; simp
-    obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13⟩ := this
-    refine ⟨by rw [h1, h2, h3]; exact ser, by rw [h1, h4]; exact tag, by omega, by rw [h4, h5, h6, h7]; exact old,
-      by rw [h6, h7, h8]; exact fr, by rw [h1, h4, h5, h9, pe]; exact ord, by rw [h2, h4, h5, h10, pe]; exact know, ?_, by rw [h1, h2, h3, h4, h5]; exact fresh⟩
-    intro e
-    cases talk (by omega) with
-    | idle ws h p b t => exact .idle ws (h11 ▸ h) (pe ▸ p) (h12 ▸ b) (by rw [h13, h3, h2]; exact t)
-    | wait ws o h p b t => exact .wait ws o (h11 ▸ h) (pe ▸ p) (h12 ▸ b) (by rw [h13, h3, h2]; exact t)
-    | replied x h p b t => exact .replied x (h11 ▸ h) (pe ▸ p) (h12 ▸ b) (by rw [h13, h3]; exact t)
+    subst h
+    exact ⟨ser, tag, le, old, fr, fun e => pe ▸ ord e, fun e => pe ▸ know e, fun e => (talk e).keep rfl pe rfl rfl rfl rfl, fresh⟩
   case take =>
     split at h <;> simp at h
     rename_i x hph hbox; subst h
@@ -129,10 +128,7 @@ theorem inv_step (L : Lawful S) {k : Cfg} (G : Good k) {s s' : State S} {a : Act
     refine ⟨ser, tag, le, fun h => ?_, fun h => ?_, ord, know, fun e => ?_, fresh⟩
     · have := (old h).1; simp [this] at hl
     · have := (fr h).1; simp [this] at hl
-    · cases talk e with
-      | idle ws h p b t => exact .idle ws h p b t
-      | wait ws o h p b t => exact .wait ws o h p b t
-      | replied x h p b t => exact .replied x h p b t
+    · exact (talk e).keep rfl rfl rfl rfl rfl rfl
   case apply =>
     split at h <;> try simp at h
     rename_i i q hq
@@ -201,11 +197,7 @@ theorem inv_step (L : Lawful S) {k : Cfg} (G : Good k) {s s' : State S} {a : Act
       | replied x h p b t => exact .replied x h p b t
   case halt =>
     simp at h; subst h
-    refine ⟨ser, tag, le, fun h => ⟨rfl, (old h).2⟩, fun h => ⟨rfl, (fr h).2⟩, ord, know, fun e => ?_, fresh⟩
-    cases talk e with
-    | idle ws h p b t => exact .idle ws h p b t
-    | wait ws o h p b t => exact .wait ws o h p b t
-    | replied x h p b t => exact .replied x h p b t
+    refine ⟨ser, tag, le, fun h => ⟨rfl, (old h).2⟩, fun h => ⟨rfl, (fr h).2⟩, ord, know, fun e => (talk e).keep rfl rfl rfl rfl rfl rfl, fresh⟩
   case «open» =>
     split at h <;> simp at h
     rename_i hg; simp [G.c] at hg; subst h
@@ -220,11 +212,7 @@ theorem inv_step (L : Lawful S) {k : Cfg} (G : Good k) {s s' : State S} {a : Act
   case free =>
     split at h <;> simp at h
     rename_i hg; simp [G.d] at hg; subst h
-    refine ⟨ser, tag, le, old, fun _ => hg, ord, know, fun e => ?_, fresh⟩
-    cases talk e with
-    | idle ws h p b t => exact .idle ws h p b t
-    | wait ws o h p b t => exact .wait ws o h p b t
-    | replied x h p b t => exact .replied x h p b t
+    refine ⟨ser, tag, le, old, fun _ => hg, ord, know, fun e => (talk e).keep rfl rfl rfl rfl rfl rfl, fresh⟩
 
 theorem inv_reach (L : Lawful S) {k : Cfg} (G : Good k) {s : State S} (r : Reach S k s) : Inv s := by
   induction r with
