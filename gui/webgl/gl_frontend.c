@@ -397,9 +397,6 @@ static bool layer_gather(cz_gl_ctx_t *, unsigned, unsigned, const u8 *, size_t);
 static void flush_stream(cz_gl_ctx_t *c)
 {
     if (!c->batch_count) return;
-#ifdef GL_NEON_TRIANGLES
-    if (c->pixel_count) pixel_drain(c);
-#endif
     unsigned count = c->batch_count;
     c->batch_int_xy = NULL;
     c->batch_count = 0;

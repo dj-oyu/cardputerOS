@@ -431,9 +431,9 @@ static int check_indexed_shader(cz_gl_ctx_t *ctx, bool refuse)
     return 0;
 }
 
-/* One initial draw, four interleaved lanes, then 1..3 trailing faces.
+/* Check draw order across repeated, collinear and off-screen faces.
  * Overwrite every client record and colour before the actual submission. */
-static int check_pixel_groups(cz_gl_ctx_t *ctx)
+static int check_pixel_draw_order(cz_gl_ctx_t *ctx)
 {
     unsigned p = glCreateProgram();
     if (!probe_stage(p, GL_VERTEX_SHADER,
@@ -476,6 +476,31 @@ static int check_pixel_groups(cz_gl_ctx_t *ctx)
         if (!out || out[4*64+4] != (n == 8 ? 31 : 0xf800) || out[4*64+20] != 0x07e0 ||
             out[4*64+36] != 0xffe0 || out[4*64+52] != 31) return 120;
     }
+    /* One indexed list with shared positions, separate colours, a
+     * duplicate, a collinear face and an unaligned final index. */
+    i32 mesh[] = {0,0, 16,0, 0,16, 16,0, 32,0, 16,16, 32,0, 48,0, 32,16};
+    u8 rgb[] = {255,0,0, 255,0,0, 255,0,0, 0,255,0, 0,255,0, 0,255,0,
+                0,0,255, 0,0,255, 0,0,255};
+    const u16 faces[] = {0,1,2, 0,0,0, 3,4,5, 0,1,4, 6,7,8};
+    _Alignas(2) u8 elements[1 + sizeof faces];
+    memcpy(elements+1, faces, sizeof faces);
+    cz_gl_begin_frame(ctx);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glVertexAttribPointer(0, 2, GL_INT, false, 8, mesh);
+    glVertexAttribPointer(1, 3, GL_UNSIGNED_BYTE, true, 3, rgb);
+    glEnableVertexAttribArray(1);
+    glDrawElements(GL_TRIANGLES, 15, GL_UNSIGNED_SHORT, elements+1);
+    glDisableVertexAttribArray(1);
+    memset(mesh, 0, sizeof mesh);
+    memset(rgb, 0, sizeof rgb);
+    memset(elements, 0, sizeof elements);
+    glVertexAttribPointer(0, 2, GL_INT, false, 8, points[5]);
+    glVertexAttrib4Nub(1, 255,255,0,255);
+    glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, idx);
+    if (cz_gl_end_frame(ctx,NULL) != 6 || glGetError()) return 121;
+    const u16 *out = cz_gl_output(ctx);
+    if (!out || out[4*64+4] != 0xf800 || out[4*64+20] != 0x07e0 ||
+        out[4*64+36] != 31 || out[4*64+52] != 0xffe0) return 122;
     glDisableVertexAttribArray(0);
     glUseProgram(0);
     glDeleteProgram(p);
@@ -608,7 +633,7 @@ static void elfgl_main(void *arg)
         ctx = cz_gl_create_layer(64,64);
         stage = ctx ? check_indexed_shader(ctx,true) : 90;
         if (!stage) stage = check_indexed_shader(ctx,false);
-        if (!stage) stage = check_pixel_groups(ctx);
+        if (!stage) stage = check_pixel_draw_order(ctx);
         if (!stage) stage = check_layer(ctx);
     }
     if (!stage && !cz_is_emulated()) {

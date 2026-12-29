@@ -695,20 +695,7 @@ at the viewport midpoint in sixteenths, biases nonzero values a quarter
 of a subpixel away from zero to tolerate clipping roundoff and adjusts
 the private matrix. For small indexed integer triangles it rejects repeated
 XY pairs and common outside planes, leaving distinct collinear points
-to rasterization. It also bounds the colour-key blit.
-
-The optional CZ_GL_NEON_TRIANGLES build on AArch64 tests groups of
-four integer triangles in a programmable pixel layer instead. Each
-eligible single-triangle append snapshots three XY pairs and the
-current color, retaining no client data beyond the checked binding.
-The initial draw uses the regular gather. Each group tests common
-outside planes and zero signed area in four NEON lanes. The area
-test applies only to coordinates in signed 16-bit range. Larger
-coordinates use normal rasterization unless trivially outside.
-Survivors are packed in call order. End of batch, layout changes on
-the next draw and capacity boundaries drain partial groups. An
-invalidated color batch also discards its pending group. The default
-build keeps the pairwise comparison and allocates no group storage. Unknown expressions and
+to rasterization. It also bounds the colour-key blit. Unknown expressions and
 perspective matrices keep conservative bounds. The projection from
 geographic coordinates into layer pixels remains with the application.
 
