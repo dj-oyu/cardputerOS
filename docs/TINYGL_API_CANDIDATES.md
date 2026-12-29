@@ -220,7 +220,9 @@ offscreen probes, with the [profile limits](modules/webgl.md) below.
   a separate patch. Full WebGL 2 conformance and three.js remain unverified.
 - C27–C29. Run `webgltest uniforms`, `samplers`, `derivatives` and `float`.
   Run `webgltest native` for QPU coverage of draw-uniform indexing,
-  derivatives, lossless nearest float sampling and integer operations.
+  derivatives, lossless nearest float sampling, integer operations,
+  per-vertex array selection and uniform volume/array slices. Use
+  `webgltest mrt` to compare four colour passes with software.
   See the module profile for scalar fallbacks.
   Sampler arrays support constant and unrolled-loop indexing.
 

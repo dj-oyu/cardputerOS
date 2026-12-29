@@ -26,7 +26,9 @@ static void es_storage(gl_texture_t *t, int target, int levels, int format, int 
             *im = (gl_image_t){.w=w, .h=h, .depth=d, .fp=fp,
                                .format=fp || base == GL_RED || base == GL_RG ? base : format == GL_RGBA8 ? GL_RGBA : GL_RGB,
                                .bytes=fp ? fp * tex_float_channels(base) : base == GL_RED ? 1 :
-                                      base == GL_RG || format == GL_RGB565 ? 2 : 4, .serial=++image_serial};
+                                      base == GL_RG || format == GL_RGB565 ? 2 : 4, .serial=image_serial + 1};
+            /* Reserve one cache identity per slice, including level zero. */
+            image_serial += d;
             im->rgba = cz_calloc((size_t)w*h*d, im->bytes);
             if (!im->rgba) {
                 tex_reset(&next);
@@ -113,7 +115,8 @@ static void es_volume(int target, int level, int internal, int x, int y, int z, 
         }
     }
     if (!sub) { tex_free_image(im); *im = next; }
-    im->serial = ++image_serial;
+    im->serial = image_serial + 1;
+    image_serial += im->depth;
 }
 
 void glTexImage3D(int target, int level, int internal, int w, int h, int d,

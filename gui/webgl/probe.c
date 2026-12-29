@@ -152,12 +152,13 @@ static int webgl_test(cz_tty_t *tty, int argc, char **argv)
         cz_tty_printf(tty, "webgltest texnative %s stage=%d\n", stage ? "FAIL" : "PASS", stage);
         return !!stage;
     }
+    bool mrt = argc == 2 && !strcmp(argv[1],"mrt");
     bool es = argc == 2 && !strcmp(argv[1],"es");
     bool budget = argc == 2 && !strcmp(argv[1],"budget");
     bool passes = argc == 2 && !strcmp(argv[1],"passes");
     bool materials = argc == 2 && !strcmp(argv[1], "materials");
     int (*probe)(cz_tty_t *) = NULL;
-    if (argc == 2 && !materials && !passes && !es && !budget) {
+    if (argc == 2 && !mrt && !materials && !passes && !es && !budget) {
         if (!strcmp(argv[1], "arrays")) probe = check_arrays;
         else if (!strcmp(argv[1], "attachments")) probe = check_attachments;
         else if (!strcmp(argv[1], "cube_map")) probe = check_cube_map;
@@ -169,15 +170,14 @@ static int webgl_test(cz_tty_t *tty, int argc, char **argv)
         else if (!strcmp(argv[1], "uniforms")) probe = probe_uniforms;
         else if (!strcmp(argv[1], "float")) probe = probe_float;
         else if (!strcmp(argv[1], "uint")) probe = probe_uint;
-        else if (!strcmp(argv[1], "mrt")) probe = probe_mrt;
         else if (!strcmp(argv[1], "formats")) probe = probe_formats;
         else if (!strcmp(argv[1], "storage")) probe = probe_storage;
         else return 2;
-    } else if (argc != 1 && !materials && !passes && !es && !budget) return 2;
+    } else if (argc != 1 && !mrt && !materials && !passes && !es && !budget) return 2;
     cz_gl_ctx_t *c = cz_gl_create(64,64);
     if (!c) return 1;
     cz_gl_begin_frame(c);
-    int stage = budget ? probe_budget(c) : es ? probe_es() : passes ? probe_passes(tty,c) : materials ? check_materials(tty, c) : probe ? probe(tty) : check_program(tty,c);
+    int stage = mrt ? probe_mrt(tty,c) : budget ? probe_budget(c) : es ? probe_es() : passes ? probe_passes(tty,c) : materials ? check_materials(tty, c) : probe ? probe(tty) : check_program(tty,c);
     int error = glGetError();
     cz_gl_destroy(c);
     cz_tty_printf(tty,"webgltest%s%s %s stage=%d error=%d\n", argc == 2 ? " " : "", argc == 2 ? argv[1] : "",

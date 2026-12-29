@@ -53,6 +53,8 @@ typedef struct {
     void          (*cube)(void *ctx, const float s[16], const float t[16], const float r[16],
                           const uint32_t p[3], uint32_t out[16]);
     void           *tmu_ctx;
+    const uint32_t *gather;
+    uint32_t gather_bus, gather_words;
     /* outputs */
     uint32_t        vpm[64][16];    /* VPM rows: the inputs, then what was written */
     int             vpm_writes;
@@ -402,6 +404,18 @@ static inline int qsim_run_perf(qsim_t *s, uint64_t max_instructions, qperf_t *p
             if (qsim_cond(cond, 0, 0) < 0)
                 QSIM_FAIL("pc %u: condition %u not modelled", pc, cond);
             const int to_a = pipe == 0 ? !ws : ws;
+            if (waddr == 56u && !tmu_t && s->gather) {
+                if (cond != 1u || tmu_due >= 2 || pipe)
+                    QSIM_FAIL("pc %u: invalid direct TMU read", pc);
+                uint32_t *result = tmu_out[(tmu_head + tmu_due++) & 1];
+                for (int l = 0; l < 16; ++l) {
+                    uint32_t off = res[l].u - s->gather_bus;
+                    if ((off & 3u) || off / 4u >= s->gather_words)
+                        QSIM_FAIL("pc %u: direct TMU read outside uniform storage", pc);
+                    result[l] = s->gather[off / 4u];
+                }
+                continue;
+            }
             if (waddr >= 56u && waddr <= 58u) { /* TMU0 (R), T, S */
                 if (cond != 1u || now < unif_ready || unif_pos >= s->unif_words ||
                     ((waddr == 58u || tmu_t >= 2) ? !s->cube : !s->tmu))

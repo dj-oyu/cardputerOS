@@ -226,20 +226,67 @@ static void unsigned_words(void)
     sl_free(p);
 
     s = (sl_stage_t){0};
-    p = compile("#version 300 es\nprecision highp float;uniform uint x;out vec4 color;"
-                "void main(){color=vec4(uintBitsToFloat(x/3u));}", &s);
+    p = compile("#version 300 es\nprecision highp float;uniform uint x,y;out vec4 color;"
+                "void main(){color=vec4(uintBitsToFloat(x/y));}", &s);
     assert(!sl_native_fragment(p, &s, NULL, &n));
     sl_free(p);
 }
 
+static void unsigned_math(void)
+{
+    sl_stage_t stage = {0};
+    sl_native_t native = {0};
+    sl_prog_t *probe = compile(
+        "#version 300 es\nprecision highp float;precision highp int;uniform uint seed;out vec4 color;"
+        "void main(){uint q=seed/3u;uint r=seed%7u;uint p=seed*seed;"
+        "color=vec4(float(q==0x55555555u),float(r==3u),float(p==1u && q<seed),1.);}", &stage);
+    assert(sl_native_fragment(probe, &stage, NULL, &native) && native.fs.count == 1);
+    const u32 seed = 0xffffffffu;
+    qsim_t sim = {.unif=&seed};
+    run(&sim, &native);
+    for (int i=0; i<16; ++i) assert(sim.color[i] == 0xffffffffu);
+    printf("uint arithmetic: %u words\n", native.fs.words);
+    sl_free(probe);
+
+    static const u32 divisors[] = {1, 2, 3, 7, 13, 65535, 65536, 0x80000001u, 0xffffffffu};
+    u32 x = 0xffffffffu;
+    for (u32 i = 0; i < sizeof(divisors)/sizeof(*divisors); ++i) {
+        u32 d = divisors[i];
+        char src[512];
+        snprintf(src, sizeof(src),
+            "#version 300 es\nprecision highp float;precision highp int;"
+            "uniform uint x,y,product,quotient,rest;out vec4 color;"
+            "void main(){color=vec4(float(x*y==product),float(x/%uu==quotient),"
+            "float(x%%%uu==rest),float(x<y));}", d, d);
+        sl_stage_t s = {0};
+        sl_native_t n = {0};
+        sl_prog_t *p = compile(src, &s);
+        assert(sl_native_fragment(p,&s,NULL,&n) && n.fs.count == 5);
+        for (int j=0; j<128; ++j) {
+            u32 y = x * 1664525u + 1013904223u;
+            u32 v[] = {x,y,x*y,x/d,x%d}, words[5];
+            for (int k=0; k<5; ++k) words[k] = v[n.fs.input[k]];
+            qsim_t q = {.unif=words};
+            run(&q, &n);
+            for (int l=0; l<16; ++l) assert(q.color[l] == (x<y ? 0xffffffffu : 0xffffffu));
+            x = y;
+        }
+        sl_free(p);
+    }
+}
+
+#include "volume.inc"
+
 int main(void)
 {
+    volume();
     arithmetic();
     cube_lookup();
     materials();
     bench_cases();
     derivatives();
     unsigned_words();
+    unsigned_math();
     sl_native_t n = {.vary = 4};
     sl_stage_t s = {0};
     sl_prog_t *p = compile(

@@ -3,12 +3,13 @@
 #include "native_probe.h"
 #include <cz/board.h>
 
-enum { BENCH_DERIV = 4, BENCH_HALF, BENCH_FLOAT, BENCH_UINT, BENCH_BANK, BENCH_COUNT };
+enum { BENCH_DERIV = 4, BENCH_HALF, BENCH_FLOAT, BENCH_UINT, BENCH_BANK,
+       BENCH_VOLUME, BENCH_ARRAY, BENCH_GATHER, BENCH_MATH, BENCH_COUNT };
 
 static int native_case(cz_tty_t *tty, cz_gl_ctx_t *c, unsigned which, u16 *ref)
 {
     static const char *names[] = {"flat","gradient","texture","discard",
-                                  "deriv","half","float","uint","bank"};
+                                  "deriv","half","float","uint","bank","volume","array","gather","math"};
     const char *vs =
         "attribute vec2 pos;attribute vec2 tex;attribute vec4 tint;"
         "uniform mat4 mvp; varying vec2 uv; varying vec3 rgb;"
@@ -24,13 +25,18 @@ static int native_case(cz_tty_t *tty, cz_gl_ctx_t *c, unsigned which, u16 *ref)
         "void main(){uint k=((seed>>31u)<<23u);"
         "color=vec4(uintBitsToFloat(0x3f000000u|k),uintBitsToFloat((seed+1u)^0x3f800000u),"
         "uintBitsToFloat((seed-0xc07fffffu)&0x7fffffffu),1.);}",
-        "void main(){gl_FragColor=vec4(rgb,1.);}"
+        "void main(){gl_FragColor=vec4(rgb,1.);}",
+        "void main(){color=texture(atlas,vec3(uv,layer));}",
+        "void main(){color=texture(atlas,vec3(uv,layer));}",
+        "void main(){gl_FragColor=vec4(rgb,1.);}",
+        "void main(){uint q=seed/3u;uint r=seed%7u;uint p=seed*seed;"
+        "color=vec4(float(q==0x55555555u),float(r==3u),float(p==1u && q<seed),1.);}"
     };
     const char *fs[] = {"precision mediump float;varying vec3 rgb;varying vec2 uv;"
                         "uniform float gain;uniform sampler2D atlas;",frag[which]};
     if (which == BENCH_DERIV)
         fs[0] = "#extension GL_OES_standard_derivatives : enable\nprecision highp float; varying vec2 uv;";
-    if (which == BENCH_UINT) {
+    if (which == BENCH_UINT || which == BENCH_MATH) {
         vs = "#version 300 es\nin vec2 pos;uniform mat4 mvp;"
              "void main(){gl_Position=mvp*vec4(pos,0.,1.);}";
         fs[0] = "#version 300 es\nprecision highp float;precision highp int;uniform uint seed;out vec4 color;";
@@ -39,6 +45,21 @@ static int native_case(cz_tty_t *tty, cz_gl_ctx_t *c, unsigned which, u16 *ref)
         fs[0] = "precision mediump float;varying vec3 rgb;";
         vs = "attribute vec2 pos;uniform vec4 bank[127];uniform int which;varying vec3 rgb;"
              "void main(){gl_Position=vec4(pos*.75,0.,1.);rgb=bank[which].rgb;}";
+    }
+    bool volume = which == BENCH_VOLUME || which == BENCH_ARRAY;
+    if (volume) {
+        vs = "#version 300 es\nin vec2 pos;in vec2 tex;out vec2 uv;"
+             "void main(){gl_Position=vec4(pos*.75,0.,1.);uv=tex;}";
+        fs[0] = which == BENCH_VOLUME ?
+            "#version 300 es\nprecision highp float;in vec2 uv;uniform highp sampler3D atlas;"
+            "uniform float layer;out vec4 color;" :
+            "#version 300 es\nprecision highp float;in vec2 uv;uniform highp sampler2DArray atlas;"
+            "uniform float layer;out vec4 color;";
+    }
+    if (which == BENCH_GATHER) {
+        fs[0] = "precision mediump float;varying vec3 rgb;";
+        vs = "attribute vec2 pos;attribute vec2 tex;uniform vec4 bank[128];varying vec3 rgb;"
+             "void main(){gl_Position=vec4(pos*.75,0.,1.);rgb=bank[int(tex.x*127.)].rgb;}";
     }
     u64 t = cz_time_us();
     unsigned p = glCreateProgram();
@@ -66,10 +87,16 @@ static int native_case(cz_tty_t *tty, cz_gl_ctx_t *c, unsigned which, u16 *ref)
         glUniform4f(glGetUniformLocation(p,"bank[126]"),1,0,1,1);
         glUniform4f(glGetUniformLocation(p,"bank[32]"),0,1,0,1);
     }
-    static const float data[][8] = {
+    if (which == BENCH_MATH) glUniform1ui(glGetUniformLocation(p,"seed"),0xffffffffu);
+    float data[][8] = {
         {-1,-1,0,0, 1,0,0,1}, {1,-1,1,0, 0,1,0,1}, {1,1,1,1, 0,0,1,1},
         {-1,-1,0,0, 1,0,0,1}, {1,1,1,1, 0,0,1,1}, {-1,1,0,1, 0,1,0,1}
     };
+    if (which == BENCH_GATHER) {
+        glUniform4f(glGetUniformLocation(p,"bank[0]"),1,0,1,1);
+        glUniform4f(glGetUniformLocation(p,"bank[127]"),0,1,0,1);
+        for (unsigned i = 0; i < 6; ++i) data[i][2] = i < 3 ? 0.f : 1.f;
+    }
     unsigned id, texture;
     glGenBuffers(1,&id);
     glBindBuffer(GL_ARRAY_BUFFER,id);
@@ -79,9 +106,18 @@ static int native_case(cz_tty_t *tty, cz_gl_ctx_t *c, unsigned which, u16 *ref)
         glEnableVertexAttribArray(j);
     }
     glGenTextures(1,&texture);
-    glBindTexture(GL_TEXTURE_2D,texture);
+    int target = which == BENCH_VOLUME ? GL_TEXTURE_3D :
+                 which == BENCH_ARRAY ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D;
+    glBindTexture(target,texture);
     const u8 pixels[] = {255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,255,255};
-    if (which == BENCH_HALF || which == BENCH_FLOAT) {
+    if (volume) {
+        u8 layers[32];
+        for (int i=0; i<4; ++i) {
+            memcpy(layers+4*i,pixels,4);
+            memcpy(layers+16+4*i,pixels+4,4);
+        }
+        glTexImage3D(target,0,GL_RGBA8,2,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,layers);
+    } else if (which == BENCH_HALF || which == BENCH_FLOAT) {
         u16 half[16];
         float fp[16];
         for (int i=0; i<16; ++i) {
@@ -92,8 +128,8 @@ static int native_case(cz_tty_t *tty, cz_gl_ctx_t *c, unsigned which, u16 *ref)
         glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,2,2,0,GL_RGBA,h ? GL_HALF_FLOAT_OES : GL_FLOAT,
                      h ? (const void *)half : (const void *)fp);
     } else glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glDisable(GL_CULL_FACE);
     if (which >= 2) glEnable(GL_DEPTH_TEST);
     else glDisable(GL_DEPTH_TEST);
@@ -108,6 +144,8 @@ static int native_case(cz_tty_t *tty, cz_gl_ctx_t *c, unsigned which, u16 *ref)
             glUniform1i(glGetUniformLocation(p,"which"),run % 2 ? 32 : 126);
         if (which == BENCH_UINT)
             glUniform1ui(glGetUniformLocation(p,"seed"),run % 2 ? 0xc07fffffu : 0xffffffffu);
+        if (volume) glUniform1f(glGetUniformLocation(p,"layer"),which == BENCH_VOLUME ?
+                                (run % 2 ? .25f : .75f) : (run % 2 ? 0.f : 1.f));
         for (int path = 0; path < 2; path++) {
             cz_gl_begin_frame(c);
             cz_webgl_probe_native(c, !path);
@@ -136,6 +174,10 @@ static int native_case(cz_tty_t *tty, cz_gl_ctx_t *c, unsigned which, u16 *ref)
                 if (out[0] || !out[(H/2)*W+W*2/3]) return 4;
                 if (which == BENCH_BANK && out[(H/2)*W+W*2/3] != (run % 2 ? 0x07e0 : 0xf81f)) return 5;
                 if (which == BENCH_UINT && out[(H/2)*W+W*2/3] != (run % 2 ? 0xf800 : 0xffff)) return 6;
+                if (volume && out[(H/2)*W+W*2/3] != (run % 2 ? 0xf800 : 0x07e0)) return 7;
+                if (which == BENCH_MATH && out[(H/2)*W+W*2/3] != 0xffff) return 8;
+                if (which == BENCH_GATHER && (out[(H/2)*W+W/3] != 0x07e0 ||
+                    out[(H/2)*W+W*2/3] != 0xf81f)) return 9;
                 memcpy(ref,out,W*H*2);
             } else {
                 sample = out[(H/2)*W+W*2/3];

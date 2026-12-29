@@ -6,6 +6,7 @@
 #include <cz/mem.h>
 #include <cz/v3d.h>
 #include <string.h>
+#include "shader_uint.inc"
 
 enum { ATTRS = 8, VARYINGS = 8, MAX_VALUES = 4096 };
 
@@ -13,6 +14,7 @@ typedef struct {
     u16 last;                 /* one-based final use, 0 when not needed */
     u16 def;                  /* one-based defining instruction */
     u8 reg, pick;
+    u16 gather; /* selector SSA index + 1, or zero */
 } value_t;
 
 static const sl_ins_t *definition(const sl_prog_t *p, const value_t *v, i32 id)
@@ -22,9 +24,9 @@ static const sl_ins_t *definition(const sl_prog_t *p, const value_t *v, i32 id)
 }
 
 /* element() lowers a dynamic read into one equality/select chain per
- * component. Recognize only a complete, contiguous chain with a uniform
- * selector. Vertex-dependent selectors must stay in the original IR. */
-static bool indexed(const sl_prog_t *p, const value_t *v, const sl_ins_t *op, sl_native_pick_t *pick)
+ * component. Recognize only a complete, contiguous chain using one
+ * selector. Uniform selection is resolved once per submission. */
+static bool indexed(const sl_prog_t *p, const value_t *v, const sl_ins_t *op, sl_native_pick_t *pick, u16 *gather)
 {
     unsigned n = 0, stride = 0, last = 0, selector = 0;
     while (op && op->op == SL_SEL && op->cc == SL_ZS) {
@@ -33,17 +35,17 @@ static bool indexed(const sl_prog_t *p, const value_t *v, const sl_ins_t *op, sl
         if (!src || src->op != SL_UNIF || (u32)src->a >= p->uniforms ||
             !cond || cond->op != SL_FSUB || cond->b >= 0 || (u32)~cond->b >= p->nk) return false;
         const sl_ins_t *index = definition(p, v, cond->a);
-        if (!index || index->op != SL_UNIF || (u32)index->a >= p->uniforms) return false;
+        if (!index) return false;
         union { u32 bits; float value; } k = { .bits = p->k[~cond->b] };
         if (!n) {
             if (!(k.value >= 2.f && k.value < (float)p->uniforms)) return false;
             n = (unsigned)k.value + 1;
-            selector = index->a;
+            selector = cond->a;
             pick->elements = n;
         } else {
             if ((unsigned)src->a >= last) return false;
             if (!stride) stride = last - src->a;
-            if (last - src->a != stride || (unsigned)index->a != selector) return false;
+            if (last - src->a != stride || (unsigned)cond->a != selector) return false;
         }
         if (--n == 0 || k.value != (float)n) return false;
         last = src->a;
@@ -52,9 +54,46 @@ static bool indexed(const sl_prog_t *p, const value_t *v, const sl_ins_t *op, sl
     if (!op || n != 1 || op->op != SL_UNIF || (u32)op->a >= p->uniforms ||
         !stride || (u32)op->a + stride != last) return false;
     pick->base = op->a;
-    pick->selector = selector;
+    const sl_ins_t *idx = definition(p, v, selector);
+    if (idx->op == SL_UNIF) {
+        if ((u32)idx->a >= p->uniforms) return false;
+        pick->selector = idx->a;
+    } else {
+        *gather = selector + 1;
+        pick->selector = 0;
+    }
     pick->stride = stride;
     return true;
+}
+
+/* Direct TMU reads add the uniform bus base to a byte offset. Compute
+ * offsets entirely in registers. Even an arbitrary FTOI result is masked
+ * to nine bits, then range checked against the compile-time array length.
+ * The equality chain defaults to element zero on invalid indices. */
+static void gather_word(qpu_asm_t *a, const sl_native_pick_t *pick, int selector, int dst)
+{
+    QX_A(FTOI, QR_R0, selector, selector);
+    QX_LDU(QR_R1, SL_VERTEX_UNIFORMS - 1);
+    QX_A(AND, QR_R0, QR_R0, QR_R1);
+    QX_LDU(QR_R1, pick->elements);
+    QX_FLAGS(SUB, QR_R0, QR_R1);
+    qx_mov(a, QPU_COND_NC, QR_R0, QX_SIMM(0));
+    QX_A(ITOF, QR_R1, QR_R0, QR_R0);
+    QX_FLAGS(FSUB, QR_R1, selector);
+    qx_mov(a, QPU_COND_ZC, QR_R0, QX_SIMM(0));
+    QX_LDU(QR_R1, 4u * pick->stride);
+    qx_alu(a, true, QPU_OP_MUL_MUL24, QPU_COND_ALWAYS, false, QR_R0, QR_R0, QR_R1);
+    v3d_qpu_msf_t t = v3d_qpu_idle_pair(QPU_SIG_NONE);
+    t.raddr_a = QPU_R_UNIF;
+    t.mux_add_a = QPU_MUX_R0;
+    t.mux_add_b = QPU_MUX_A;
+    t.op_add = QPU_OP_ADD_ADD;
+    t.cond_add = QPU_COND_ALWAYS;
+    t.waddr_add = 56; /* TMU0_S, direct mode */
+    qa_raw(a, v3d_qpu_msf(&t), -1, -1, false);
+    qa_nop(a, 10); /* LOAD_TMU0 */
+    qa_nop(a, QPU_SIG_NONE);
+    QX_MOV(dst, QR_R4);
 }
 
 /* r0..2 materialize literals. r3 handles port conflicts and r4 holds SFU
@@ -125,6 +164,8 @@ static bool expression(qpu_asm_t *a, const sl_prog_t *p, const value_t *v,
         unsigned op = s->op == SL_USUB ? QPU_OP_ADD_SUB :
                       s->op == SL_USHL ? QPU_OP_ADD_SHL : QPU_OP_ADD_SHR;
         qx_alu(a, false, op, QPU_COND_ALWAYS, false, dst, x, y);
+    } else if (s->op == SL_UMUL) {
+        qx_alu(a, true, QPU_OP_MUL_MUL24, QPU_COND_ALWAYS, false, dst, x, y);
     } else if (s->op == SL_FMUL) {
         QX_MUL(dst, x, y);
     } else if (s->op >= SL_RCP && s->op <= SL_LOG2) {
@@ -188,7 +229,8 @@ static bool build(const sl_prog_t *p, const sl_stage_t *s, value_t *v,
         if ((ins->op >= SL_LOOP && ins->op <= SL_ENDSKIP) || (u32)ins->d >= p->nv) return false;
         if (!v[ins->d].last) continue;
         if (p->uniforms > SL_MAX_UNIFORMS && ins->op == SL_SEL &&
-            picks < SL_NATIVE_PICKS && indexed(p, v, ins, &out->pick[picks])) {
+            picks < SL_NATIVE_PICKS && indexed(p, v, ins, &out->pick[picks], &v[ins->d].gather)) {
+            if (v[ins->d].gather && !mark(p, v, v[ins->d].gather - 1, i)) return false;
             v[ins->d].pick = ++picks;
             continue;
         }
@@ -223,8 +265,15 @@ static bool build(const sl_prog_t *p, const sl_stage_t *s, value_t *v,
         if (ins->op == SL_UNIF || result->pick) {
             if (out->count >= SL_NATIVE_INPUTS-(sprites ? 4u : 2u)) return false;
             if (!result->pick && (u32)ins->a >= p->uniforms) return false;
-            out->input[out->count++] = result->pick ? SL_NATIVE_INDEXED + result->pick - 1 : ins->a;
-            QX_MOV(reg, QX_USRC);
+            if (result->gather) {
+                int selector = v[result->gather - 1].reg;
+                if (!selector) return false;
+                out->input[out->count++] = SL_NATIVE_GATHER + result->pick - 1;
+                gather_word(a, &out->pick[result->pick - 1], selector, reg);
+            } else {
+                out->input[out->count++] = result->pick ? SL_NATIVE_INDEXED + result->pick - 1 : ins->a;
+                QX_MOV(reg, QX_USRC);
+            }
         } else if (!expression(a, p, v, ins, reg)) {
             return false;
         }
@@ -279,6 +328,10 @@ static bool build(const sl_prog_t *p, const sl_stage_t *s, value_t *v,
  * the linked shader record. Never schedule into the record directly. */
 static void pack_vertex(sl_native_code_t *out, u64 *scratch)
 {
+    /* Direct TMU_S consumes a uniform in the address instruction itself.
+     * The texture scheduler expects paired T,S writes. */
+    for (u32 i = 0; i < out->count; ++i)
+        if (out->input[i] >= SL_NATIVE_GATHER) return;
     memcpy(scratch, out->code, out->words * sizeof(*scratch));
     u32 packed = cz_v3d_pack(scratch, out->words);
     if (packed && packed < out->words) {
@@ -287,7 +340,7 @@ static void pack_vertex(sl_native_code_t *out, u64 *scratch)
     }
 }
 
-static bool vertex(const sl_prog_t *p, const sl_stage_t *s, sl_native_t *out, bool sprites)
+static bool vertex_ir(const sl_prog_t *p, const sl_stage_t *s, sl_native_t *out, bool sprites)
 {
     if (!p || !s || !out || !s->vertex || p->uniforms > SL_VERTEX_UNIFORMS || s->attr_slots > ATTRS ||
         s->vary_slots > VARYINGS || p->nv > MAX_VALUES || p->nraw > MAX_VALUES) return false;
@@ -309,6 +362,16 @@ static bool vertex(const sl_prog_t *p, const sl_stage_t *s, sl_native_t *out, bo
             cz_free(scratch);
         }
     }
+    return ok;
+}
+
+static bool vertex(const sl_prog_t *p, const sl_stage_t *s, sl_native_t *out, bool sprites)
+{
+    if (!p || !s || !s->integer_ops) return vertex_ir(p, s, out, sprites);
+    sl_prog_t lowered;
+    if (!sl_uint_lower(p, &lowered)) return false;
+    bool ok = vertex_ir(&lowered, s, out, sprites);
+    sl_uint_done(&lowered);
     return ok;
 }
 

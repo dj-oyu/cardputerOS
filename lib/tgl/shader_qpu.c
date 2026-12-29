@@ -415,6 +415,11 @@ static void emit(qc_t *q, qpu_asm_t *a, bool conditional)
             qa_raw(a, v3d_qpu_pack_lane(QPU_MUX_R3, 3), -1, -1, false);
             alpha = true;
             break;
+        case SL_UMUL: { /* shader_uint.inc supplies 16-bit limbs */
+            const int x = source(q, a, s->a), y = source(q, a, s->b);
+            qx_alu(a, true, QPU_OP_MUL_MUL24, QPU_COND_ALWAYS, false, to, x, y);
+            break;
+        }
         case SL_FMUL: { const int x = source(q, a, s->a), y = source(q, a, s->b); qx_alu(a, true, QPU_OP_MUL_FMUL, QPU_COND_ALWAYS, false, to, x, y); break; }
         case SL_SEL:
             if (to == QR_NOP) break;

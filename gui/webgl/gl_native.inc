@@ -41,6 +41,35 @@ static const u8 *native_image(void *object, unsigned face, unsigned level, u64 *
     return tex_native_pixels(im);
 }
 
+/* VC4 stores one colour plane per pass. Retarget the final RGBA roots
+ * in a private IR copy. Keep the shared compiler cache immutable. */
+static sl_native_t *native_output(sg_binary *b, unsigned i)
+{
+    if (!i) return b->native;
+    if (b->mrt_failed & (1u << i)) return NULL;
+    if (b->mrt[i-1]) return b->mrt[i-1];
+    sl_prog_t p = *b->fs.stage->program;
+    if (p.nraw < 2 || p.nraw > SL_NATIVE_WORDS + 16) return NULL;
+    sl_native_t *n = cz_malloc(sizeof(*n));
+    p.raw = cz_malloc(p.nraw * sizeof(*p.raw));
+    if (!n || !p.raw) { cz_free(n); cz_free(p.raw); return NULL; }
+    *n = *b->native;
+    memcpy(p.raw, b->fs.stage->program->raw, p.nraw * sizeof(*p.raw));
+    const i32 *out = b->fs.stage->layout.outputs + 4*i;
+    p.raw[p.nraw-2].a = out[3];
+    p.raw[p.nraw-1].a = out[0];
+    p.raw[p.nraw-1].b = out[1];
+    p.raw[p.nraw-1].c = out[2];
+    bool ok = sl_native_fragment(&p, &b->fs.stage->layout, b->from, n);
+    cz_free(p.raw);
+    if (!ok) {
+        cz_free(n);
+        b->mrt_failed |= 1u << i;
+        return NULL;
+    }
+    return b->mrt[i-1] = n;
+}
+
 static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_t width)
 {
     cz_gl_ctx_t *c = g_ctx;
@@ -71,18 +100,29 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
             }
         }
     }
-    if (!b || c->emulated || t->fb[t->framebuffer].draw_xor || b->fs.stage->layout.color_mask > 1 ||
+    unsigned targets = tex_draw_mask(t);
+    if (!b || c->emulated || !targets || (targets & ~b->fs.stage->layout.color_mask) ||
         (!points && !b->native) || c->reference || c->failure || c->nverts ||
         /* GL quads start at the bottom, VC4 raster quads at the top. */
         (b->fs.stage->layout.derivatives && (h & 1)) ||
-        b->fs.stage->layout.volume_mask ||
-        b->fs.stage->layout.array_mask || ((im || c->rgba_default) && !c->mask[3]) ||
+        ((im || c->rgba_default) && !c->mask[3]) ||
         c->msaa4 || c->stencil || (w & 7) || w > 512 || h > 512 ||
         c->offset || write_bits(c) != 65535 || c->range[0] != 0 || c->range[1] != 1 ||
         c->viewport[0] < 0 || c->viewport[1] < 0 || c->viewport[2] <= 0 || c->viewport[3] <= 0 ||
         c->viewport[0] > w - c->viewport[2] || c->viewport[1] > h - c->viewport[3] ||
         (points ? count > c->vert_max / 6 : count % 3 || count > 65535u) ||
         submitting || (frame_owner && frame_owner != c)) return false;
+    if (targets != 1) {
+        /* No repeated depth/stencil side effects or texture feedback.
+         * Validate every pass before the first attachment is touched. */
+        if (!im || points || c->depth_test || c->blend || b->fs.stage->layout.nsampler) return false;
+        for (unsigned mask = targets; mask; mask &= mask-1) {
+            unsigned k = __builtin_ctz(mask);
+            gl_image_t *dst = tex_slot(t, t->framebuffer, k);
+            if (!dst->dma || !dst->rgba || dst->bytes != 4 || dst->fp ||
+                dst->w != w || dst->h != h || !native_output(b, k)) return false;
+        }
+    }
     int slot = c->depth_test ? texture_depth_slot(c) : -1;
     bool reload = slot >= 0 && (slot || !c->fresh_z);
     if (slot >= 0 && (!c->depth_write || (!slot && c->saved_count) ||
@@ -112,12 +152,31 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
         unsigned unit = b->units[j];
         if (unit >= TEX_UNITS) return false;
         bool cube = (b->fs.stage->layout.cube_mask >> j) & 1u;
-        unsigned name = cube ? c->texture.cube_bound[unit] : c->texture.bound[unit];
+        bool array = (b->fs.stage->layout.array_mask >> j) & 1u;
+        bool volume = (b->fs.stage->layout.volume_mask >> j) & 1u;
+        unsigned name = array ? t->array_bound[unit] : volume ? t->volume_bound[unit] :
+                        cube ? t->cube_bound[unit] : t->bound[unit];
         gl_texobj_t *tex = &c->texture.obj[name];
         const gl_sampler_t *filter = tex_sampler(&c->texture, unit, tex);
         gl_image_t *im = &tex->image[0];
         if (tex->base_level || tex->max_level < TEX_LEVELS - 1 || filter->min_lod > 0 ||
             filter->max_lod < TEX_LEVELS - 1 || filter->compare_mode != GL_NONE) return false;
+        int slice = 0;
+        if (volume || array) {
+            /* No Z filtering or mip selection. Keep CPU slice semantics and
+             * let the TMU consume the original contiguous XY image. */
+            if (!t->volume_ready[unit] || im->depth < 1 || im->fp || im->bytes != 4 ||
+                filter->min != filter->mag || (filter->min != GL_NEAREST &&
+                !(array && filter->min == GL_LINEAR))) return false;
+            unsigned selector = program->layer_selector[j];
+            u32 bits = selector ? b->values[1][selector-1] : program->layer_bits[j];
+            float z;
+            memcpy(&z, &bits, sizeof(z));
+            if (!isfinite(z)) return false;
+            float layer = array ? CZ_MIN(CZ_MAX(z,0), im->depth-1) + .5f :
+                                  tex_wrap(z, filter->wrap_r)*im->depth;
+            slice = tex_index((int)floorf(layer), im->depth, filter->wrap_r);
+        }
         if (im->fp && (filter->min != GL_NEAREST || filter->mag != GL_NEAREST)) return false;
         if (!tex_native_pixels(im) || (cube && (!tex->extra || im->w != im->h))) return false;
         unsigned min;
@@ -145,8 +204,9 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
             h = tex_half(h);
         }
         atlas[j] = (cz_v3d_batch_t){
-            .pixels = tex_native_pixels(im), .width = im->w, .height = im->h, .bytes = 4,
-            .serial = im->serial, .dirty = tex->dirty, .cube = cube, .last_level = last,
+            .pixels = tex_native_pixels(im) + (size_t)slice * im->w * im->h * 4,
+            .width = im->w, .height = im->h, .bytes = 4,
+            .serial = im->serial + slice, .dirty = tex->dirty, .cube = cube, .last_level = last,
             .object = tex, .image = native_image,
             .mode = batch_wrap(filter->wrap_s) | (batch_wrap(filter->wrap_t) << 2) |
                     (min << 4) | ((filter->mag == GL_NEAREST) << 7)
@@ -216,8 +276,6 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
     if (im) {
         surface = gl_depth_plane(w*h);
         if (!surface) return false;
-        for (int y = 0; y < h; ++y)
-            memcpy(surface + y*w, im->rgba + 4*(h-1-y)*w, 4*w);
         d.out = (u16 *)surface;
     }
     if (reload && !c->packed_z[slot]) {
@@ -227,20 +285,32 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
         }
         c->packed_z[slot] = true;
     }
-    submitting = c;
-    int rc = cz_v3d_submit_linked(&d);
-    submitting = NULL;
-    cz_waitq_wake_all(&frame_events);
-    if (im) {
-        if (!rc) {
+    int rc = 0;
+    unsigned passes = 0;
+    for (unsigned mask = targets; mask; mask &= mask-1) {
+        unsigned k = __builtin_ctz(mask);
+        if (im) {
+            im = tex_slot(t, t->framebuffer, k);
+            if (k) d.program = b->mrt[k-1];
+            for (int y = 0; y < h; ++y)
+                memcpy(surface + y*w, im->rgba + 4*(h-1-y)*w, 4*w);
+        }
+        submitting = c;
+        rc = cz_v3d_submit_linked(&d);
+        submitting = NULL;
+        cz_waitq_wake_all(&frame_events);
+        if (rc) break;
+        ++passes;
+        if (im) {
             for (int y = 0; y < h; ++y)
                 for (int x = 0; x < w; ++x)
                     tex_write(im, x, h-1-y, (u8 *)(surface + y*w + x));
             im->serial = ++image_serial;
-            t->obj[t->fb[t->framebuffer].tex].dirty.base = 0;
+            unsigned id = t->fb[t->framebuffer].slot[k].tex;
+            if (id) t->obj[id].dirty.base = 0;
         }
-        gl_depth_release(surface);
     }
+    if (surface) gl_depth_release(surface);
     c->native.error = rc;
     if (rc == -CZ_ENOSYS || rc == -CZ_ENOMEM) return false;
     if (rc < 0) {
@@ -268,7 +338,7 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
     c->submitted += count / 3;
     unsigned calls = c->draining ? c->batch_calls : 1;
     c->native.draws += calls;
-    ++c->native.submits;
+    c->native.submits += passes;
     if (stream != (const float *)c->queue) c->native.direct += calls;
     c->native.cs = program->cs.words;
     c->native.vs = program->vs.words;

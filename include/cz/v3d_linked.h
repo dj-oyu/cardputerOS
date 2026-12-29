@@ -6,6 +6,7 @@ enum { SL_NATIVE_WORDS = 512, SL_NATIVE_INPUTS = 128,
        SL_NATIVE_VERTEX_WORDS = 512, SL_NATIVE_WIDTH = SL_NATIVE_VERTEX_WORDS, SL_NATIVE_HEIGHT, SL_NATIVE_TEX0, SL_NATIVE_TEX1,
        SL_NATIVE_TEXTURES = 8, SL_NATIVE_INV_W = SL_NATIVE_TEX0 + 2 * SL_NATIVE_TEXTURES, SL_NATIVE_INV_H,
        SL_NATIVE_CUBE_STRIDE, SL_NATIVE_INDEXED, SL_NATIVE_PICKS = 8 };
+enum { SL_NATIVE_GATHER = SL_NATIVE_INDEXED + SL_NATIVE_PICKS };
 typedef struct {
     u16 base, stride, elements, selector;
 } sl_native_pick_t;
@@ -37,6 +38,10 @@ typedef struct {
     bool sprites;
     u8 attribute_words; /* packed scalar inputs, zero defaults to eight */
     u32 vary; /* actual vertex varying scalar count */
+    /* Fixed slice per sampler. A nonzero selector is one plus the FS
+     * uniform slot, otherwise layer_bits contains a binary32 literal. */
+    u32 layer_bits[SL_NATIVE_TEXTURES];
+    u8 layer_selector[SL_NATIVE_TEXTURES];
 } sl_native_t;
 typedef struct {
     const sl_native_t *program;

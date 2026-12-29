@@ -3538,3 +3538,30 @@ ZClaw 版 `7ca0e992d847326b` で 9 ケース合格。中間色を使う微分と
 es、uint、mrt、formats、storage、passes、texnative、budget、uniforms、samplers、
 derivatives、float の 12 件も合格。別途 WSL の test_chain は 12,561 件中 5 件の
 DMA リングハッシュが不一致。変更前 ed12fcb の単独ビルドでも同じ 5 件が失敗。
+
+### 2026-12-29 VC4 の層選択、頂点ごとの配列参照、整数演算と複数出力
+
+ZClaw 版 `a24477c072d85830` を USB 更新しスロット A 確定。
+同じビルドの CPU シェーダー経路と自動選択を交互に比較した。CPU 側も
+カバレッジには V3D を利用可能。各 1 組のウォームアップ後、クリアから
+完了まで 9 組の中央値。コンパイル、読み戻し、比較、LCD 転送を除く。
+
+| 試験 | CPU µs | QPU µs | CS/VS/FS 命令数 |
+|---|---:|---:|---|
+| volume | 36928 | 177 | 30/30/28 |
+| array | 36888 | 177 | 30/30/28 |
+| gather | 13976 | 172 | 30/95/22 |
+| math | 23343 | 234 | 54/53/146 |
+| MRT 4 面 | 15544 | 7176 | 1 描画につき 4 パス |
+
+- `webgltest native` は 128×96 の 13 ケース合格。各 draws=direct=10。
+  新規 4 ケースは diff=bad=zbad=0。既存 gradient のみ許容範囲内の差。
+  volume と array は 2×2×2 RGBA8 を最近傍で読み、uniform で赤と緑を切り替えた。
+  gather は頂点属性から vec4[128] の 0 番と 127 番を選び、三角形ごとに色を変更。
+  リンクに 12,093 µs。math は uint の積、3 での除算、7 での剰余、比較。
+- `webgltest mrt` は 64×64 RGBA8 の 4 面に深度・ステンシル・合成なしで描画。
+  draws=10、submits=40、全 40 面の読み戻しが CPU と一致。時間に面ごとの
+  行反転と書き戻しを含む。疎なクリアと別の読み出し元からの blit も合格。
+- es、uint、formats、storage、passes、texnative、budget、uniforms、samplers、
+  derivatives、float、attachments、instances、cube_map、coverage、rgba も合格。
+  ブラウザのページ全体や実際のアプリの速度は未計測。

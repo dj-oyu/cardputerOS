@@ -39,6 +39,10 @@ static void exercise(const char *src)
     if (s.integer_ops) u[0] = 0x80000001u;
     for (int l = 0; l < 16; l++)
         for (int j = 0; j < 8; j++) verts[l][j] = ((l + 3*j) % 16 - 8) / 16.f;
+    if (strstr(src, "int(idx)")) {
+        static const float indices[] = {-1, 0, 1, 2, 127, 126, 128, 129, 511, 512, 513, -64, 64, 4, 63, 85};
+        for (int l = 0; l < 16; ++l) verts[l][2] = indices[l];
+    }
     sl_eval_t arg = {.uniforms = u, .scratch = calloc(p->nv + 1, sizeof(u32))};
     for (int cs = 0; cs <= 1; cs++) {
         sl_native_code_t *stage = cs ? &native.cs : &native.vs;
@@ -55,6 +59,11 @@ static void exercise(const char *src)
         u32 stream[SL_NATIVE_INPUTS] = {0};
         for (u32 i = 0; i < stage->count; i++) {
             u32 t = stage->input[i];
+            if (t >= SL_NATIVE_GATHER) {
+                assert(t < SL_NATIVE_GATHER + SL_NATIVE_PICKS);
+                stream[i] = 0x100000u + 4 * stage->pick[t - SL_NATIVE_GATHER].base;
+                continue;
+            }
             if (t >= SL_NATIVE_INDEXED) {
                 assert(t < SL_NATIVE_INDEXED + SL_NATIVE_PICKS);
                 const sl_native_pick_t *pick = &stage->pick[t - SL_NATIVE_INDEXED];
@@ -65,7 +74,7 @@ static void exercise(const char *src)
             assert(t < p->uniforms || t == SL_NATIVE_WIDTH || t == SL_NATIVE_HEIGHT);
             stream[i] = t == SL_NATIVE_WIDTH ? bits(320) : t == SL_NATIVE_HEIGHT ? bits(170) : u[t];
         }
-        qsim_t q = {.code = stage->code, .words = stage->words, .unif = stream, .unif_words = stage->count};
+        qsim_t q = {.gather=u, .gather_bus=0x100000, .gather_words=p->uniforms, .code = stage->code, .words = stage->words, .unif = stream, .unif_words = stage->count};
         for (int l = 0; l < 16; l++)
             for (int j = 0; j < 8; j++) q.vpm[j][l] = bits(verts[l][j]);
         int result = qsim_run(&q, 2000);
@@ -142,11 +151,11 @@ static void rejected(void)
     assert(p && s.attr_slots == 9 && !sl_native_vertex(p, &s, &native));
     sl_free(p);
 
-    /* Per-vertex indexing cannot be resolved by a draw-uniform selector. */
+    /* The compiler can gather for both binner and renderer. */
     src = "attribute float i; uniform vec4 a[128];void main(){gl_Position=a[int(i)];}";
     p = sl_compile_stage(src, strlen(src), &err, &s);
-    assert(p && p->uniforms == 512 && !sl_native_vertex(p, &s, &native) &&
-           !sl_native_sprite(p, &s, &native));
+    assert(p && p->uniforms == 512 && sl_native_vertex(p, &s, &native) &&
+           sl_native_sprite(p, &s, &native));
     sl_free(p);
 
     /* A straight-line dependency chain whose code would overflow the
@@ -181,6 +190,15 @@ int main(void)
              "void main(){gl_Position=vec4(p,0.,1.);"
              "c=vec4(uintBitsToFloat(((x>>31u)<<23u)+0x3f000000u),"
              "uintBitsToFloat(((x-1u)&0x80000000u)^0xbf800000u),0.,1.);}");
+    exercise("attribute vec2 p;attribute float idx;uniform vec4 a[128];varying vec4 c;"
+             "void main(){gl_Position=vec4(p,0.,1.);c=a[int(idx)];}");
+    exercise("attribute vec2 p;attribute float idx;uniform vec4 a[127];varying vec4 c;"
+             "void main(){gl_Position=vec4(p,0.,1.);c=a[int(idx)];}");
+    exercise("attribute vec2 pos;attribute vec2 tex;uniform vec4 bank[128];varying vec3 rgb;"
+             "void main(){gl_Position=vec4(pos*.75,0.,1.);rgb=bank[int(tex.x*127.)].rgb;}");
+    exercise("#version 300 es\nin vec2 p;uniform uint x;out vec4 c;"
+             "void main(){gl_Position=vec4(p,0.,1.);"
+             "c=vec4(uintBitsToFloat(x*3u),uintBitsToFloat(x/3u),uintBitsToFloat(x%3u),1.);}");
     sprites();
     rejected();
     puts("Linked QPU coordinate and vertex programs match the scalar IR in all 16 lanes");

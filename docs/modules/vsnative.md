@@ -12,6 +12,10 @@ at 512. A recognized array selection with a draw-wide uniform index uses
 one input token per live result component. The driver resolves the index
 at submission and checks the whole range before reading. A changed index
 does not require another link. ELF keeps its separate 64-word validation.
+For selectors that vary by vertex, a bounded TMU0 direct load reads the
+chosen word from the original uniform array. The QPU checks the selector
+before multiplying by the validated byte stride. Out-of-range and
+non-integral selectors keep element zero as in the original select chain.
 The host suite covers high slots, indexed selection and unsigned word
 arithmetic in addition to matrix and sprite expressions.
 

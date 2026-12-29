@@ -75,6 +75,10 @@ typedef struct {
     unsigned units[SL_STAGE_UNITS];
     u8 from[32];
     sl_native_t *native, *sprite;
+#ifndef CZ_USER_LIB
+    sl_native_t *mrt[3];
+    unsigned mrt_failed;
+#endif
     bool sprite_tried;
 #ifdef CZ_USER_LIB
     char *linked_sources; /* immutable until relink, even after shader detach */
@@ -330,6 +334,8 @@ static void sg_free_binary(sg_binary *b)
     sg_release(b->fs.stage);
 #ifdef CZ_USER_LIB
     cz_free(b->linked_sources);
+#else
+    for (int i = 0; i < 3; ++i) cz_free(b->mrt[i]);
 #endif
     cz_free(b->native);
     cz_free(b->sprite);

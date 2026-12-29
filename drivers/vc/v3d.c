@@ -851,6 +851,7 @@ static int linked_stage(const cz_v3d_linked_draw_t *d, const sl_native_code_t *s
     const u32 *values = fragment ? d->fragment_uniforms : d->vertex_uniforms;
     unsigned count = !fragment && d->vertex_uniform_count ? d->vertex_uniform_count : 64u;
     if (count > SL_NATIVE_VERTEX_WORDS) return -CZ_EINVAL;
+    bool cleaned = false;
     u32 *fifo = g_gl_unif + slot * SL_NATIVE_INPUTS;
     if (!s->words || s->words > SL_NATIVE_WORDS || s->count > SL_NATIVE_INPUTS)
         return -CZ_EINVAL;
@@ -861,6 +862,17 @@ static int linked_stage(const cz_v3d_linked_draw_t *d, const sl_native_code_t *s
         else if (!fragment && src >= SL_NATIVE_INDEXED && src < SL_NATIVE_INDEXED + SL_NATIVE_PICKS) {
             if (!cz_v3d_linked_pick(&s->pick[src - SL_NATIVE_INDEXED], values, count, &fifo[i]))
                 return -CZ_EINVAL;
+        } else if (!fragment && src >= SL_NATIVE_GATHER && src < SL_NATIVE_GATHER + SL_NATIVE_PICKS) {
+            const sl_native_pick_t *pick = &s->pick[src - SL_NATIVE_GATHER];
+            /* ELF submissions only supply the fixed 64-word stream. */
+            if (!values || count <= 64 || pick->base >= count || !pick->stride ||
+                !pick->elements || pick->elements - 1u > (count - 1u - pick->base) / pick->stride)
+                return -CZ_EINVAL;
+            if (!cleaned && v3d_cached(values)) {
+                cz_dcache_clean(values, count * sizeof(*values));
+                cleaned = true;
+            }
+            fifo[i] = V3D_BUS(values + pick->base);
         } else if (src == SL_NATIVE_WIDTH)
             fifo[i] = v3d_f32_bits((float)vw);
         else if (src == SL_NATIVE_HEIGHT)

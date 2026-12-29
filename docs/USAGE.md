@@ -2366,7 +2366,7 @@ webgltest texnative     # 300 KiB base image, six filters and cube faces
 webgltest budget        # default and raised payload limits for a 512-pixel cube
 webgltest es            # matrix attributes, uniform blocks and transform feedback
 webgltest uint          # high-bit unsigned arithmetic, UBO inputs and bit casts
-webgltest mrt           # multiple colour outputs, attachment selection and readback
+webgltest mrt           # time four colour outputs, check attachment selection and readback
 webgltest formats       # volume and array mip sampling with R8 and RG16F
 webgltest storage       # texture storage, sampler objects and draw buffers
 webgltest fast          # check automatic rectangle routing, texture edits and VBO ordering

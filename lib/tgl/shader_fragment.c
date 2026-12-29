@@ -2,12 +2,14 @@
  * output order and writes TMU coordinates in (R), T, S order. */
 #include "shader_native.h"
 #include <cz/mem.h>
+#include "shader_uint.inc"
 
 static bool fs_inputs(const sl_prog_t *p, const sl_stage_t *s, const u8 *from,
                       sl_ins_t *ins, sl_native_t *out)
 {
     sl_native_code_t *fs = &out->fs;
     const u32 vary = out->vary;
+    unsigned layers = 0;
     i32 coord[4] = {-1, -1, -1, -1};
     /* SL_VARY with no destination still consumes a scalar from the FIFO.
      * This covers VS outputs not referenced by the paired fragment shader. */
@@ -17,7 +19,7 @@ static bool fs_inputs(const sl_prog_t *p, const sl_stage_t *s, const u8 *from,
         sl_ins_t op = p->raw[i];
         /* Only admit integer operations with an exact QPU encoding. */
         if (op.op >= SL_UTOF && op.op <= SL_UMAX &&
-            op.op != SL_USUB && op.op != SL_USHL && op.op != SL_USHR) return false;
+            op.op != SL_UMUL && op.op != SL_USUB && op.op != SL_USHL && op.op != SL_USHR) return false;
         if (op.op == SL_LOD) return false;
         if (op.op == SL_VARY) {
             if ((u32)op.a < 4) coord[op.a] = op.d;
@@ -36,8 +38,35 @@ static bool fs_inputs(const sl_prog_t *p, const sl_stage_t *s, const u8 *from,
             if ((u32)op.a >= SL_MAX_UNIFORMS || fs->count >= SL_NATIVE_INPUTS) return false;
             fs->input[fs->count++] = (u16)op.a;
         } else if (op.op == SL_TEX || op.op == SL_CUBE) {
+            if (op.cc >= s->nsampler) return false;
+            const unsigned bit = 1u << op.cc;
+            if ((s->volume_mask | s->array_mask) & bit) {
+                /* Each TMU descriptor names one slice. A varying Z, or two
+                 * distinct selections on one sampler, needs scalar sampling. */
+                if (op.op != SL_CUBE) return false;
+                unsigned selector = 0, bits = 0;
+                if (op.c < 0) {
+                    if ((u32)~op.c >= p->nk) return false;
+                    bits = p->k[~op.c];
+                } else {
+                    for (u32 k = 0; k < i; ++k) {
+                        const sl_ins_t *z = p->raw + k;
+                        if (z->d != op.c) continue;
+                        if (z->op != SL_UNIF || (u32)z->a >= SL_MAX_UNIFORMS || selector) return false;
+                        selector = z->a + 1;
+                    }
+                    if (!selector) return false;
+                }
+                if ((layers & bit) && (out->layer_selector[op.cc] != selector ||
+                                      out->layer_bits[op.cc] != bits)) return false;
+                out->layer_selector[op.cc] = selector;
+                out->layer_bits[op.cc] = bits;
+                layers |= bit;
+                op.op = SL_TEX;
+                op.c = 0;
+            }
             bool cube = op.op == SL_CUBE;
-            if (op.cc >= s->nsampler || cube != !!(s->cube_mask & (1u << op.cc)) ||
+            if (cube != !!(s->cube_mask & (1u << op.cc)) ||
                 fs->count + 2u + cube > SL_NATIVE_INPUTS) return false;
             fs->input[fs->count++] = SL_NATIVE_TEX0 + 2 * op.cc;
             fs->input[fs->count++] = SL_NATIVE_TEX1 + 2 * op.cc;
@@ -55,20 +84,24 @@ static bool fs_inputs(const sl_prog_t *p, const sl_stage_t *s, const u8 *from,
     }
     for (int j = 0; j < 4; j++)
         if (coord[j] >= 0 && s->discard == coord[j]) return false;
-    return true;
+    return layers == (s->volume_mask | s->array_mask);
 }
 
-bool sl_native_fragment(const sl_prog_t *p, const sl_stage_t *s, const u8 *from, sl_native_t *out)
+static bool fs_lowered(const sl_prog_t *p, const sl_stage_t *s, const u8 *from, sl_native_t *out)
 {
     sl_native_code_t *fs = &out->fs;
     fs->words = fs->count = 0;
-    if (s->vertex || s->volume_mask || s->array_mask || out->vary > 8 || s->vary_slots > out->vary || s->nsampler > SL_NATIVE_TEXTURES ||
+    if (s->vertex || out->vary > 8 || s->vary_slots > out->vary || s->nsampler > SL_NATIVE_TEXTURES ||
         p->nraw < 2 || p->nraw > SL_NATIVE_WORDS + 16 ||
         p->raw[p->nraw - 2].op != SL_ALPHA || p->raw[p->nraw - 1].op != SL_COLOR) return false;
 
     u32 n = out->vary + p->nraw;
     unsigned cubes = 0;
-    for (u32 i = 0; i < p->nraw; ++i) cubes += p->raw[i].op == SL_CUBE;
+    for (u32 i = 0; i < p->nraw; ++i) {
+        if (p->raw[i].op != SL_CUBE) continue;
+        if (p->raw[i].cc >= s->nsampler) return false;
+        cubes += !!(s->cube_mask & (1u << p->raw[i].cc));
+    }
     if (cubes > SL_MAX_LOOKUPS) return false;
     sl_ins_t *ins = cz_malloc((n + 9 * cubes + 1) * sizeof(*ins));
     if (!ins) return false;
@@ -116,4 +149,16 @@ bool sl_native_fragment(const sl_prog_t *p, const sl_stage_t *s, const u8 *from,
     cz_free(ins);
     if (!fs->words) fs->count = 0;
     return fs->words != 0;
+}
+
+bool sl_native_fragment(const sl_prog_t *p, const sl_stage_t *s, const u8 *from, sl_native_t *out)
+{
+    sl_prog_t lowered;
+    if (!sl_uint_lower(p, &lowered)) {
+        out->fs.words = out->fs.count = 0;
+        return false;
+    }
+    bool ok = fs_lowered(&lowered, s, from, out);
+    sl_uint_done(&lowered);
+    return ok;
 }

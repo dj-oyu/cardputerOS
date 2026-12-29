@@ -56,7 +56,10 @@ fragment uniforms 64 (16 vec4). Kernel vertex programs can select from all 512
 words. The native FIFO receives only live components (128 input tokens
 including driver parameters). For large arrays, up to eight recognized
 component selections indexed by a uniform are resolved when filling the
-FIFO. This does not handle arbitrary per-vertex indexing. ELF submissions
+FIFO. For a per-vertex selector the QPU can also read a bounded
+component directly through TMU0 from the existing uniform allocation. The
+driver validates the entire range and cleans the array before submission.
+Only recognized selection chains in large arrays qualify. ELF submissions
 retain the 64-word ceiling. Use glUniform1iv for sampler2D arrays
 indexed by constants or statically unrolled loop counters. Array elements
 and single samplers share the same eight slots.
@@ -130,19 +133,29 @@ or block arrays). The software evaluator preserves all 32 bits for uint and
 uvec arithmetic, shifts, bitwise operators, division, remainder and bit
 casts. Signed int arithmetic still uses float and can round above 2^24.
 The linked QPU backends accept word addition,
-subtraction, bitwise logic, shifts and bit casts. Operations without an
-encoding, including unsigned division, keep the scalar path.
+subtraction, bitwise logic, shifts and bit casts. Straight-line programs
+can also use 32-bit products built from 16-bit partial products, unsigned
+comparisons, min/max and division or remainder by compile-time constants.
+Variable divisors and unsigned-to-float conversion retain the scalar path.
 Query std140 names, indices, offsets and strides with glGetUniformIndices,
 glGetActiveUniformsiv, glGetActiveUniformBlockiv and glGetActiveUniformBlockName.
 
 An FBO has up to four colour attachments. Use glDrawBuffers with matching
 output locations or GL_NONE, and glReadBuffer to choose the source for
-readback and blits. Multiple outputs use software with shared depth and
-stencil tests. Run `webgltest mrt`, `uint` and `es` for these cases.
+readback and blits. On VC4 a draw to multiple RGBA8 texture
+targets can issue one pass per enabled output. Additional programs are
+compiled lazily by changing the final RGBA operands on a private copy.
+This path requires triangles, no samplers, no blending and no depth or
+stencil testing. Other draws use software with shared depth and stencil
+tests. Run `webgltest mrt`, `uint` and `es` for these cases.
 Immutable 2D, cube, 3D and array storage supports R8, RG8, RGB8, RGBA8,
 RGB565 and the R, RG, RGB and RGBA variants of 16F and 32F.
 The scalar fragment backend accepts `textureLod` on these targets.
-Volume and array lookups also derive implicit LOD from neighbouring
+For a constant or uniform slice, native draws can bind the selected RGBA8
+plane directly as a 2D texture. Each slice has a separate cache identity.
+Use matching nearest filters for volumes and matching nearest or linear
+filters for arrays. Varying Z, mixed slices on one sampler and explicit
+LOD use software. Software volume and array lookups derive implicit LOD from neighbouring
 fragments. Array layer selection is discrete. Volume filtering interpolates
 between slices before blending the two mip levels. Sampler objects override
 filter, wrap and LOD clamps. Texture base and max levels limit the available
@@ -336,11 +349,12 @@ Emulator timings do not measure GPU performance.
   `python tools/webgl_sweep.py build/s1/log.txt build/s2/log.txt --out build/report`
   for two sets. The CSVs contain paired timings and the median and range
   of set medians plus pooled p10/p90.
-* `webgltest native` compares nine 128 × 96 cases. Each pair uses the
+* `webgltest native` compares thirteen 128 × 96 cases. Each pair uses the
   same program, uniforms, geometry and VBO. The reference disables the
-  native shader path but still permits hardware coverage. The five added
+  native shader path but still permits hardware coverage. The extended
   cases exercise screen gradients, lossless half and float sampling on a
-  2×2 checker, changing uint words and alternating uniform array indices.
+  2×2 checker, changing uint words, constant division, alternating uniform
+  indices, per-vertex selection and alternating volume and array slices.
   First-use texture compaction falls in the warmup. After one warmup pair the timer
   reports median microseconds for nine draws per path, from clear through
   completion. It excludes linking, comparisons and console output.
@@ -349,6 +363,10 @@ Emulator timings do not measure GPU performance.
   tolerance and `zbad` counts depth errors in every depth-enabled case.
   On hardware every optimized draw must submit all three generated stages
   and read the original interleaved VBO. QEMU exercises the reference only.
+* `webgltest mrt` compares four 64 × 64 RGBA targets after each pair of
+  draws and checks sparse clears and blits. The medians include clear and
+  completion but exclude readback. Hardware runs require 40 submissions
+  for ten accelerated draws.
 * `webgltest cube` warms up for 17 frames to fill the scheduler's bounded thread graveyard and draws 50 offscreen frames. Each frame
   creates and destroys its context. The test checks texture colors, a changing
   image checksum, heap integrity and heap/DMA usage. The raw heap delta
