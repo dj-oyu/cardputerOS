@@ -38,7 +38,7 @@ const OP_OPEN: i32 = 1
 const OP_DRAW: i32 = 2
 const OP_IMAGES: i32 = 3
 const OP_FIND: i32 = 4
-/// After scripts changed something: lays out again and reports as OP_FIND does.
+/// After scripts changed something: lays out again and reports as OP_FIND does. 1: hides the floating boxes, or shows them again.
 const OP_FRESH: i32 = 5
 /// One operation of dom.blood: its number, three numbers and the lengths of two strings.
 const OP_DOM: i32 = 6
@@ -113,6 +113,13 @@ priv struct Page {
     /// `use` elements that draw from a file, and the elements when they were last looked for.
     sprites: Vec<base.NodeId> = []
     sprites_of: u64 = 0
+    /// Key H, and the room after the page for bars of its lower edge (floats.blood).
+    hide: bool = false
+    dock: f32 = 0.0
+    /// Frames, the elements when they were last looked for, and what is painted for each (frames.blood).
+    frames: Vec<base.NodeId> = []
+    frames_of: u64 = 0
+    frame_looks: Map<u32, str> = Map.new()
     /// What is in the form controls (forms.blood).
     fields: Fields = Fields {}
 }
@@ -209,8 +216,7 @@ priv fn wants_cjk(d: dom.Document) -> bool {
     false
 }
 
-priv fn open(mut db: fonts.FontDb, mut have_cjk: bool, s: Screen) -> Page needs { Host } {
-    let bytes = fetch(LOAD_PAGE, "") ?? []
+priv fn open(bytes: Vec<u8>, mut db: fonts.FontDb, mut have_cjk: bool, s: Screen) -> Page needs { Host } {
     let live = about(ABOUT_SCRIPTS) == "1"
     let doc = html.parse(bytes, html.Options { charset: about(ABOUT_CHARSET), guess: .Web, max_nodes: MAX_NODES, scripting: live })
     doc.url = about(ABOUT_URL)
@@ -318,7 +324,7 @@ priv fn report_links(p: Page, s: Screen) needs { Host } {
 }
 
 priv fn note(mut found: Map<u32, Vec<base.Rect>>, n: base.NodeId, r: base.Rect) {
-    if n == base.NO_NODE || r.w <= 0.0 || r.h <= 0.0 { return }
+    if n == base.NO_NODE || r.w <= 0.0 || r.h <= 0.0 || r.y < FAR / 2.0 { return }
     let list = found.remove(n.ix) ?? []
     list.push(r)
     found.insert(n.ix, move list)
@@ -329,6 +335,7 @@ priv fn collect(p: Page, mut found: Map<u32, Vec<base.Rect>>) {
         let bx = p.tree.boxes[b]
         if bx.node != base.NO_NODE && !(bx.kind is .Inline | .Text) && takes_clicks(p, bx.node) &&
             p.tree.of_node[bx.node.ix] == b.to_u32() { note(mut found, bx.node, p.tree.page_rect(b.to_u32())) }
+        else if frame_shown(p, b) { note(mut found, bx.node, p.tree.page_rect(b.to_u32())) }
         if bx.lines_to <= bx.lines_from { continue }
         let at = p.tree.page_rect(b.to_u32())
         for l in bx.lines_from..bx.lines_to {
@@ -357,7 +364,9 @@ priv fn collect(p: Page, mut found: Map<u32, Vec<base.Rect>>) {
 
 priv fn tell_link(p: Page, n: base.NodeId, r: base.Rect, s: Screen) needs { Host } {
     let info = info_of(p, n)
-    if !is_link(p.doc, n) {
+    if p.doc.is_element(n, base.atom.IFRAME) {
+        let _ = Host.link(n.ix, K_FRAME, px(r.x, s), px(r.y, s), px(r.w, s), px(r.h, s), std.bytes.of_str(frame_url(p, n)))
+    } else if !is_link(p.doc, n) {
         let _ = Host.link(n.ix, info, px(r.x, s), px(r.y, s), px(r.w, s), px(r.h, s), [])
     } else if resolve(p.doc, attr(p.doc, n, base.atom.HREF)) is .Some(url) {
         let _ = Host.link(n.ix, info, px(r.x, s), px(r.y, s), px(r.w, s), px(r.h, s), std.bytes.of_str(url))
@@ -391,11 +400,12 @@ priv fn place_of(p: Page, name: str, s: Screen) -> i32 {
     -1
 }
 
-priv fn report(p: Page, s: Screen) needs { Host } {
+priv fn report(mut p: Page, s: Screen) needs { Host } {
+    settle(mut p, s)
     let t = p.doc.find(p.doc.root, base.atom.TITLE)
     let title = if t == base.NO_NODE { "" } else { p.doc.text_content(t).trim() }
     report_links(p, s)
-    let _ = Host.page(px(p.tree.page.h, s), place_of(p, about(ABOUT_FRAGMENT), s), std.bytes.of_str(title))
+    let _ = Host.page(px(p.tree.page.h + p.dock, s), place_of(p, about(ABOUT_FRAGMENT), s), std.bytes.of_str(title))
 }
 
 /// The kernel's fonts.
@@ -423,12 +433,14 @@ pub fn czweb_session(w: u32, h: u32, scale: f32) -> i32 needs { Host } {
         // Not a command: a bug in C, or its test of what a trap does. Indexing past the end traps.
         if op > OP_NEAR { arg[op.to_u64()] = 0 }
         if op == OP_OPEN {
+            // Before anything else is loaded, which would take its place in C.
+            let bytes = fetch(LOAD_PAGE, "") ?? []
             // The old page goes first: both may not fit. Its fonts go too.
             let had_fonts = false
             for p in pages { if !p.faces.is_empty() { had_fonts = true } }
             pages.clear()
             if had_fonts { db = own_fonts(); have_cjk = false }
-            pages.push(open(mut db, mut have_cjk, s))
+            pages.push(open(bytes, mut db, mut have_cjk, s))
         }
         for p in mut pages {
             if op == OP_IMAGES { if !add_images(mut p, mut db, s) { continue } }
@@ -441,8 +453,9 @@ pub fn czweb_session(w: u32, h: u32, scale: f32) -> i32 needs { Host } {
             if op == OP_DOM { dom_call(mut p, mut db, mut have_cjk, arg, s) }
             if op == OP_FRESH || op == OP_FIND || op == OP_IMAGES { p.doc.url = about(ABOUT_URL) }       // pushState
             if op == OP_FRESH || op == OP_FIND || op == OP_DRAW { let _ = freshen(mut p, mut db, mut have_cjk, s) }
+            if op == OP_FRESH && arg[0] == 1 { p.hide = !p.hide }
             if op == OP_OPEN || op == OP_IMAGES || op == OP_FIND || op == OP_FRESH || op == OP_FONTS {
-                report(p, s)
+                report(mut p, s)
                 let _ = Host.fonts(count_faces(mut p, mut db))
             }
             if op == OP_DRAW {

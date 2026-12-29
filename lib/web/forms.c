@@ -15,7 +15,7 @@
 #define MAX_CHOICES 500
 
 /* What is what, as in blood/forms.blood. */
-enum { K_NONE = 0, K_TEXT, K_AREA, K_BOX, K_RADIO, K_SELECT, K_SUBMIT, K_RESET, K_BUTTON, K_HIDDEN, K_FILE, K_RANGE, K_DATE, K_FORM, K_LINK };
+enum { K_NONE = 0, K_TEXT, K_AREA, K_BOX, K_RADIO, K_SELECT, K_SUBMIT, K_RESET, K_BUTTON, K_HIDDEN, K_FILE, K_RANGE, K_DATE, K_FORM, K_LINK, K_FRAME };
 enum { I_CHECKED = 0x100, I_READONLY = 0x400, I_MULTIPLE = 0x800, I_PASSWORD = 0x2000 };
 enum { E_INSERT = 0, E_BACK, E_DELETE, E_LEFT, E_RIGHT, E_HOME, E_END, E_UP, E_DOWN, E_ALL, E_STEP_UP, E_STEP_DOWN, E_KEEP = 256 };
 enum { R_FORM = 0, R_CONTROL, R_DEFAULT, R_NEXT, R_BEFORE };
@@ -70,7 +70,7 @@ static char *text_of(u32 op, int a, int b, int c, size_t *n, int *rc)
 static u32 kind(void) { return F.id < 0 ? K_NONE : F.info & 255; }
 int  web_form_focus(void) { return F.id; }
 bool web_form_typing(void) { return F.typing; }
-bool web_form_is_control(u32 info) { return (info & 255) != K_NONE && (info & 255) != K_LINK; }
+bool web_form_is_control(u32 info) { return (info & 255) != K_NONE && (info & 255) != K_LINK && (info & 255) != K_FRAME; }
 
 static void close_ime(void)
 {

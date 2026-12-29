@@ -29,6 +29,8 @@ adds about 7 MB to the kernel image, 4 MB of it dictionaries and tables.
 | `blood/canvas.blood` | canvas 2D: draws the list of commands of `canvas.js`; paths, inks, text, pictures |
 | `blood/sheets.blood` | style sheets with their imports, in cascade order |
 | `blood/pictures.blood` | `data:`, SVG files, pictures of styles, sprites, limits |
+| `blood/frames.blood` | `<iframe>`: a box with the name of its site, and the link to its content |
+| `blood/floats.blood` | where fixed and sticky boxes go, and key H |
 | `blood/webfonts.blood` | `@font-face`: which fonts a page wants, loading them |
 | `blood/surface.blood` | what a canvas is drawn on, and the only code that puts its pixels there |
 | `font.c` | the kernel's bitmap fonts as TrueType files for the renderer |
@@ -60,6 +62,20 @@ adds about 7 MB to the kernel image, 4 MB of it dictionaries and tables.
 **One call per browser.** Blood objects cannot be given to C, so control is turned around: the session calls
 `czweb_next()`, which waits for the app. Commands: open, draw at an offset, load the pictures, find a fragment. Scrolling only
 paints; choosing a link only copies the last picture and draws a frame on it.
+
+**Frames.** What is in an `<iframe>` is not loaded: there is one document and one set of scripts. Its place shows a light box with the host of its address (`show_frames()`
+makes the picture when the box is first painted), and `tell_link()` reports it as `K_FRAME`, which the app treats like a link: Enter or a click opens the address as an ordinary page, under
+the rules of links. The page's scripts do not hear of the click. An element without an `http(s)` address, with `srcdoc`, hidden, or under 24x12 pixels gets neither box nor link.
+Contents that the page hands to the frame with `postMessage` do not come, so such a frame opens as an empty page. Cards that name what they are about in `data-content`, as an escaped `http(s)` address (zenn.dev), show the host
+of that address and open it instead (`frame_subject()`, and `press()` in `page.js`). Scripts get no `load` event, `contentWindow` or `contentDocument`. `FRAME` and `EMBED` are not handled.
+
+**Floating boxes.** The page is one long picture and nothing follows the scrolling, so a fixed box covers what is under it where it stands, on the first 320x147 pixels. `settle()` moves such boxes after every
+layout: a sticky one stays where the text has it; one with `bottom` but no `top` (cookie notices, bars of buttons) comes after the end of the page, together with what rises above it, one under the other (`Page.dock` is the room they take);
+one placed below the screen (`bottom: -100px`, waiting to slide in) is nowhere. The others stay, as a header usually has its room and a dialog wants an answer. Key **H** (`WEB_OP_FRESH` with 1) hides every fixed box of the page and brings them
+back. `tree.pins` keeps where the layout had them, and `unsettle()` puts them back before the next one. Not seen: boxes moved off the screen by `transform`, and overlays that are `position: absolute`. A notice or a sheet that a press opens
+at the lower edge also goes to the end of the page, and scripts see it there (`getBoundingClientRect()`).
+
+When nothing is chosen, Left and Right take the first link in view that fits on the screen, or else the lowest: a higher one is often the whole page, which hears of clicks in it.
 
 **Scripts.** A page with a `<script>` or an `onclick` gets the thread `webjs` with an engine of its own. The document stays in the renderer, which
 cannot be entered while it runs, so both threads take turns: `web_engine_dom()` leaves an operation (a number, three numbers, two strings by
@@ -291,7 +307,7 @@ the time limit; the pages stay. With `web.script_seconds=60` those of blood-lang
 
 `sh tests/host/web/run.sh` (Linux x86-64): the session against `tests/host/web/site`, with a trap, and the operations of scripts (not those of canvases): the changed page has to
 look exactly like the same page parsed anew. `run_all.py -k web` with a `--web` build:
-`browse`, `answers` (redirects, 404, gzip, Shift_JIS, refusals, Esc), `heavy`, `limit` (traps), `card`; with `--oxide` too: `scripts` (a button that changes text, timers, and
+`browse`, `frames`, `floats`, `faces` (from a page with fonts of its own to the next one), `answers` (redirects, 404, gzip, Shift_JIS, refusals, Esc), `heavy`, `limit` (traps), `card`; with `--oxide` too: `scripts` (a button that changes text, timers, and
 `site/js/api.js`, which checks the document from inside), `modules` and `fetch` (`site/modules.html`, `site/fetch.html`, with a second
 server as the other site), `canvas` (`site/canvas.html` reads back what it draws, then a page that asks for minutes of drawing), `webgl` (`site/webgl.html`: 46 checks of its own pixels and answers, then 40 frames of a cube), `modlimits` and `runaway` (endless loops, memory, recursion and nodes, broken scripts, a page that its scripts empty). They use a server of their own, not the internet.
 

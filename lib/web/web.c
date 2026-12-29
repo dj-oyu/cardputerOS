@@ -358,13 +358,13 @@ static void ask_address(void)
     visit(url, true);
 }
 
-/* After a change of the page: where its links are now. */
-static void renew(void)
+/* After a change of the page: where its links are now.  1: hides what floats on it, or shows it again (blood/floats.blood). */
+static void renew(u32 floats)
 {
     int id = A.sel >= 0 ? (int)A.v->links[A.sel].id : -1;
     if (!A.v->loaded)
         return;
-    web_engine_run(WEB_OP_FRESH, 0, NULL);
+    web_engine_run(WEB_OP_FRESH, floats, NULL);
     web_engine_wait(-1);
     page_fonts();
     A.moved = true;                                  /* other pictures may be in sight */
@@ -389,7 +389,7 @@ static void near(void)
         return;
     }
     if (A.v->arrived > 1) {
-        renew();
+        renew(0);
         web_js_view(A.top, true);
         scroll_to(A.top);
     }
@@ -422,7 +422,8 @@ static void shell_saves(void)
 /* ---- links ---- */
 static bool in_view(const web_link_t *l) { return l->y + l->h > A.top && l->y < A.top + WEB_H; }
 
-/* The next link (dir 1 or -1): from the chosen one, else the first or last in view. */
+/* The next link (dir 1 or -1): from the chosen one, else the first or last in view.  Those that fit on the screen come
+ * first then, or else the lowest: a higher one often is the whole page, which hears of clicks in it, and choosing it would lead to its top. */
 static bool choose(int dir)
 {
     int n = A.v->nlinks, i;
@@ -435,8 +436,14 @@ static bool choose(int dir)
         if (i < 0 || i >= n)
             return false;
     } else {
-        for (i = dir > 0 ? 0 : n - 1; i >= 0 && i < n && !in_view(&A.v->links[i]); i += dir)
+        for (i = dir > 0 ? 0 : n - 1; i >= 0 && i < n && !(in_view(&A.v->links[i]) && A.v->links[i].h <= WEB_H); i += dir)
             ;
+        if (i < 0 || i >= n)
+            for (int k = i = dir > 0 ? 0 : n - 1; k >= 0 && k < n; k += dir)
+                if (in_view(&A.v->links[k]) && (!in_view(&A.v->links[i]) || A.v->links[k].h < A.v->links[i].h))
+                    i = k;
+        if (!in_view(&A.v->links[i]))
+            i = -1;
         if (i < 0 || i >= n)                         /* none here: the nearest that way */
             for (i = dir > 0 ? 0 : n - 1; i >= 0 && i < n; i += dir)
                 if (dir > 0 ? A.v->links[i].y >= A.top : A.v->links[i].y < A.top)
@@ -485,7 +492,7 @@ static void follow(int i)
 void web_app_draw(bool fresh)
 {
     if (fresh)
-        renew();
+        renew(0);
     draw();
 }
 
@@ -528,7 +535,7 @@ static bool look(void)
         return true;
     }
     if (n.changed & WEB_NEWS_PAGE)
-        renew();
+        renew(0);
     scroll_to(n.top >= 0 ? n.top : A.top);
     if (n.changed || n.top >= 0 || !A.v->loaded)
         draw();
@@ -607,6 +614,12 @@ static bool key(const cz_key_event_t *k)
         A.sel = -1;
         web_engine_run(WEB_OP_IMAGES, 0, NULL);
         wait_for("Loading pictures");
+        web_js_view(A.top, true);
+        scroll_to(A.top);
+        draw();
+        return true;
+    } else if (k->code == CZ_KEY_H && A.v->loaded) {
+        renew(1);
         web_js_view(A.top, true);
         scroll_to(A.top);
         draw();

@@ -20,12 +20,13 @@ priv fn save_call(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, arg: Ve
     let clip = base.Rect { x: 0.0, y: arg[2].to_f32() / scr.scale, w: scr.w / scr.scale, h: arg[3].to_f32() / scr.scale }
     let bm = paint_part(mut p, mut db, clip, scr)
     match try paint.jpeg_encode(move bm, QUALITY) {
-        .Ok(file) => answer_bytes(px(p.tree.page.h, scr), file)
+        .Ok(file) => answer_bytes(px(p.tree.page.h + p.dock, scr), file)
         .Err(_) => answer(REFUSED, "")
     }
 }
 
 priv fn paint_part(mut p: Page, mut db: fonts.FontDb, clip: base.Rect, s: Screen) -> raster.Bitmap {
+    show_frames(mut p, clip)
     let cache = paint.Cache.new()
     cache.shown = std.mem.replace(mut p.shown, Map.new())
     cache.shown_pixels = p.shown_pixels

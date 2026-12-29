@@ -8,6 +8,7 @@ import re
 import subprocess
 import threading
 import time
+import urllib.parse
 
 from czlib import test, check
 from test_net import _net_session, _wait_ip
@@ -157,6 +158,22 @@ class _Site(http.server.SimpleHTTPRequestHandler):
             self.reply(b"<!doctype html><title>Near</title><style>.a { width: 60px; height: 40px; background: url(/square.png?style) }"
                        b".n { display: none; background: url(/square.png?hidden) }</style><p>first <img src='/square.png?first'> <img src='/lost.png'></p>"
                        b"<div class=a></div><div class=n></div><p style='height: 1500px'></p><p>far <img src='/square.png?far'></p><p style='height: 900px'></p>")
+        elif p == "/faces":
+            self.reply(b"<!doctype html><title>Faces</title><style>@font-face { font-family: F; src: url(/none.ttf) } p { font-family: F }</style>"
+                       b"<p>Text in a font of its own</p><a href=/second.html>Next</a>")
+        elif p == "/floats":
+            self.reply(b"<!doctype html><title>Floats</title><body style='margin: 8px; background: #fff'><p>Text</p><div style='height: 900px'>x</div><p>End</p>"
+                       b"<div style='position: fixed; bottom: 0; left: 0; right: 0; background: #fc0'><a href=/second.html>Bar</a> with much to say about cookies</div>"
+                       b"<div style='position: fixed; inset: 0; background: #000c; color: #fff'>Dialog</div>"
+                       b"<script>addEventListener('click', () => { document.body.append('more'); console.log('BAR', document.querySelector('a').getBoundingClientRect().top > 900); })</script>")
+        elif p in ("/frames", "/frames?js"):         # with ?js: scripts, one of which adds the frame
+            subject = urllib.parse.quote(f"http://{self.headers['Host']}/index.html", safe="")
+            frame = ("<iframe src='/second.html' width=280 height=90 frameborder=0></iframe>"
+                     f"<iframe src='/card' width=280 height=90 frameborder=0 data-content='{subject}'></iframe>")
+            if "js" in self.path:
+                frame = f"""<script>for (const t of ["click", "mousedown"]) document.addEventListener(t, e => {{ console.log("HEARD", t); e.preventDefault(); }});
+                    document.body.insertAdjacentHTML("beforeend", "<div onclick=0>{frame}</div>"); console.log("READY")</script>"""
+            self.reply(f"<!doctype html><title>Frames</title><body><p>Before</p>{frame}".encode())
         elif p == "/save":
             self.reply("<title>Save: a/b 日本</title><style>.no { display: none }</style><nav><a href=/home>Home</a> <a href=/a>Menu</a></nav><main><h1>Title</h1>"
                        "<p>A <b>paragraph</b> with a <a href=second.html>link</a>, and enough prose to be what the page is about, for whoever looks for it.</p>"
@@ -373,6 +390,71 @@ def web_read(ctx):
         b.shot("after")
         check(not b.g.faulted(), f"fault: {b.g.faulted()}")
     return "text, links, scripts, no cookies, no way inwards, the app first"
+
+
+@test("frames", "web")
+def web_frames(ctx):
+    """An <iframe> is a box with the name of its site: not loaded, reached like a link, also in a
+    box higher than the screen that takes clicks, opened by Enter and by a click, with
+    scripts and without, and Esc leads back."""
+    with _Browser(ctx, "web-frames") as b:
+        for query in "", "?js":
+            b.srv.seen.clear()
+            first = b.open("/frames" + query)
+            time.sleep(1.5)                 # the one that the script adds
+            check(b.srv.seen == ["/frames" + query], f"asked for {b.srv.seen}")
+            b.key("RIGHT")
+            b.shot("frame" + query[1:])
+            m = b.key("ENTER", PAGE)
+            check("/second.html" in b.srv.seen, f"opened: {b.srv.seen}, {m.group(0)}")
+            b.shot("opened" + query[1:])
+            m0 = b.g.mark()
+            b.key("ESC", PAGE)
+            time.sleep(1.5)
+            b.g.cmd("mouse at 100 90")
+            by_click = b.do(lambda: b.g.cmd("mouse click"), PAGE)
+            check(by_click.group(1) == m.group(1) != first.group(8), f"by a click: {by_click.group(0)}")
+            b.shot("clicked" + query[1:])
+            check("HEARD" not in b.g.since(m0), "the page heard of it")
+            b.key("ESC", PAGE)              # a card with the address of what it is about
+            time.sleep(1.5)
+            b.key("END"), b.g.cmd("mouse at 100 110")
+            b.shot("card" + query[1:])
+            b.do(lambda: b.g.cmd("mouse click"), PAGE)
+            check("/index.html" in b.srv.seen and "/card" not in b.srv.seen, f"a card: {b.srv.seen}")
+    return "a box, by key and click, with and without scripts"
+
+
+@test("faces", "web")
+def web_faces(ctx):
+    """From a page with fonts of its own to another one: the fonts loaded anew must not take the place of what has come."""
+    with _Browser(ctx, "web-faces") as b:
+        b.open("/faces")
+        b.key("RIGHT")
+        m = b.key("ENTER", PAGE)
+        check("/second.html" in b.srv.seen and int(m.group(1)) > 300, f"not the page: {m.group(0)}")
+    return "the next page is that page"
+
+
+@test("floats", "web")
+def web_floats(ctx):
+    """A bar of the lower edge comes after the end of the page, also after scripts changed it; H hides a dialog and brings it back."""
+    with _Browser(ctx, "web-floats") as b:
+        m = b.open("/floats")
+        check(int(m.group(8)) > 980, f"no room for the bar: {m.group(0)}")
+        b.shot("dialog")
+        b.key("h", PAGE)
+        b.shot("hidden")
+        b.key("h", PAGE)
+        b.g.cmd("mouse at 100 90")
+        b.do(lambda: b.g.cmd("mouse click"), r"BAR true")
+        b.key("END")
+        b.shot("end")
+        b.key("LEFT")
+        b.shot("bar")
+        b.key("ENTER", PAGE)
+        check("/second.html" in b.srv.seen, f"the link in the bar: {b.srv.seen}")
+    return "a bar behind the end, a dialog hidden and shown"
 
 
 @test("browse", "web")

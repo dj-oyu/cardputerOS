@@ -211,8 +211,12 @@ Many large sites use more of a browser than there is: they are shown, but their 
 | **I** | load all pictures of the page (40 at a time); those in sight and on the next screen come by themselves, icon fonts too |
 | **S** | save the page: as Markdown (the main text or all of it) or as JPEG (the whole page or what is shown) |
 | **A** | ask ZClaw about the page (kernels with ZClaw): type a question, or nothing for a summary |
+| **H** | hide the boxes that float over the page (headers, dialogs), or show them again |
 | **R** | load the page again, asking the server whether what is kept still holds |
 | **Esc** | in a field: leave it; stop loading; else the page before, and from the first page out of the app |
+
+Pages embedded in a page (videos, maps, cards) are shown as a box with the name of their site. Choose it like a link; Enter opens what is in it as a page of its own, and Esc comes back.
+Notices and bars that a page fixes to the lower edge of the screen are at the end of the page instead, where they cover nothing.
 
 While you type, all letters go to the field. Ctrl+J turns the Japanese input method on, if the kernel has it. A list opens with Enter; Up/Down change it directly.
 Before a password goes out unencrypted, and before a form is sent a second time (R, Esc), the app asks. Files cannot be sent.

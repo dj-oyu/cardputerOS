@@ -243,6 +243,30 @@ int main(int argc, char **argv)
     int before = g_height;
     check(run(pics) == 1 && g_height > before, "a picture makes the page longer");
 
+    /* what floats: a bar below goes behind the end, what waits off the screen is nowhere, key H hides the rest */
+#define TEXT "<!doctype html><body style='margin:0'><p>Text</p><div style='height:%dpx;background:#abc'>x</div><p>End</p><div style='position:%s;bottom:0;height:20px;background:#080'></div>"
+    static const step_t plain[] = { { 1, 0, "@html", NULL, NULL }, { 2, 0, NULL, NULL, NULL }, { 2, 150, NULL, NULL, NULL }, { 0 } };
+    static const step_t bars[] = { { 1, 0, "@html", NULL, NULL }, { 2, 0, NULL, NULL, "bars" }, { 2, 150, NULL, NULL, NULL }, { 2, 1000, NULL, NULL, "bars2" }, { 0 } };
+    static const step_t over[] = { { 1, 0, "@html", NULL, NULL }, { 2, 0, NULL, NULL, "over" }, { 5, 1, NULL, NULL, NULL }, { 2, 0, NULL, NULL, NULL }, { 5, 1, NULL, NULL, NULL }, { 2, 0, NULL, NULL, NULL }, { 0 } };
+    snprintf(g_html, sizeof g_html, TEXT, 900, "static");
+    check(run(plain) == 1, "a page where nothing floats");
+    unsigned top = g_sum[0], second = g_sum[1];
+    int high = g_height;
+    snprintf(g_html, sizeof g_html, TEXT "<div style='position:fixed;bottom:0;left:0;right:0;height:300px;background:#fc0'><a href=/bar>Bar</a>"
+             "<b style='position:absolute;top:-20px;left:0;height:20px'>Balloon</b></div>"
+             "<div style='position:fixed;bottom:-150px;height:100px;width:99px;background:red'><a href=/waits>Waits</a></div>", 900, "sticky");
+    check(run(bars) == 1 && g_height == high + 320 && g_links == 1, "bars come after the end of the page");
+    check(g_sum[0] == top && g_sum[1] == second, "and cover nothing, on no screen");
+    snprintf(g_html, sizeof g_html, TEXT "<div style='position:fixed;inset:0;background:#000'><a href=/no>No</a></div>", 900, "sticky");
+    check(run(over) == 1 && g_sum[0] != top && g_height == high, "a dialog over all of it stays");
+    check(g_sum[1] == top && g_sum[2] == g_sum[0] && g_links == 1, "until it is hidden, and it comes back");
+
+    static const step_t frames[] = { { 1, 0, "frames.html", NULL, NULL }, { 2, 0, NULL, NULL, "frames" }, { 2, 0, NULL, NULL, "frames1" }, { 2, 400, NULL, NULL, "frames2" }, { 0 } };
+    check(run(frames) == 1 && g_draws == 3 && g_links == 6, "frames: those one can see and open");
+    check(strstr(g_urls, "https://video.example/embed/1?a=b ") && strstr(g_urls, "http://site.test/map.html ") && strstr(g_urls, "https://a-long-name-of-a-site.example/ ") && !strstr(g_urls, "hidden"), "their addresses");
+    check(strstr(g_urls, "https://subject.example/a?b=1 ") && strstr(g_urls, "http://site.test/map2.html ") && strstr(g_urls, "http://site.test/map3.html "), "a card leads to what it is about");
+    check(memcmp(g_px[0], g_px[1], sizeof g_px[0]) == 0, "their boxes stay");
+
     /* the same by themselves: only what is in sight or a screen below it, and nothing twice */
     static const step_t near[] = { { 1, 0, "@html", NULL, NULL }, { 2, 0, NULL, NULL, NULL }, { 9, 0, NULL, NULL, NULL }, { 9, 0, NULL, NULL, NULL }, { 5, 0, "", NULL, NULL },
         { 2, 0, NULL, NULL, "near" }, { 9, 0, NULL, NULL, NULL }, { 9, 900, NULL, NULL, NULL }, { 9, 900, NULL, NULL, NULL }, { 3, 0, "", NULL, NULL }, { 2, 0, NULL, NULL, NULL }, { 0 } };

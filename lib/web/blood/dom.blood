@@ -260,6 +260,7 @@ priv fn freshen(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, s: Screen
         p.new_sizes = false
         p.same_sizes = false
         p.tree = layout.run(p.doc, p.styles, mut db, p.sizes, page_options(p, s, !p.engine.is_empty()))
+        settle(mut p, s)
         return true
     }
     if p.wants_cjk && !have_cjk {
@@ -291,7 +292,11 @@ priv fn freshen(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, s: Screen
     p.doc.log_restyle()
     if data_pictures(mut p) { p.new_sizes = true }
     if p.new_sizes || p.same_sizes { p.tree = layout.run(p.doc, p.styles, mut db, p.sizes, page_options(p, s, true)) }
-    else { p.tree.relayout(p.doc, p.styles, mut db, p.sizes, page_options(p, s, true)) }
+    else {
+        unsettle(mut p)
+        p.tree.relayout(p.doc, p.styles, mut db, p.sizes, page_options(p, s, true))
+    }
+    settle(mut p, s)
     p.new_sizes = false
     p.same_sizes = false
     true
