@@ -139,7 +139,8 @@ ends; `cz_parallel_for()` shares its items among the others meanwhile. `smp.c` h
 * Each of the cores 1-3 can be lent, to one resident each. A start with all cores in use, or while `power.cores` (or the power manager) allows no more, gets
   `-CZ_EBUSY`, unless its group has a queue. What runs counts as one of the cores. If the limit goes down below what is lent, those that can go on
   elsewhere are asked to leave as well (`cz_res_wanted()`), and are gone after their next look; `Worker`s and the compiler finish.
-* The rules for items hold. It asks core 0 for something by `cz_res_park()`: its thread waits in `cz_res_wait()`.
+* The rules for items hold. It asks core 0 for something by `cz_res_park()`: its thread waits in `cz_res_wait()`. `cz_res_join()` waits for the end. Core 0 is woken when a resident waits,
+  reports, goes on after a `WAKE` or ends, but not when it begins.
 * `cz_res_signal(CANCEL)`, or a signal to the process that started it, is seen at the next `cz_res_checkpoint()`. The
   process ends only after `CZ_RES_EXITED`. Code that reaches no checkpoint cannot be stopped; the 10 s limit of items does not apply to it.
 * **Groups** (`cz_group_t`, `cz_res_start_in()`): residents that belong together have at most `quota` cores at a time, so that a program with much to compute

@@ -64,9 +64,14 @@ static bool wanted(cz_fiber_t *f)
 }
 static void bent(cz_fiber_t *f)
 {
-    if (!cz_on_worker())
-        rest(of(f));
-    move(of(f));
+    cz_away_t *a = of(f);
+    if (cz_on_worker()) {                /* wanted() has said so, and that counts */
+        a->stay = true;
+        cz_fiber_pause(f);
+        return;
+    }
+    rest(a);
+    move(a);
 }
 
 void cz_away_look(cz_away_t *a)
@@ -116,13 +121,10 @@ static int visit(void *arg)              /* on the worker */
 
 static int until_back(cz_resident_t *r)
 {
-    cz_res_status_t st = { 0 };
     cz__thread_far(true);
-    do
-        cz_res_wait(r, &st, -1);
-    while (st.state != CZ_RES_EXITED);
+    const int result = cz_res_join(r, NULL);
     cz__thread_far(false);
-    return st.result;
+    return result;
 }
 
 /* True: it was on a worker and is back. */

@@ -136,11 +136,14 @@ static bool others(cz_fiber_t *f)
 static void give_way(cz_fiber_t *f)
 {
     (void)f;
-    if (!cz_res_on_worker()) {
-        if (B.serving)
-            return;
-        web_js_yield();
+    if (cz_res_on_worker()) {            /* others() has said so, and that counts */
+        B.stay = true;
+        cz_fiber_pause(&B.f);
+        return;
     }
+    if (B.serving)
+        return;
+    web_js_yield();
     web_side_move();
 }
 

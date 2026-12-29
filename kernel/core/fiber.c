@@ -123,7 +123,6 @@ void cz__fiber_irq(struct cz_regs *r)
         if (r->elr >= f->from && r->elr < f->to && r->sp_el0 - (uintptr_t)f->stack >= ROOM) {
             r->sp_el0 -= FRAME;
             memcpy((void *)r->sp_el0, (u8 *)(r + 1) - FRAME, FRAME);
-            ((struct cz_regs *)(r->sp_el0 + FRAME) - 1)->sp_el0 += FRAME;
             r->elr = (uintptr_t)cz__fiber_bent;
             r->x[0] = (uintptr_t)f;
         } else {

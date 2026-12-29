@@ -203,8 +203,8 @@ CZ_NORETURN void cz__smp_worker(int core)
         CZ_DSB();                           /* cleared, and the job is read after the message */
         if (m & MSG_WORK)
             gang(core);
-        cz__smp_lent(core, m);
-        gang(core);                         /* it was lent: others may have waited for a core */
+        if (cz__smp_lent(core, m))
+            gang(core);                     /* others may have waited for a core meanwhile */
     }
 }
 
@@ -411,10 +411,12 @@ bool cz_offload(void (*fn)(void *), void *arg)
     return true;
 }
 
+int cz__smp_online(void) { return __builtin_popcount(__atomic_load_n(&online, __ATOMIC_ACQUIRE)); }
+
 void cz_smp_stats(cz_smp_stats_t *o)
 {
     memset(o, 0, sizeof(*o));
-    o->online = __builtin_popcount(__atomic_load_n(&online, __ATOMIC_ACQUIRE));
+    o->online = cz__smp_online();
     o->limit = limit;
     o->jobs = jobs;
     o->solo = solo;

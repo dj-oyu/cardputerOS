@@ -6,7 +6,7 @@
 #define MSG_LENT  4u                /* to core 0: the state changed */
 #ifdef CZ_POOL_RESIDENT
 void cz__smp_lent_busy(u64 *us);
-void cz__smp_lent(int core, u32 msg);               /* worker: run the resident, if this core is to */
+bool cz__smp_lent(int core, u32 msg);               /* worker: run the resident, if this core is to.  True: it did */
 void cz__smp_lent_isr(u32 msg);                     /* core 0 */
 /* smp.c leaves out the cores that are lent; under the lock, but for _pending: a resident waits for this one */
 bool cz__smp_lent_core(int core);
@@ -18,7 +18,7 @@ typedef struct { u32 starts, waited, longest, late, look, blind; } cz_res_waits_
 void cz__smp_lend_waits(cz_res_waits_t *o, bool reset);
 #else
 static inline void cz__smp_lent_busy(u64 *us) {}
-static inline void cz__smp_lent(int core, u32 msg) {}
+static inline bool cz__smp_lent(int core, u32 msg) { return false; }
 static inline void cz__smp_lent_isr(u32 msg) {}
 static inline bool cz__smp_lent_core(int core) { return false; }
 static inline bool cz__smp_lent_pending(int core) { return false; }
@@ -29,6 +29,7 @@ static inline void cz__smp_lend_limit(int workers) {}
 cz_irqflags_t cz__smp_lock(void);
 void cz__smp_unlock(cz_irqflags_t f);
 bool cz__smp_ganged(int core);                      /* it computes items; under the lock */
+int  cz__smp_online(void);                          /* cores that answered, core 0 with them */
 void cz__smp_start(void);                           /* smp.c: wakes cores 1-3, once */
 
 #ifdef CZ_SELFTEST

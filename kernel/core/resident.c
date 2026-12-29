@@ -38,7 +38,7 @@ typedef struct {
 } loan_t;
 static loan_t loans[CZ_MAX_CORES];
 #define WORKERS (LEND_CORE - FIRST_LEND + 1)
-static int allowed = CZ_MAX_CORES - 1;      /* workers, by the power manager */
+static int allowed = CZ_MAX_CORES - 1;      /* workers, by the power manager: 0..WORKERS */
 static cz_resident_t *queue;                /* the earliest deadline first */
 static u64 want_due = ~0ull;                /* the earliest one that a core would help; read without the lock */
 static cz_timer_t due_timer;                /* for urgent ones */
@@ -145,7 +145,7 @@ static void fill(u64 now)
         if (n == WORKERS)
             break;
         const bool over = r->group->urgent && r->due <= now;
-        if (r->group->used >= r->group->quota || n >= (over ? WORKERS : CZ_MIN(allowed, WORKERS))) {
+        if (r->group->used >= r->group->quota || n >= (over ? WORKERS : allowed)) {
             p = &r->next;                   /* who comes before it still may not: only less became free */
             continue;
         }
@@ -203,7 +203,7 @@ bool cz_res_wanted(cz_resident_t *r)
     for (const cz_resident_t *q = queue; q && q->due <= now; q = q->next)
         need += room_for(q);
     if (r && !(r->group && r->group->queue))
-        need = CZ_MAX(need, lent() - CZ_MIN(allowed, WORKERS));
+        need = CZ_MAX(need, lent() - allowed);
     for (int i = FIRST_LEND; i <= LEND_CORE; i++)
         need -= loans[i].cur && loans[i].cur->leaving;
     const bool yes = need > 0 || (r && r->leaving);
@@ -221,13 +221,15 @@ bool cz_res_on_worker(void) { return cz_on_worker(); }
 /* ---- on the worker ------------------------------------------------------------ */
 static void publish(cz_resident_t *r, cz_res_state_t state)
 {
+    const bool began = r->status.state == CZ_RES_STARTING && state == CZ_RES_RUNNING;
     loan_t *l=&loans[r->status.core];
     u64 now=cz_time_us();
     if (l->started) l->busy+=now-l->started;
     l->started=state==CZ_RES_RUNNING?now:0;
     r->status.state = state;
     r->status.sequence++;
-    ring(0);
+    if (!began)                             /* that it began interests nobody enough to wake core 0 */
+        ring(0);
 }
 
 static bool checkpoint(cz_resident_t *r, bool report, bool park, u64 deadline)
@@ -297,10 +299,10 @@ bool cz_res_sleep_until(cz_resident_t *r,u64 deadline)
 }
 #endif
 
-void cz__smp_lent(int core, u32 msg)
+bool cz__smp_lent(int core, u32 msg)
 {
     if (!(msg & MSG_LEND) || core < FIRST_LEND)
-        return;
+        return false;
     cz_irqflags_t f = lock();
     loan_t *l=&loans[core];
     cz_resident_t *r = l->pending ? l->cur : NULL;        /* else a late doorbell */
@@ -310,7 +312,7 @@ void cz__smp_lent(int core, u32 msg)
 #endif
     unlock(f);
     if (!r)
-        return;
+        return false;
     int result = checkpoint(r, false, false, 0) ? r->run(r->arg) : -CZ_ECANCELED;
     if (CZ_UNLIKELY(*(volatile u64 *)(__stack_bottom + (core - 1) * SMP_STACK_STRIDE) != CANARY))
         cz_panic("stack overflow in resident %p", (void *)r->run);
@@ -332,6 +334,7 @@ void cz__smp_lent(int core, u32 msg)
     step(now, 'e', 0, core, 0);
     fill(now);
     unlock(f);
+    return true;
 }
 
 /* ---- on core 0 ------------------------------------------------------------------ */
@@ -407,7 +410,7 @@ u64 cz_res_busy_us(void)
 int cz_group_room(const cz_group_t *g)
 {
     cz_irqflags_t f = lock();
-    const int room = CZ_MIN(CZ_MIN(allowed, WORKERS) - lent(), g->quota - g->used);
+    const int room = CZ_MIN(allowed - lent(), g->quota - g->used);
     unlock(f);
     return CZ_MAX(room, 0);
 }
@@ -423,12 +426,10 @@ int cz_res_start_in(cz_group_t *g, cz_resident_t *r, int (*run)(void *), void *a
         return -CZ_EINVAL;
     cz__core0_only("cz_res_start()");
     const bool waits = g && g->queue;
-    cz_smp_stats_t st;
-    for (int i = 0;; i++) {                 /* another thread may be starting the cores */
-        cz_smp_stats(&st);
-        if (st.limit < 2 && !waits)
+    for (int i = 0; ; i++) {                /* another thread may be starting the cores */
+        if (!allowed && !waits)
             return -CZ_EBUSY;
-        if (st.online == CZ_MAX_CORES)
+        if (cz__smp_online() == CZ_MAX_CORES)
             break;
         if (i == 5)
             return -CZ_ENODEV;
@@ -445,7 +446,7 @@ int cz_res_start_in(cz_group_t *g, cz_resident_t *r, int (*run)(void *), void *a
         known |= loans[i].cur == r;
     for (const cz_resident_t *q = queue; q; q = q->next)
         known |= q == r;
-    if (known || (!waits && (lent() >= CZ_MIN(allowed, WORKERS) || (g && g->used >= g->quota)))) {
+    if (known || (!waits && (lent() >= allowed || (g && g->used >= g->quota)))) {
         unlock(f);
         return -CZ_EBUSY;
     }
@@ -516,6 +517,22 @@ void cz_res_wait(cz_resident_t *r, cz_res_status_t *status, int ms)
     cz_irqflags_t f = lock();
     *status = r->status;
     unlock(f);
+}
+
+static bool ended(cz_resident_t *r)
+{
+    cz_irqflags_t f = lock();               /* the worker is done with r when it gives this back */
+    const bool yes = r->status.state == CZ_RES_EXITED;
+    unlock(f);
+    return yes;
+}
+
+int cz_res_join(cz_resident_t *r, cz_res_status_t *last)
+{
+    cz_wait_event(&wq, ended(r), -1);
+    if (last)
+        *last = r->status;
+    return r->status.result;
 }
 
 /* proc.c: a stop signal for p, and before the memory of p is freed */

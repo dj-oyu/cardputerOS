@@ -1211,8 +1211,8 @@ static int group_brief(void *arg) { __atomic_fetch_add((int *)arg, 1, __ATOMIC_R
 static void group_end(cz_resident_t *r)
 {
     cz_res_status_t s = { 0 };
-    while (s.state != CZ_RES_EXITED)
-        cz_res_wait(r, &s, -1);
+    const int result = cz_res_join(r, &s);
+    CHECK(s.state == CZ_RES_EXITED && s.result == result);
 }
 static void test_groups(void)
 {

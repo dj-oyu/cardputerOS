@@ -166,7 +166,7 @@ def sched_bench(ctx):
         g.boot(15)
         g.wait_quiet(0.8, 6)
         out = g.cmd("sched bench", expect=r"late after sleeping[^\n]*\n", timeout=40)
-        check(len(re.findall(r"^\S.* +\d+ +\d+ +\d+\s*$", out, re.M)) == 6, out)
+        check(len(re.findall(r"^\S.* +\d+ +\d+ +\d+(?:\s*| .*workers)\s*$", out, re.M)) in (7, 8), out)
         check("schedbench" not in g.cmd("ps"), "a thread is left")
         return out.strip().splitlines()[-1]
 
