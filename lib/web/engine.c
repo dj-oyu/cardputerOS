@@ -33,7 +33,7 @@ static struct {
     void *tls;
     cz_thread_t *self;
     int op;
-    u32 top;
+    u32 top, left, how, node;
     char want[WEB_URL_MAX];
     char fragment[256];
     volatile bool cancel, dead;
@@ -133,11 +133,14 @@ i32 czweb_next(u32 *arg, size_t n)
             E.v.loaded = true;
             E.t0 = cz_time_us();
         }
-        if (E.op == WEB_OP_OPEN || E.op == WEB_OP_IMAGES || E.op == WEB_OP_FIND || E.op == WEB_OP_FRESH || E.op == WEB_OP_FONTS) {
+        if (E.op == WEB_OP_OPEN || E.op == WEB_OP_IMAGES || E.op == WEB_OP_FIND || E.op == WEB_OP_FRESH || E.op == WEB_OP_FONTS || E.op == WEB_OP_SLIDE) {
             E.v.nlinks = 0;
             E.v.nstrings = 0;
         }
         arg[0] = E.top;
+        arg[1] = E.left;
+        arg[2] = E.how;
+        arg[3] = E.node;
         if (E.op == WEB_OP_DRAW)
             web_prof_at(WEB_AT_DRAW);
         use_tls();
@@ -199,6 +202,19 @@ i32 czweb_about(u32 what, u8 *out, size_t n)
     size_t l = CZ_MIN(strlen(s), n);
     memcpy(out, s, l);
     return (i32)l;
+}
+
+i32 czweb_wide(i32 w, i32 slides)
+{
+    E.v.width = w;
+    E.v.slides = slides;
+    return 0;
+}
+
+i32 czweb_slid(i32 yes)
+{
+    E.v.slid = yes != 0;
+    return 0;
 }
 
 i32 czweb_page(i32 height, i32 at, const u8 *title, size_t n)
@@ -321,7 +337,7 @@ int web_engine_save(u32 op, u32 a, u32 b, char **data, size_t *n)
 {
     const char *text;
     *data = NULL;
-    int rc = web_engine_dom(op, 0, a, b, "", 0, "", 0, &text, n);
+    int rc = web_engine_dom(op, op == WEB_SAVE_JPEG ? E.left : 0, a, b, "", 0, "", 0, &text, n);
     if (rc != WEB_DOM_LOST && *n) {                  /* as large as a picture: nobody else needs it */
         *data = E.dom.text;
         E.dom.text = NULL;
@@ -365,7 +381,7 @@ static void worker(void *arg)
     while (czweb_session(WEB_W, WEB_H, 1.0f) != 1) {
         CZ_LOGE("web", "trap %d: %s", (int)blood_last_trap_code(), blood_last_trap_msg());
         E.v.loaded = false;
-        E.v.height = E.v.nlinks = 0;
+        E.v.height = E.v.nlinks = E.v.width = E.v.slides = 0;
         cz_free(E.res.data);
         E.res.data = NULL;
         if (!E.taken) {                   /* not even waiting works */
@@ -421,6 +437,16 @@ void web_engine_run(int op, u32 top, const char *url)
         return;
     }
     cz_sem_post(&E.go);
+}
+
+void web_engine_left(int left) { E.left = (u32)CZ_MAX(0, left); }
+
+void web_engine_slide(int how, u32 top, int node)
+{
+    E.how = (u32)how;                    /* only WEB_OP_SLIDE looks at these two */
+    E.node = (u32)node;
+    E.v.slid = false;
+    web_engine_run(WEB_OP_SLIDE, top, NULL);
 }
 
 bool web_engine_wait(int timeout_ms)

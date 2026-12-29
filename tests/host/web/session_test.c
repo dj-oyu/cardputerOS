@@ -23,7 +23,7 @@ void cz_free(void *p) { free(p); }
 #define W 320
 #define H 147
 
-typedef struct { int op; unsigned arg; const char *file, *fragment; const char *shot; } step_t;
+typedef struct { int op; unsigned arg; const char *file, *fragment; const char *shot; unsigned left, how; const char *node; } step_t;     /* node: the end of a link's address */
 /* For op 6: n[0] the operation; R(i): the node register i holds.  `to` >= 0: the answer goes there. */
 typedef struct { unsigned n[4]; const char *s, *t; int rc; const char *text; int to; } dom_t;
 #define R(i) (0xfffff000u + (i))
@@ -36,6 +36,8 @@ static int g_at, g_fail;
 static char *g_body;
 static long g_len;
 static int g_height, g_place, g_links, g_missing;
+static int g_wide, g_slides, g_nslid, g_slid[32], g_nx;
+static struct { unsigned id; int x, w; char url[64]; } g_x[64];  /* the links of the last report */
 static const dom_t *g_dom;
 static unsigned g_reg[8];
 static char g_html[65536];
@@ -72,6 +74,13 @@ int32_t czweb_next(uint32_t *arg, size_t n)
     (void)n;
     const step_t *s = &g_steps[g_at++];
     arg[0] = s->arg;
+    arg[1] = s->left;
+    arg[2] = s->how;
+    arg[3] = ~0u;
+    for (int i = 0; s->node && i < g_nx; i++)
+        if (strstr(g_x[i].url, s->node)) arg[3] = g_x[i].id;
+    if (s->op && s->op != 2 && s->op != 6 && s->op != 9) g_nx = 0;
+    if (s->op == 10) { g_links = 0; g_urls[0] = 0; }
     if (s->op == 6) {
         const dom_t *d = &g_dom[s->arg];
         for (int i = 0; i < 4; i++) arg[i] = d->n[i] >= 0xfffff000u && d->n[i] != ~0u ? g_reg[d->n[i] & 7] : d->n[i];
@@ -126,6 +135,8 @@ int32_t czweb_about(uint32_t what, uint8_t *out, size_t n)
     return (int32_t)l;
 }
 
+int32_t czweb_wide(int32_t w, int32_t slides) { g_wide = w; g_slides = slides; return 0; }
+int32_t czweb_slid(int32_t yes) { g_slid[g_nslid++ % 32] = yes; return 0; }
 int32_t czweb_page(int32_t height, int32_t at, const uint8_t *title, size_t n)
 {
     g_height = height;
@@ -140,6 +151,10 @@ int32_t czweb_link(uint32_t id, uint32_t info, int32_t x, int32_t y, int32_t w, 
     printf("     link %u (%x) at %d,%d %dx%d %.*s\n", id, info, x, y, w, h, (int)n, (const char *)url);
     snprintf(g_urls + l, sizeof g_urls - l, "%.*s ", (int)n, (const char *)url);
     g_links++;
+    if (g_nx < 64) {
+        g_x[g_nx].id = id, g_x[g_nx].x = x, g_x[g_nx].w = w;
+        snprintf(g_x[g_nx++].url, sizeof g_x[0].url, "%.*s", (int)n, (const char *)url);
+    }
     return 0;
 }
 
@@ -220,6 +235,15 @@ int32_t czweb_answer(int32_t rc, const uint8_t *text, size_t n)
     }
     return 0;
 }
+
+/* Is picture b, columns 0 to n, the same as picture a from column `from` on? */
+static int moved_by(int a, int b, int from, int n)
+{
+    for (int y = 0; y < H; y++)
+        if (memcmp(g_px[a] + (y * W + from) * 4, g_px[b] + y * W * 4, (size_t)n * 4)) return 0;
+    return 1;
+}
+static int link_x(const char *end) { for (int i = 0; i < g_nx; i++) if (strstr(g_x[i].url, end)) return g_x[i].w ? g_x[i].x : -1; return -2; }
 
 static int run(const step_t *steps)
 {
@@ -501,6 +525,39 @@ int main(int argc, char **argv)
     check(run(steps) == 1 && g_draws == 2 && g_fail == fails, "forms: typing, choices, what is sent");
     check(memcmp(g_px[0], g_px[1], sizeof g_px[0]) != 0, "the caret and the text show");
     check(g_links == 13, "every control can be reached");
+
+#define DRAW(left)     { 2, 0, NULL, NULL, NULL, left, 0, NULL }
+#define SLIDE(how, n)  { 10, 0, NULL, NULL, NULL, 0, how, n }
+#define WIDE "<!doctype html><title>Wide</title><body style='margin:0;font:16px/20px monospace'><p style='margin:0'>Some text at the left edge, and more</p>" \
+    "<div id=a style='overflow-x:auto;width:300px'><div style='width:600px;height:40px;background:#fcc'><a href=/in style='margin-left:500px'>in</a></div></div>" \
+    "<div style='width:500px;height:20px;background:#cfc'><a href=/far style='margin-left:440px'>far</a></div>" \
+    "<div style='overflow:hidden;width:200px'><div style='width:900px;height:20px'>hidden</div></div><div style='height:600px'></div>"
+    snprintf(g_html, sizeof g_html, "%s", WIDE);
+    static const step_t wide[] = { { 1, 0, "@html", NULL, NULL }, DRAW(0), DRAW(180), { 0 } };
+    check(run(wide) == 1 && g_wide == 500 && g_slides == 1, "a page wider than the screen, with one box to move");
+    check(moved_by(0, 1, 180, 140) && !moved_by(0, 1, 0, 320), "painted from another column on it is the same page");
+    check(link_x("/far") == 440 && link_x("/in") == -1, "a link outside of its box is not in sight");
+    static const step_t slides[] = { { 1, 0, "@html", NULL, NULL }, DRAW(0), SLIDE(0, 0), SLIDE(1, 0), SLIDE(1, 0), SLIDE(1, 0), SLIDE(1, 0), SLIDE(1, 0), DRAW(0),
+        { 5, 0, NULL, NULL, NULL }, DRAW(0), SLIDE(0, 0), SLIDE(0, 0), SLIDE(0, 0), SLIDE(0, 0), SLIDE(0, 0), DRAW(0), { 0 } };
+    g_nslid = 0;
+    check(run(slides) == 1 && g_nslid == 11 && !memcmp(g_slid, (int[]){ 0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 0 }, 11 * sizeof(int)), "a box moves to its end and back");
+    check(g_sum[1] != g_sum[0] && g_sum[2] == g_sum[1] && g_sum[3] == g_sum[0], "it stays there over a layout, and comes back to the same picture");
+    static const step_t shown[] = { { 1, 0, "@html", NULL, NULL }, SLIDE(2, "/in"), DRAW(0), { 0 } };
+    check(run(shown) == 1 && link_x("/in") > 100 && link_x("/in") < 290 && link_x("/far") == 440, "a chosen link comes into sight in its box");
+    /* a line that belongs to the box itself */
+    snprintf(g_html, sizeof g_html, "%s", "<!doctype html><body style='margin:0;font:16px/20px monospace'><pre style='overflow-x:auto;width:300px;margin:0'>A line of code that is much wider than its box and goes on to "
+             "<a id=in href=/in>in</a></pre>");
+    static const dom_t in_line[] = { { { 21, 0, 292, 5 }, 0, 0, ANY, NULL, 1 }, { { 0, R(1) }, 0, 0, 0, "1 a", -1 }, { { 21, 0, 200, 5 }, 0, 0, ANY, NULL, 1 }, { { 0, R(1) }, 0, 0, 0, "1 pre", -1 } };
+    static const step_t line[] = { { 1, 0, "@html", NULL, NULL }, SLIDE(2, "/in"), SLIDE(2, "/in"), DRAW(0), { 6, 0, NULL, NULL, NULL }, { 6, 1, NULL, NULL, NULL },
+        { 6, 2, NULL, NULL, NULL }, { 6, 3, NULL, NULL, NULL }, { 0 } };
+    g_dom = in_line;
+    fails = g_fail;
+    check(run(line) == 1 && link_x("/in") > 200 && link_x("/in") < 300 && g_fail == fails, "a link in a line of the box itself, also under the pointer");
+    snprintf(g_html, sizeof g_html, "<!doctype html><body style='overflow-x:hidden'><div style='width:900px'>x</div><div dir=rtl style='overflow-x:scroll'><div style='width:600px;height:30px'>x</div></div>");
+    static const step_t rtl[] = { { 1, 0, "@html", NULL, NULL }, SLIDE(1, 0), SLIDE(0, 0), SLIDE(1, 0), { 0 } };
+    g_nslid = 0;
+    check(run(rtl) == 1 && g_wide == 320 && g_slides == 1, "a page that hides what is beside it");
+    check(!g_slid[0] && g_slid[1] && g_slid[2], "a box that runs to the left");
 
     static const step_t trap[] = { { 1, 0, "index.html", NULL, NULL }, { 99, 0, NULL, NULL, NULL }, { 0 } };
     int r = run(trap);

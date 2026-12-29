@@ -101,7 +101,7 @@ void web_form_look(void)
     if (typing != F.typing)
         cz_ui_set_text_input(F.typing = typing);
     if (moved)
-        web_app_focus(id, y, h, other);
+        web_app_focus(id, x, y, h, other);
 }
 
 void web_form_end(void)
@@ -389,7 +389,7 @@ void web_form_place_ime(void)
 {
 #ifdef CZ_IME_SKK
     if (F.typing)
-        cz_ime_cursor(F.ime, F.x, F.y - web_app_top() + CZ_UI_APP_Y, F.h);
+        cz_ime_cursor(F.ime, F.x - web_app_left(), F.y - web_app_top() + CZ_UI_APP_Y, F.h);
 #endif
 }
 

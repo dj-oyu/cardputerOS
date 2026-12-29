@@ -88,6 +88,8 @@ priv fn element_at(p: Page, x: f32, y: f32) -> base.NodeId {
         let r = p.tree.page_rect(b.to_u32())
         let n = p.tree.boxes[b].node
         if n.is_some() && p.doc.at(n).kind is .Element && x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h { hit = n }
+        if p.tree.boxes[b].lines_to <= p.tree.boxes[b].lines_from { continue }
+        r = lines_from(p, b.to_u32())
         for l in p.tree.boxes[b].lines_from..p.tree.boxes[b].lines_to {
             for i in p.tree.lines[l].from..p.tree.lines[l].to {
                 let f = p.tree.frags[i]

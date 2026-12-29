@@ -5,7 +5,10 @@ namespace czweb
 
 const FAR: f32 = -100000.0
 
-priv fn unsettle(mut p: Page) { if !p.tree.pins.is_empty() { p.tree.repin(base.Point { x: 0.0, y: 0.0 }) } }
+priv fn unsettle(mut p: Page) {
+    unslide(mut p)
+    if !p.tree.pins.is_empty() { p.tree.repin(base.Point { x: 0.0, y: 0.0 }) }
+}
 
 /// After every layout. The same again changes nothing.
 /// - A sticky box stays where the text around it has it.
@@ -13,6 +16,7 @@ priv fn unsettle(mut p: Page) { if !p.tree.pins.is_empty() { p.tree.repin(base.P
 /// - What waits below the screen to slide in is nowhere, not over the second screen.
 /// - The others stay: a header has its room at the top of most pages, and a dialog wants an answer. Key H hides all of them.
 priv fn settle(mut p: Page, s: Screen) {
+    find_slides(mut p)
     p.dock = 0.0
     let high = s.h / s.scale
     for i in 0..p.tree.pins.len() {

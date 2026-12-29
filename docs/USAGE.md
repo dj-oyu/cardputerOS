@@ -208,6 +208,7 @@ Many large sites use more of a browser than there is: they are shown, but their 
 | **Enter** | open the link, press the button, type in the field; in a one-line field: send the form |
 | **Tab / Shift + Tab** | next / previous field |
 | **Up / Down**, **Space**, PgUp / PgDn, Home / End | scroll |
+| **J / L** | move left / right what is wider than the screen: a table or code in a box first, then the page |
 | **I** | load all pictures of the page (40 at a time); those in sight and on the next screen come by themselves, icon fonts too |
 | **S** | save the page: as Markdown (the main text or all of it) or as JPEG (the whole page or what is shown) |
 | **A** | ask ZClaw about the page (kernels with ZClaw): type a question, or nothing for a summary |
@@ -215,13 +216,16 @@ Many large sites use more of a browser than there is: they are shown, but their 
 | **R** | load the page again, asking the server whether what is kept still holds |
 | **Esc** | in a field: leave it; stop loading; else the page before, and from the first page out of the app |
 
+A blue bar under a box or at the lower edge of the screen shows that there is more beside it. **L** moves the box of which most is in sight (or that with the chosen link) until its end, and then the page;
+**J** goes the same way back. The horizontal wheel of a mouse does the same. A link or field you choose comes into sight by itself. Where a page itself hides what is beside the screen, there is nothing to move to.
+
 Pages embedded in a page (videos, maps, cards) are shown as a box with the name of their site. Choose it like a link; Enter opens what is in it as a page of its own, and Esc comes back.
 Notices and bars that a page fixes to the lower edge of the screen are at the end of the page instead, where they cover nothing.
 
 While you type, all letters go to the field. Ctrl+J turns the Japanese input method on, if the kernel has it. A list opens with Enter; Up/Down change it directly.
 Before a password goes out unencrypted, and before a form is sent a second time (R, Esc), the app asks. Files cannot be sent.
 
-Saved pages go to `/sd/web`, named after the title; nothing is written over. For a JPEG of the whole page its pictures are loaded first (40 at most); it is 320 pixels wide and at most 65,500 high.
+Saved pages go to `/sd/web`, named after the title; nothing is written over. For a JPEG of the whole page its pictures are loaded first (40 at most); it is 320 pixels wide, from the left edge of the page, and at most 65,500 high.
 In the shell, `web markdown [main] [FILE]` and `web jpeg [view] [FILE]` save the page that is open in the app.
 `web read ADDRESS [links]` prints the main text of a page without opening the app, with its scripts run but without your cookies; `links` keeps the addresses of links. It does not work while the app is open.
 

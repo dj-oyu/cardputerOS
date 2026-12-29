@@ -64,7 +64,7 @@ int32_t czweb_next(uint32_t *arg, size_t n)
 {
     static const int ops[] = { 1, 2, 3, 8, 2, 2, 2, 0 };    /* open, draw, pictures, fonts, draw three times */
     (void)n;
-    arg[0] = 0;
+    arg[0] = arg[1] = 0;
     return ops[g_step++];
 }
 
@@ -112,6 +112,8 @@ int32_t czweb_page(int32_t height, int32_t at, const uint8_t *title, size_t n) {
 int32_t czweb_link(uint32_t id, uint32_t info, int32_t x, int32_t y, int32_t w, int32_t h, const uint8_t *url, size_t n)
 { (void)id; (void)info; (void)x; (void)y; (void)w; (void)h; (void)url; (void)n; return 0; }
 int32_t czweb_rest(void) { return 0; }
+int32_t czweb_wide(int32_t w, int32_t slides) { (void)w; (void)slides; return 0; }
+int32_t czweb_slid(int32_t yes) { (void)yes; return 0; }
 int32_t czweb_arrived(int32_t n) { (void)n; return 0; }
 int32_t czweb_fonts(uint32_t n) { g_fonts = (int)n; return 0; }
 int32_t czweb_want(uint32_t kind, const uint8_t *url, size_t n) { (void)kind; (void)url; (void)n; return 0; }

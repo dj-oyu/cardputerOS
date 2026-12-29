@@ -31,6 +31,7 @@ adds about 7 MB to the kernel image, 4 MB of it dictionaries and tables.
 | `blood/pictures.blood` | `data:`, SVG files, pictures of styles, sprites, limits |
 | `blood/frames.blood` | `<iframe>`: a box with the name of its site, and the link to its content |
 | `blood/floats.blood` | where fixed and sticky boxes go, and key H |
+| `blood/slides.blood` | boxes and pages that are wider than what one sees, keys J and L |
 | `blood/webfonts.blood` | `@font-face`: which fonts a page wants, loading them |
 | `blood/surface.blood` | what a canvas is drawn on, and the only code that puts its pixels there |
 | `font.c` | the kernel's bitmap fonts as TrueType files for the renderer |
@@ -77,6 +78,13 @@ layout: a sticky one stays where the text has it; one with `bottom` but no `top`
 one placed below the screen (`bottom: -100px`, waiting to slide in) is nowhere. The others stay, as a header usually has its room and a dialog wants an answer. Key **H** (`WEB_OP_FRESH` with 1) hides every fixed box of the page and brings them
 back. `tree.pins` keeps where the layout had them, and `unsettle()` puts them back before the next one. Not seen: boxes moved off the screen by `transform`, and overlays that are `position: absolute`. A notice or a sheet that a press opens
 at the lower edge also goes to the end of the page, and scripts see it there (`getBoundingClientRect()`).
+
+**Sideways.** The layout is that of a screen 320 pixels wide, and what does not fit goes beyond the edge: tables, `<pre>`, pages of a fixed width. The page moves by the clip it is painted with (`web_engine_left()`),
+without a layout; how wide it is comes with every report (`czweb_wide`). `overflow-x: hidden` or `clip` on `<html>` or `<body>` counts as "no wider than the screen", or many pages could be moved to menus that wait beside them.
+Boxes with `overflow-x: auto` or `scroll` (`Page.slides`) keep their place in `Page.slid`, by element, as every layout starts at 0: `settle()` puts it back, `unsettle()` takes it out. `WEB_OP_SLIDE` moves one by 80 pixels
+(that around the chosen link, or of which most is in sight) or brings an element into sight, and reports the links again. The app moves the page when no box moved. A link outside of its box is reported with a width of 0: Left and Right
+find it, a press does not. Boxes do not move up and down, and those with `overflow: hidden` not at all. Fixed boxes stay at their place on the page. For scripts, `scrollX`, `scrollTo()`, `scrollBy()`, `scrollLeft` of the page, `clientX`,
+`elementFromPoint()` and `getBoundingClientRect()` follow; `scrollLeft` of a box is always 0, as is what they set it to, and it sends no `scroll` event. Test: `web.sideways`.
 
 When nothing is chosen, Left and Right take the first link in view that fits on the screen, or else the lowest: a higher one is often the whole page, which hears of clicks in it.
 

@@ -57,7 +57,7 @@ u8 *web_font(int which, size_t *len);
 /* ---- engine.c ---- */
 enum { WEB_OP_QUIT = 0, WEB_OP_OPEN, WEB_OP_DRAW, WEB_OP_IMAGES, WEB_OP_FIND, WEB_OP_FRESH, WEB_OP_DOM,
        WEB_OP_FETCH /* gets the page for WEB_OP_OPEN; the old one stays */, WEB_OP_FONTS /* those that .fonts counts */,
-       WEB_OP_NEAR /* pictures near top: takes those that have come, asks for the others, does not wait */ };
+       WEB_OP_NEAR /* pictures near top: takes those that have come, asks for the others, does not wait */, WEB_OP_SLIDE /* web_engine_slide() */ };
 typedef struct { u32 id, url; i32 x, y, w, h; u32 info; } web_link_t;   /* url: offset into .strings; "": only scripts know; info: WEB_FORM_INFO */
 typedef struct {
     int   rc;                    /* of the last command: 0, -CZ_E* (see err; the old page stays unless !loaded) */
@@ -76,6 +76,9 @@ typedef struct {
     u16  *frame;                 /* WEB_W x WEB_H, after WEB_OP_DRAW */
     char  doing[80];             /* what it is waiting for */
     int   fonts;                 /* the page wants so many fonts of its own */
+    i32   width;                 /* pixels: more than WEB_W if the page can be moved sideways */
+    int   slides;                /* so many boxes on it can (blood/slides.blood) */
+    bool  slid;                  /* the last WEB_OP_SLIDE has moved one */
     int   arrived;               /* with WEB_OP_NEAR: 1 pictures to draw, 2 and WEB_OP_FRESH first, -1 nothing before a WEB_OP_FRESH */
 } web_view_t;
 
@@ -83,6 +86,9 @@ typedef struct {
 web_view_t *web_engine_start(void);
 void web_engine_stop(void);
 void web_engine_run(int op, u32 top, const char *url);
+void web_engine_left(int left);           /* the column that the next commands begin at */
+enum { WEB_SLIDE_LEFT = 0, WEB_SLIDE_RIGHT, WEB_SLIDE_SHOW };
+void web_engine_slide(int how, u32 top, int node);       /* WEB_OP_SLIDE; node: the one to show, or that is chosen (-1) */
 bool web_engine_wait(int timeout_ms);     /* true once the command is done */
 void web_engine_cancel(void);             /* the command ends early, if it is loading */
 void web_engine_yield(void);              /* posix.c: let others run in a long computation */
@@ -109,7 +115,7 @@ enum { WEB_API_CSS = 160, WEB_API_MEDIA, WEB_API_TEXT_AT, WEB_API_DOCTYPE, WEB_A
        /* for sheets.js; 168 and 169 are below, 170 is prof.c's */ WEB_API_SHEET = 171, WEB_API_SHEET_TEXT };
 const char *web_engine_url(void);
 /* blood/save.blood.  The answer is the caller's: cz_free it (NULL: none). */
-enum { WEB_SAVE_MARKDOWN = 168 /* a = 1: the main part */, WEB_SAVE_JPEG /* b rows from a on; answers the height of the page */ };
+enum { WEB_SAVE_MARKDOWN = 168 /* a = 1: the main part */, WEB_SAVE_JPEG /* b rows from a on, and from the column of web_engine_left(); answers the height of the page */ };
 int  web_engine_save(u32 op, u32 a, u32 b, char **data, size_t *n);
 
 /* ---- ask.c ---- */
@@ -216,7 +222,7 @@ typedef struct { int id, x, y; } web_click_t;      /* id: of a web_link_t, or -1
 enum { WEB_JS_SLOW = 1, WEB_JS_PAGE, WEB_JS_FAILED, WEB_JS_BLANK /* they failed and emptied it */ };
 typedef struct {
     int  changed;                /* the page: draw; & WEB_NEWS_PAGE: WEB_OP_FRESH before that */
-    int  top;                    /* scroll there, or -1 */
+    int  top, left;              /* scroll there, or -1 */
     int  why;                    /* they were stopped: WEB_JS_* */
     char go[WEB_URL_MAX];        /* open this */
     char say[120];               /* alert() */
@@ -260,6 +266,7 @@ const char *web_form_hint(u32 info, bool chosen);  /* for the key line; chosen: 
 /* web.c, for forms.c */
 void web_app_draw(bool fresh);                     /* fresh: what is where may be different */
 int  web_app_top(void);
+int  web_app_left(void);
 int  web_app_chosen(void);                         /* the node of the link or control chosen, or -1 */
-void web_app_focus(int id, int y, int h, bool other);     /* the focus or its caret has moved */
+void web_app_focus(int id, int x, int y, int h, bool other);     /* the focus or its caret has moved */
 void web_app_send(const char *request, size_t n, bool secret);

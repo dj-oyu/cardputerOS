@@ -16,7 +16,11 @@ extern service Host {
     fn take(mut out: [u8]) -> i32 = "czweb_take";
     /// A string about the page last loaded (ABOUT_*). Answers its length.
     fn about(what: u32, mut out: [u8]) -> i32 = "czweb_about";
-    /// Size in device pixels, and the place a fragment asks for (-1: none).
+    /// Before `page`: how wide it is, in device pixels, and how many boxes on it can be moved sideways (slides.blood).
+    fn wide(w: i32, slides: i32) -> i32 = "czweb_wide";
+    /// After OP_SLIDE: whether a box has moved.
+    fn slid(yes: i32) -> i32 = "czweb_slid";
+    /// Height in device pixels, and the place a fragment asks for (-1: none).
     fn page(height: i32, at: i32, title: [u8]) -> i32 = "czweb_page";
     /// One rectangle of link or control `id`, in device pixels of the page; `info` as FORM_INFO answers it.
     fn link(id: u32, info: u32, x: i32, y: i32, w: i32, h: i32, url: [u8]) -> i32 = "czweb_link";
@@ -46,6 +50,8 @@ const OP_DOM: i32 = 6
 const OP_FONTS: i32 = 8
 /// Gets the pictures near what is shown, as far as they have arrived, and asks for the others (pictures.blood).
 const OP_NEAR: i32 = 9
+/// Moves a box sideways: 0 to the left, 1 to the right, 2 so that an element is in sight. Reports as OP_FIND does.
+const OP_SLIDE: i32 = 10
 
 const LOAD_PAGE: u32 = 0
 const LOAD_SHEET: u32 = 1
@@ -118,6 +124,9 @@ priv struct Page {
     /// `use` elements that draw from a file, and the elements when they were last looked for.
     sprites: Vec<base.NodeId> = []
     sprites_of: u64 = 0
+    /// Boxes that can be moved sideways, and where they were moved to, by element (slides.blood).
+    slides: Vec<u32> = []
+    slid: Map<u32, f32> = Map.new()
     /// Key H, and the room after the page for bars of its lower edge (floats.blood).
     hide: bool = false
     dock: f32 = 0.0
@@ -359,7 +368,7 @@ priv fn collect(p: Page, mut found: Map<u32, Vec<base.Rect>>) {
             p.tree.of_node[bx.node.ix] == b.to_u32() { note(mut found, bx.node, p.tree.page_rect(b.to_u32())) }
         else if frame_shown(p, b) { note(mut found, bx.node, p.tree.page_rect(b.to_u32())) }
         if bx.lines_to <= bx.lines_from { continue }
-        let at = p.tree.page_rect(b.to_u32())
+        let at = lines_from(p, b.to_u32())
         for l in bx.lines_from..bx.lines_to {
             let line = p.tree.lines[l]
             let open = base.NO_NODE
@@ -384,7 +393,8 @@ priv fn collect(p: Page, mut found: Map<u32, Vec<base.Rect>>) {
     }
 }
 
-priv fn tell_link(p: Page, n: base.NodeId, r: base.Rect, s: Screen) needs { Host } {
+priv fn tell_link(p: Page, n: base.NodeId, whole: base.Rect, s: Screen) needs { Host } {
+    let r = seen_part(p, n, whole)
     let info = info_of(p, n)
     if p.doc.is_element(n, base.atom.IFRAME) {
         let _ = Host.link(n.ix, K_FRAME, px(r.x, s), px(r.y, s), px(r.w, s), px(r.h, s), std.bytes.of_str(frame_url(p, n)))
@@ -427,6 +437,7 @@ priv fn report(mut p: Page, s: Screen) needs { Host } {
     let t = p.doc.find(p.doc.root, base.atom.TITLE)
     let title = if t == base.NO_NODE { "" } else { p.doc.text_content(t).trim() }
     report_links(p, s)
+    let _ = Host.wide(px(page_width(p), s), p.slides.len().to_i32())
     let _ = Host.page(px(p.tree.page.h + p.dock, s), place_of(p, about(ABOUT_FRAGMENT), s), std.bytes.of_str(title))
 }
 
@@ -448,6 +459,11 @@ priv fn use_card(mut db: fonts.FontDb, move font: Vec<u8>, mut have_cjk: bool) {
     if db.file_covers("card", 0x3042) || db.file_covers("card", 0x4E00) || db.file_covers("card", 0xAC00) { have_cjk = true }
 }
 
+/// What the screen shows: from row arg[0] and column arg[1] of the page on.
+priv fn view_of(arg: Vec<u32>, s: Screen) -> base.Rect {
+    base.Rect { x: arg[1].to_f32() / s.scale, y: arg[0].to_f32() / s.scale, w: s.w / s.scale, h: s.h / s.scale }
+}
+
 /// Runs until `Host.next` says OP_QUIT. Answers 1 then, and 0 after a trap: the session is lost
 /// with its page, and C may start another.
 @export("czweb_session")
@@ -463,7 +479,7 @@ pub fn czweb_session(w: u32, h: u32, scale: f32) -> i32 needs { Host } {
         let op = Host.next(mut arg)
         if op == OP_QUIT { return 1 }
         // Not a command: a bug in C, or its test of what a trap does. Indexing past the end traps.
-        if op > OP_NEAR { arg[op.to_u64()] = 0 }
+        if op > OP_SLIDE { arg[op.to_u64()] = 0 }
         if op == OP_OPEN {
             // Before anything else is loaded, which would take its place in C.
             let bytes = fetch(LOAD_PAGE, "") ?? []
@@ -494,18 +510,25 @@ pub fn czweb_session(w: u32, h: u32, scale: f32) -> i32 needs { Host } {
             }
             if op == OP_DOM { dom_call(mut p, mut db, mut have_cjk, arg, s) }
             if op == OP_FRESH || op == OP_FIND || op == OP_IMAGES { p.doc.url = about(ABOUT_URL) }       // pushState
-            if op == OP_FRESH || op == OP_FIND || op == OP_DRAW { let _ = freshen(mut p, mut db, mut have_cjk, s) }
+            if op == OP_FRESH || op == OP_FIND || op == OP_DRAW || op == OP_SLIDE { let _ = freshen(mut p, mut db, mut have_cjk, s) }
             if op == OP_FRESH && arg[0] == 1 { p.hide = !p.hide }
-            if op == OP_OPEN || op == OP_IMAGES || op == OP_FIND || op == OP_FRESH || op == OP_FONTS {
+            if op == OP_SLIDE {
+                let view = view_of(arg, s)
+                let n = if arg[3].to_u64() < p.doc.nodes.len() { base.NodeId { ix: arg[3] } } else { base.NO_NODE }
+                if arg[2] == 2 { slide_to(mut p, n) }
+                else { let _ = Host.slid(if slide_seen(mut p, view, if arg[2] == 1 { 1.0 } else { -1.0 }, n) { 1 } else { 0 }) }
+            }
+            if op == OP_SLIDE || op == OP_OPEN || op == OP_IMAGES || op == OP_FIND || op == OP_FRESH || op == OP_FONTS {
                 report(mut p, s)
                 let _ = Host.fonts(count_faces(mut p, mut db))
             }
             if op == OP_DRAW {
                 show_boards(mut p)
                 show_field(mut p, mut db)
-                let clip = base.Rect { x: 0.0, y: arg[0].to_f32() / s.scale, w: s.w / s.scale, h: s.h / s.scale }
+                let clip = view_of(arg, s)
                 let bm = paint_part(mut p, mut db, clip, s)
-                draw_caret(p, mut bm, arg[0].to_f32() / s.scale)
+                draw_caret(p, mut bm, clip)
+                draw_slides(p, mut bm, clip)
                 let _ = Host.pixels(bm.px)
             }
         }

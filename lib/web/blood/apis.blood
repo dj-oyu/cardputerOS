@@ -72,7 +72,7 @@ priv fn text_pieces(p: Page, n: base.NodeId, from: u32, to: u32) -> str {
     let owner = p.tree.boxes[b].parent
     while owner != layout.NONE && p.tree.boxes[owner].lines_to <= p.tree.boxes[owner].lines_from { owner = p.tree.boxes[owner].parent }
     if owner == layout.NONE { return out }
-    let r = p.tree.page_rect(owner)
+    let r = lines_from(p, owner)
     for l in p.tree.boxes[owner].lines_from..p.tree.boxes[owner].lines_to {
         for i in p.tree.lines[l].from..p.tree.lines[l].to {
             let f = p.tree.frags[i]

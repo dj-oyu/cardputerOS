@@ -1,0 +1,137 @@
+/// Sideways: a table or a line of code that is wider than the box around it, and a page that is wider than the screen.
+/// The page moves as it does downwards, by the clip it is painted with; a box keeps its offset in `Page.slid`, by its element,
+/// as every layout starts at 0. Only boxes that a reader may move (`overflow-x: auto` or `scroll`) are among `Page.slides`.
+namespace czweb
+
+/// How far one press goes, and what stays free beside what is brought into sight.
+const SLIDE: f32 = 80.0
+const EDGE: f32 = 12.0
+
+/// Before a layout.
+priv fn unslide(mut p: Page) {
+    for b in p.slides { if b.to_u64() < p.tree.boxes.len() { p.tree.boxes[b].scroll_x = 0.0 } }
+    p.slides.clear()
+}
+
+/// After every layout, before `settle` looks at what floats.
+priv fn find_slides(mut p: Page) {
+    p.slides.clear()
+    for i in 1..p.tree.boxes.len() {
+        let b = i.to_u32()
+        if p.tree.boxes[b].node == base.NO_NODE || p.tree.boxes[b].kind is .Text | .Inline || slide_room(p, b) < 2.0 { continue }
+        let n = p.tree.boxes[b].node
+        if !(p.styles.pool[p.tree.boxes[b].style].overflow_x is .Auto | .Scroll) || p.tree.of_node[n.ix] != b { continue }
+        if p.doc.is_element(n, base.atom.HTML) || p.doc.is_element(n, base.atom.BODY) || is_control(p.doc, n) { continue }
+        p.slides.push(b)
+        let x = p.tree.clamp_scroll_x(b, p.slid.lookup(n.ix) ?? 0.0, slide_room(p, b))
+        p.tree.boxes[b].scroll_x = x
+    }
+    if !p.slides.is_empty() { p.tree.repin(base.Point { x: 0.0, y: 0.0 }) }
+}
+
+priv fn slide_room(p: Page, b: u32) -> f32 { p.tree.boxes[b].scroll_w - p.tree.boxes[b].client_width() }
+
+/// Where the lines of box `b` count from: its own offset moves them, but not the box (`page_rect`).
+priv fn lines_from(p: Page, b: u32) -> base.Rect { p.tree.page_rect(b).offset(-p.tree.boxes[b].scroll_x, -p.tree.boxes[b].scroll_y) }
+
+/// What one sees through box `b`.
+priv fn window_of(p: Page, b: u32) -> base.Rect {
+    let r = p.tree.page_rect(b)
+    let e = p.tree.boxes[b].border
+    base.Rect { x: r.x + e.l, y: r.y + e.t, w: p.tree.boxes[b].client_width(), h: r.h - e.t - e.b }
+}
+
+/// Moves box `b` by `by`; false at its end.
+priv fn slide(mut p: Page, b: u32, by: f32) -> bool {
+    let old = p.tree.boxes[b].scroll_x
+    let x = p.tree.clamp_scroll_x(b, old + by, slide_room(p, b))
+    if x == old { return false }
+    p.tree.boxes[b].scroll_x = x
+    p.slid.insert(p.tree.boxes[b].node.ix, x)
+    true
+}
+
+/// One press to the left (-1.0) or right. The box around the chosen element goes first, then that of which most is in sight.
+priv fn slide_seen(mut p: Page, view: base.Rect, way: f32, chosen: base.NodeId) -> bool {
+    let best = layout.NONE
+    let most: f32 = 0.0
+    for b in p.slides {
+        let r = window_of(p, b)
+        let w = std.num.min(r.x + r.w, view.x + view.w) - std.num.max(r.x, view.x)
+        let h = std.num.min(r.y + r.h, view.y + view.h) - std.num.max(r.y, view.y)
+        if w <= 0.0 || h <= 0.0 { continue }
+        let x = p.tree.boxes[b].scroll_x
+        if p.tree.clamp_scroll_x(b, x + way, slide_room(p, b)) == x { continue }
+        let much = w * h
+        // Inner boxes come after outer ones.
+        if chosen != base.NO_NODE && p.doc.is_inclusive_ancestor(p.tree.boxes[b].node, chosen) { much = 1000000.0 + b.to_f32() }
+        if much > most { most = much; best = b }
+    }
+    if best == layout.NONE { return false }
+    slide(mut p, best, way * SLIDE)
+}
+
+/// Brings the first piece of link or control `n` into sight in every box around it.
+priv fn slide_to(mut p: Page, n: base.NodeId) {
+    if n.ix.to_u64() >= p.tree.of_node.len() || p.tree.of_node[n.ix] == layout.NONE { return }
+    let found: Map<u32, Vec<base.Rect>> = Map.new()
+    collect(p, mut found)
+    let r = p.tree.page_rect(p.tree.of_node[n.ix])
+    if (try found.get(n.ix)).ok() is .Some(list) { r = list[0] }
+    let at = p.tree.boxes[p.tree.of_node[n.ix]].parent
+    while at != layout.NONE {
+        if p.slides.contains(at) {
+            let v = window_of(p, at)
+            let by: f32 = 0.0
+            if r.x < v.x { by = r.x - v.x - EDGE }
+            else if r.x + r.w > v.x + v.w { by = std.num.min(r.x - v.x - EDGE, r.x + r.w - v.x - v.w + EDGE) }
+            let old = p.tree.boxes[at].scroll_x
+            if by != 0.0 && slide(mut p, at, by) { r.x -= p.tree.boxes[at].scroll_x - old }
+        }
+        at = p.tree.boxes[at].parent
+    }
+}
+
+/// The part of `r`, which belongs to element `n`, that the boxes around it show; w is 0 if they show nothing of it.
+priv fn seen_part(p: Page, n: base.NodeId, r: base.Rect) -> base.Rect {
+    if p.slides.is_empty() || n.ix.to_u64() >= p.tree.of_node.len() || p.tree.of_node[n.ix] == layout.NONE { return r }
+    let x0 = r.x
+    let x1 = r.x + r.w
+    let at = p.tree.boxes[p.tree.of_node[n.ix]].parent
+    while at != layout.NONE {
+        if p.slides.contains(at) {
+            let v = window_of(p, at)
+            x0 = std.num.min(std.num.max(x0, v.x), v.x + v.w)
+            x1 = std.num.min(std.num.max(x1, v.x), v.x + v.w)
+        }
+        at = p.tree.boxes[at].parent
+    }
+    base.Rect { x: x0, y: r.y, w: x1 - x0, h: r.h }
+}
+
+/// How wide the page is for a reader: no wider than the screen if it says that the rest is not to be seen.
+priv fn page_width(p: Page) -> f32 {
+    for name in [base.atom.HTML, base.atom.BODY] {
+        let n = p.doc.find(p.doc.root, name)
+        if n == base.NO_NODE || n.ix.to_u64() >= p.tree.of_node.len() || p.tree.of_node[n.ix] == layout.NONE { continue }
+        let o = p.styles.pool[p.tree.boxes[p.tree.of_node[n.ix]].style].overflow_x
+        if o is .Hidden | .Clip { return p.tree.viewport.w }
+        if !(o is .Visible) { break }
+    }
+    p.tree.page.w
+}
+
+/// A bar at the lower edge of each box in sight that can be moved, over the painted page.
+priv fn draw_slides(p: Page, mut bm: raster.Bitmap, view: base.Rect) {
+    for b in p.slides {
+        let r = window_of(p, b)
+        let low = std.num.min(r.y + r.h, view.y + view.h - 4.0) - 3.0
+        if low < r.y || low < view.y || r.w <= 0.0 { continue }
+        let all = p.tree.boxes[b].scroll_w
+        let from = p.tree.boxes[b].scroll_x
+        // One that runs to the left counts down from 0.
+        if p.tree.boxes[b].scroll_back & 1 != 0 { from += slide_room(p, b) }
+        tint(mut bm, base.Rect { x: r.x, y: low, w: r.w, h: 2.0 }, view, 128, 128, 128, 90)
+        tint(mut bm, base.Rect { x: r.x + r.w * from / all, y: low, w: std.num.max(r.w * r.w / all, 8.0), h: 2.0 }, view, 20, 90, 220, 220)
+    }
+}
