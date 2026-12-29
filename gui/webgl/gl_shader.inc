@@ -290,11 +290,22 @@ static sg_shader *sg_object(unsigned id)
     return s;
 }
 
-static sg_program *sg_lookup(unsigned id)
+static sg_program *sg_lookup_in(cz_gl_ctx_t *c, unsigned id)
 {
     unsigned i = id - SG_SHADERS - 1;
-    return i < SG_PROGRAMS ? g_ctx->shader.programs[i] : NULL;
+    return i < SG_PROGRAMS ? c->shader.programs[i] : NULL;
 }
+
+static sg_program *sg_lookup(unsigned id) { return sg_lookup_in(g_ctx, id); }
+
+#ifndef CZ_USER_LIB
+/* Use only within a nonblocking operation on an already checked binding. */
+static sg_binary *sg_bound_binary(cz_gl_ctx_t *c)
+{
+    sg_program *p = sg_lookup_in(c, c->shader.current);
+    return p ? p->exe : NULL;
+}
+#endif
 
 static sg_program *sg_prog(unsigned id)
 {
@@ -809,6 +820,10 @@ void glDeleteProgram(unsigned id)
     sg_collect();
 }
 
+#ifndef CZ_USER_LIB
+static bool layer_continue_pixels(cz_gl_ctx_t *, sg_binary *);
+#endif
+
 void glUseProgram(unsigned id)
 {
     if (!sg_ready()) return;
@@ -820,7 +835,16 @@ void glUseProgram(unsigned id)
         if (!p->linked) { gl_error(GL_INVALID_OPERATION); return; }
     }
     unsigned old = g_ctx->shader.current;
-    if (old != id && !gl_sync()) return;
+    if (old != id) {
+#ifndef CZ_USER_LIB
+        if (old && id && !sg_lookup(old)->deleted &&
+            layer_continue_pixels(g_ctx, sg_lookup(id)->exe)) {
+            g_ctx->shader.current = id;
+            return;
+        }
+#endif
+        if (!gl_sync()) return;
+    }
     g_ctx->shader.current = id;
     if (old && old != id && sg_lookup(old)->deleted) glDeleteProgram(old);
 }
@@ -1214,6 +1238,23 @@ void glUniformMatrix2fv(int loc, int count, int transpose, const float *value)
 void glUniform3f(int loc, float x, float y, float z) { sg_set(loc, 3, 1, (float[]){x,y,z}); }
 void glUniform4f(int loc, float x, float y, float z, float w)
 {
+#ifndef CZ_USER_LIB
+    /* Projected vertices already captured their uniforms. A vertex-only
+     * vec4 needs no range snapshot or generic conversion in this case. */
+    cz_gl_ctx_t *c = g_ctx;
+    if (c && c->batch_projected && c->batch_count && !c->in_begin && loc >= 0) {
+        sg_binary *b = sg_bound_binary(c);
+        int element;
+        sg_uniform *u = sg_location(b, loc, &element);
+        if (!u) return;
+        if (u->decl->type == 4 && u->offset[0] >= 0 && u->offset[1] < 0) {
+            __builtin_memcpy(b->values[0] + u->offset[0] + 4 * element,
+                             ((float[]){x,y,z,w}), 4 * sizeof(float));
+            c->projection_dirty = true;
+            return;
+        }
+    }
+#endif
     sg_set(loc, 4, 1, (float[]){x,y,z,w});
 }
 void glUniformMatrix3fv(int loc, int count, int transpose, const float *value)

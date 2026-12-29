@@ -40,7 +40,9 @@ struct cz_gl_ctx {
     unsigned batch_first, batch_count, batch_calls, batch_stride;
     int failure;
     bool buffers_only, lost, draining;
+    bool batch_xyz; /* projected client layout validated by a previous draw */
 #ifndef CZ_USER_LIB
+    u32 pending_rgb; /* packed opaque attribute 1, zero when current[] is up to date */
     struct uniform_runs *runs;
     bool batch_indexed;
     u32 *batch_indices; /* private normalized indices for gathered VBO draws */
@@ -138,6 +140,10 @@ struct cz_gl_ctx {
     float *layer_stream, layer_xy[2][2];
     void *layer_private;
     const void *layer_client;
+#ifndef CZ_USER_LIB
+    struct layer_compact *compact;
+    bool projection_dirty, batch_projected;
+#endif
 #endif
 };
 

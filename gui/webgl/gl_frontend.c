@@ -379,6 +379,7 @@ static bool extend_stream(cz_gl_ctx_t *, unsigned, unsigned);
 static bool fullscreen_draw(unsigned first, unsigned count);
 #endif
 static bool elf_append_xy(cz_gl_ctx_t *, const u8 *, unsigned);
+static bool elf_append_xyz(cz_gl_ctx_t *, const u8 *, unsigned);
 static bool layer_gather(cz_gl_ctx_t *, unsigned, unsigned, const u8 *, size_t);
 #include "gl_arrays.inc"
 #include "gl_shader.inc"
@@ -412,6 +413,11 @@ static void flush_uniform_runs(cz_gl_ctx_t *c, unsigned count)
             .vertex_uniforms=b->values[0], .fragment_uniforms=b->values[1],
             .count=count - r->vertices
         };
+    if (c->batch_stride) {
+        elf_flush_gather(c, count);
+        discard_uniform_runs(c);
+        return;
+    }
     glBegin(GL_TRIANGLES);
     if (!c->in_begin) { discard_uniform_runs(c); return; }
     bool done = native_draw(first, count, indices, sizeof(u32));
@@ -444,6 +450,7 @@ static void flush_stream(cz_gl_ctx_t *c)
     if (!c->batch_count) return;
     unsigned count = c->batch_count;
     c->batch_int_xy = NULL;
+    c->batch_xyz = false;
     c->batch_count = 0;
     c->draining = true;
 #ifndef CZ_USER_LIB

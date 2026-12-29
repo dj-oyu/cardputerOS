@@ -659,9 +659,11 @@ represent opaque ink on this surface. Use a regular surface for opaque black.
 
 On hardware, compatible panel-sized layers with width divisible by eight use
 a private linked shader and an initial 6,144-vertex stream (120 KiB).
-The first overflow drains the stream and attempts a single growth to 12,288
-vertices (240 KiB). Both allocations must fit at once. On failure the layer
-keeps its original capacity. No old vertices are copied. ELF returns the old
+The first overflow drains the stream. Kernel layers with an indexed
+workspace try 18,432 vertices (360 KiB) first. Other layers and the
+smaller fallback use 12,288 vertices (240 KiB). The old and new allocations
+must fit at once. If neither fits, the layer keeps its original capacity.
+No old vertices are copied. ELF returns the old
 block to the process-local reuse pool, where the kernel still counts it
 against the process GPU quota until exit.
 Integer vertical origins are supported. With only a client GL_VERTEX_ARRAY
@@ -776,3 +778,172 @@ small draws per case. It checks pixels and prints route and submission
 counts. The small-both case moves the same triangle 430 times while
 alternating its colour. It also checks the trailing setter, readback
 and the next frame. `webgltest fast` also tests index lifetime and range errors.
+
+### Per-draw uniforms in GL layers
+
+Kernel GL layers can retain uniform ranges for gathered client arrays
+as well as VBOs. The driver consumes the client data before returning
+from the draw. Consecutive indexed triangles with tightly packed
+unnormalized GL_SHORT xyz positions and a constant RGB attribute can
+append directly to the shared stream. New origins can therefore share
+a submission without keeping pointers into the application's SD cache.
+The snapped 2D path still flushes when its factored projection changes.
+The ELF interface keeps its existing isolation boundary and does not
+pass kernel range pointers from userspace.
+
+The layer case of `webgltest matrix` changes both vertex and fragment
+uniforms, overwrites client arrays after each call, changes the final
+uniform without drawing and verifies the resulting pixels. On hardware
+it requires one submission for eight draws.
+
+### Indexed vertex reuse in kernel GL layers
+
+For linked triangles with an unnormalized tightly packed GL_SHORT xyz
+client array at location 0, constant RGB at location 1 and unsigned-short
+indices, the driver can submit a VC4 indexed primitive list. Each draw
+still reads the client's current data. A 128-slot lookup keyed by the
+source index compares all three coordinates and the exact colour bits
+before reusing a packed vertex. A new uniform range starts a disjoint
+interval of indices. Neither a reused client pointer nor an equal index
+alone proves the transformed vertex is reusable.
+
+The driver allocates the index list and lookup on demand against the
+context budget. The initial list holds 16,384 u16 entries. A grown
+stream tries 32,768 entries and can retain the shorter list if needed. It falls back to expanded geometry if the
+allocation fails. Software replay walks the saved indices in draw order.
+No cached transformed output is shared across submissions or contexts.
+The grid case in `webgltest matrix` overwrites client data, changes colours
+and exercises uniform boundaries. It reports element and packed vertex
+counts. These are input counts, not hardware cache hit counters.
+
+### Conservative rejection before vertex packing
+
+For single-triangle calls in an active indexed batch, the kernel layer
+can discard triangles with two equal projected positions or three
+positions outside the same viewport edge. It keeps the opening draw
+and all other draw sizes. A scalar IR match in `gl_project.inc` checks
+the full position calculation, including the order of truncation,
+constant clip z and w, and viewport scale. This covers a specific
+quantised orthographic transform with integer translation, Q14 rotation
+and power-of-two scaling. Other shaders use the normal indexed path.
+
+A 128-entry table (2 KiB) caches the projection and, for direct draws,
+a reference to the packed vertex. It also caches the four outside-plane
+bits. The identity rotation uses integer translation directly. Each entry includes the actual short
+XYZ and a generation advanced after uniform writes, including writes
+after a fully rejected range. Uncertain rotations
+near truncation boundaries, out-of-range coordinates and unsupported
+uniforms retain the original geometry. The QPU still shades surviving
+vertices. Rejected triangles count toward the logical triangle total.
+The projection case in `webgltest matrix` checks an invisible uniform
+range, changes to client memory and a triangle collapsing after truncation.
+
+### Passing projected positions to the layer shader
+
+For the orthographic transform above, the kernel can reuse the CPU's
+projected pixels as input to the private layer program. The additional
+guard follows the three colour components through the vertex outputs,
+linker slots and fragment instructions. It requires opaque unmodified
+RGB and excludes culling, scissor, feedback and sample coverage. The
+application still provides the original short XYZ data and shader.
+
+The projection rounds the two products separately in binary32 before
+adding or subtracting, then truncates and scales in the original order.
+Position cache entries include the current uniform generation. Packed
+vertices from different uniform generations can share a submission.
+Changing the generation invalidates a slot's packed vertex ID on access. The private shader consumes five words per
+vertex and shares the index list. Its only uniform is viewport scale.
+Coordinates outside the checked range or unsupported uniforms end the
+projected batch before the original program processes the next draw.
+The opening triangle is retained to establish the batch.
+
+On a program switch, a kernel layer may keep its snapped XY/RGB prefix
+when the next program matches the projected XYZ path. Both shaders must
+pass the opaque RGB checks, with vertex input slots checked separately.
+The prefix stays in place and receives sequential indices before any
+new geometry is appended. This preserves draw order even if the next
+draw forces an immediate flush. Other switches drain as usual.
+The projected triangle counter includes the prefix when submitted together.
+
+The hardware matrix test alternates colours across 5,500 triangles to
+force growth. It checks the final pixel and requires one submission on
+the second frame.
+
+The projection test in `webgltest matrix` checks the submitted count,
+rejections, direct projections and a fractional translation between two
+eligible draws. Projected and indexed counts can overlap: one describes
+the position calculation and the other the hardware primitive format.
+
+### Repeated projected client draws
+
+After a checked append, consecutive three-index unsigned-short draws can
+reuse the validated XYZ attribute layout. The draw still checks context
+ownership, index pointer arithmetic and error state, and rereads the
+client's indices and coordinates. A pointer update can keep this layout
+only for attribute zero with three non-normalized shorts, packed stride,
+client storage and a new base checked for the full u16 index range.
+Other pointer changes, buffers-only mode, invalidation and stream drains
+revoke the shortcut. No client memory becomes immutable as a result.
+
+Within a nonblocking operation the projection and uniform paths look up
+the active shader through the already checked context. They retain no
+binding across calls. On AArch64, NEON checks the four integer offsets
+together and rotates XY in two lanes. It scales each Q14 product during
+conversion to float, preserving separate product rounding before the
+addition. The output loop widens a pair of signed pixel coordinates at
+once and advances the output cursor only for new vertices.
+
+For snapped float XY draws using six unsigned-short indices in the order
+A B C A C D, the driver snaps four records and duplicates the two shared
+records in place. It never assumes the quad starts at vertex zero or that
+the caller will keep its coordinates unchanged after the draw.
+
+For a projected batch, glUniform4f can update a vertex-only vec4 in place
+after validating the location, type and stage offsets. This marks the
+projection dirty before the next vertex. The supported binary zoom is
+checked by its exponent and zero fraction, including both endpoints
+from 1/4096 through 1. Other uniform types keep the general setter.
+
+The projected stream keeps opaque byte colour writes at location 1 packed
+in the owning context. A surviving draw or a current-attribute query
+expands the last write through the usual UNORM table. A later setter can
+overwrite the value even when the preceding triangle was rejected.
+The colour setter and indexed draw use the same check of the layer flags.
+Each entry still verifies the calling thread and worker ownership.
+
+`glMultiDrawElements` accepts arrays of counts and index pointers (byte
+offsets with an element buffer). The calls share the current attributes
+and execute in order. Zero counts skip their entries. Negative counts
+are rejected before drawing. Projected short-index triangles reuse the
+checked context inside the call. A general draw can block, so the next
+entry checks ownership again. The application must split the list at
+colour or transform changes. The driver retains no list pointers.
+
+For each referenced index the driver
+reads exactly six bytes, even if the application reused an address.
+The slot holds a one-based ID in the private vertex buffer. Matching
+XYZ, generation and RGB bits let the driver emit that ID directly,
+skipping a second lookup by projected XY. A miss appends a new record.
+The driver snapshots all three IDs before emitting a triangle, so even
+indices colliding in a single slot cannot overwrite an earlier reference.
+A change in RGB starts a new interval of valid IDs. Positions stay cached,
+but a colour change back to a previous RGB can require another record.
+Explicit VBO input also checks the current store, mapping and
+highest referenced index before reading. No GL object names are created
+and no application storage is retained beyond its normal GL lifetime. On AArch64 a miss converts both centred
+coordinates with the quarter-subpixel bias using NEON. The scalar path
+uses the same rounding rule.
+
+Pixel projection shifts the two absolute offsets by the binary zoom
+and restores their signs after checking that both magnitudes fit in
+11 bits. The validated rotation and signed-short inputs keep the offsets
+away from INT_MIN. This preserves truncation toward zero for negative
+coordinates. An overflow on either axis still sends the triangle through
+the general path before testing for coincident vertices or a common
+outside plane.
+
+The projection storage case of `webgltest matrix` covers repeated draws,
+in-place edits without a setter, rebinding, colour changes and VBO updates
+through `glBufferSubData`. The internal counters `reuse_hits` and
+`reuse_checks` count direct references and new records respectively.
+They do not count the mandatory source reads or hardware cache hits.
