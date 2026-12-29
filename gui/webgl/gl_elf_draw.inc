@@ -9,12 +9,19 @@ extern int cz__gl_elf_submit(u32 *, const char *, const cz_v3d_linked_draw_t *, 
 /* CPU-readable and GPU-readable indices, charged to the owning context.
  * Cache entries are hints. Never assume a client kept memory unchanged
  * between calls, even when both pointer and index are identical. */
+/* XY fits in signed shorts after the projection range check. Keep
+ * the common-plane mask alongside the ID in the same 16-byte slot. */
+struct projected_ref { i16 x, y; u16 id, outside; };
 struct layer_compact {
     /* High 48 bits are the raw XYZ, low 16 bits a one-based vertex ID. */
     struct layer_hit { u64 xyz_id, rg; u32 blue; } hit[128];
     unsigned vertices, run, base;
-    /* A colour change never affects position in a matched program. */
-    struct projected_point { u64 key; layer_point xy; } projected[128];
+    /* A slot owns a snapshot of exactly one short XYZ and its transform
+     * generation. The ID addresses an immutable record in layer_stream. */
+    struct projected_point {
+        u64 key;
+        struct projected_ref ref;
+    } projected[128];
     layer_projection projection;
     unsigned epoch;
     bool matched, valid;
@@ -113,7 +120,11 @@ static bool elf_flush_gather(cz_gl_ctx_t *c, unsigned count)
             gl_error(GL_INVALID_OPERATION);
             return false;
         }
-        if (!c->failure) c->native.projected_triangles += count / 3;
+        if (!c->failure) {
+            c->native.projected_triangles += count / 3;
+            c->native.reuse_hits += count - c->compact->vertices;
+            c->native.reuse_checks += c->compact->vertices;
+        }
         return !c->failure;
     }
 #endif
@@ -219,19 +230,26 @@ static inline void pixel_snap(float *xy, const cz_gl_ctx_t *c)
 #endif
 }
 
+static bool xyz_layout(const cz_gl_ctx_t *c)
+{
+    const gl_array_source_t *s = &c->arrays.attrib[0];
+    return s->enabled && !s->divisor &&
+        s->components == 3 && s->type == GL_SHORT && s->stride == 6 && !s->normalized &&
+        !c->arrays.attrib[1].enabled;
+}
+
 static bool xyz_client(const cz_gl_ctx_t *c)
 {
     const gl_array_source_t *s = &c->arrays.attrib[0];
-    return s->enabled && !s->buffer && s->pointer && !s->divisor &&
-        s->components == 3 && s->type == GL_SHORT && s->stride == 6 && !s->normalized &&
-        !c->arrays.attrib[1].enabled && s->pointer <= (uintptr_t)-1 - 65536u * 6u;
+    return xyz_layout(c) && !s->buffer && s->pointer &&
+        s->pointer <= (uintptr_t)-1 - 65536u * 6u;
 }
 
 #ifndef CZ_USER_LIB
 /* Keep the element count for uniform boundaries, statistics and replay.
  * Each run gets a disjoint interval of vertex IDs, including when a
  * shader uses identical positions with a different transform. */
-static inline layer_point projected_at(struct layer_compact *p, const u8 *src, const u8 *at, bool exact)
+static inline struct projected_ref projected_at(struct layer_compact *p, const u8 *src, const u8 *at, bool exact)
 {
     u16 index;
     u32 xy;
@@ -242,16 +260,28 @@ static inline layer_point projected_at(struct layer_compact *p, const u8 *src, c
     struct projected_point *slot = &p->projected[index % CZ_ARRAY_SIZE(p->projected)];
     u64 key = ((u64)(u16)z << 48) | ((u64)xy << 16) | p->epoch;
     if (slot->key != key) {
+        const layer_projection *t = &p->projection;
+        i16 x = (i16)xy, y = (i16)(xy >> 16);
+        layer_point xy_out;
+        /* Identity rotation is exact for all accepted integer offsets. */
+        if (t->sn == 0 && t->co == 16384)
+            xy_out = layer_project_pixel(t, x + t->ox, y + t->oy, z);
+        else
+            xy_out = exact ? layer_project_exact(t, x, y, z) : layer_project(t, x, y, z);
+        /* Valid coordinates are bounded by the viewport centre +/- 2047.
+         * Never cache the out-of-range sentinel in a narrowed coordinate. */
+        if (xy_out.x == -2147483647 - 1) return (struct projected_ref){.outside = 16};
+        unsigned mask = (xy_out.x < 0) | ((xy_out.x >= 2*t->cx) << 1) |
+                        ((xy_out.y < 0) << 2) | ((xy_out.y >= 2*t->cy) << 3);
         slot->key = key;
-        slot->xy = exact ? layer_project_exact(&p->projection, (i16)xy, (i16)(xy >> 16), z)
-                         : layer_project(&p->projection, (i16)xy, (i16)(xy >> 16), z);
+        slot->ref = (struct projected_ref){xy_out.x, xy_out.y, 0, mask};
     }
-    return slot->xy;
+    return slot->ref;
 }
 
 static inline bool project_triangle(cz_gl_ctx_t *c, struct layer_compact *p,
                                     const u8 *src, const u8 *indices, bool exact,
-                                    layer_point v[3])
+                                    struct projected_ref v[3])
 {
     if (c->projection_dirty) {
         c->projection_dirty = false;
@@ -267,8 +297,17 @@ static inline bool project_triangle(cz_gl_ctx_t *c, struct layer_compact *p,
     v[0] = projected_at(p, src, indices, exact);
     v[1] = projected_at(p, src, indices + 2, exact);
     v[2] = projected_at(p, src, indices + 4, exact);
-    const int uncertain = -2147483647 - 1;
-    return v[0].x != uncertain && v[1].x != uncertain && v[2].x != uncertain;
+    return !((v[0].outside | v[1].outside | v[2].outside) & 16u);
+}
+
+static inline bool projected_outside(const struct projected_ref v[3])
+{
+    u32 x, y, z;
+    __builtin_memcpy(&x, v, 4);
+    __builtin_memcpy(&y, v+1, 4);
+    __builtin_memcpy(&z, v+2, 4);
+    return x == y || y == z || x == z ||
+           (v[0].outside & v[1].outside & v[2].outside);
 }
 
 /* Once projected, vertex identity depends only on screen XY and RGB.
@@ -279,10 +318,20 @@ static bool append_projected(cz_gl_ctx_t *c, const u8 *indices)
     struct layer_compact *p = c->compact;
     if (c->batch_count + 3 > CZ_ARRAY_SIZE(p->indices) ||
         p->vertices + 3 > c->layer_capacity) return false;
-    const u8 *src = (const u8 *)c->arrays.attrib[0].pointer;
-    layer_point v[3];
+    const gl_array_source_t *attr = &c->arrays.attrib[0];
+    const u8 *src = (const u8 *)attr->pointer;
+    if (attr->buffer) {
+        /* A new draw can reference a different part of the VBO. Check
+         * storage, mapping and range before reading any of its vertices. */
+        u16 ids[3];
+        __builtin_memcpy(ids, indices, sizeof ids);
+        unsigned last = CZ_MAX(ids[0], CZ_MAX(ids[1], ids[2]));
+        src = arrays_address(attr->buffer, attr->pointer, 6, 0, (last + 1u) * 6u);
+        if (!src) return false;
+    }
+    struct projected_ref v[3];
     if (!project_triangle(c, p, src, indices, true, v)) return false;
-    if (c->batch_count && pixel_triangle_reject(c, 0, v[0], v[1], v[2])) {
+    if (c->batch_count && projected_outside(v)) {
         ++c->submitted;
         ++c->native.rejected_triangles;
         return true;
@@ -297,22 +346,24 @@ static bool append_projected(cz_gl_ctx_t *c, const u8 *indices)
 #if defined(__aarch64__) && defined(__ARM_NEON)
     int32x2_t centre = { p->projection.cx, p->projection.cy };
 #endif
+    /* IDs increase monotonically. Everything above base was emitted
+     * with the current RGB. A colour change closes the interval without
+     * clearing the position table or changing previous vertices. */
+    if (!n || p->hit[0].rg != rg || p->hit[0].blue != blue) {
+        p->base = n;
+        p->hit[0].rg = rg;
+        p->hit[0].blue = blue;
+    }
+    unsigned base = p->base;
     for (unsigned i = 0; i < 3; ++i) {
-        /* Both axes fit in signed 16 bits (centre +/- 2047). Keep 48
-         * position bits and reserve the low 16 for the one-based ID. */
-        u64 xy;
-        __builtin_memcpy(&xy, &v[i], sizeof xy);
-        struct layer_hit *hit = &p->hit[indices[2*i] % CZ_ARRAY_SIZE(p->hit)];
-        u64 key = xy << 16;
-        u64 old = hit->xyz_id;
-        u64 diff = ((old ^ key) >> 16) | (hit->rg ^ rg) | (hit->blue ^ blue);
-        if ((u16)old && !diff) {
-            out[i] = (u16)old - 1;
+        if (v[i].id > base) {
+            out[i] = v[i].id - 1;
             continue;
         }
         float *dst = stream + n*LAYER_WORDS;
 #if defined(__aarch64__) && defined(__ARM_NEON)
-        int32x2_t delta = vsub_s32(vreinterpret_s32_u64(vcreate_u64(xy)), centre);
+        int32x2_t point = {v[i].x, v[i].y};
+        int32x2_t delta = vsub_s32(point, centre);
         int32x2_t bias = vorr_s32(vshr_n_s32(delta, 31), vdup_n_s32(1));
         vst1_f32(dst, vcvt_n_f32_s32(vadd_s32(vshl_n_s32(delta, 6), bias), 2));
 #else
@@ -323,9 +374,10 @@ static bool append_projected(cz_gl_ctx_t *c, const u8 *indices)
         __builtin_memcpy(dst+2, &rg, 8);
         __builtin_memcpy(dst+4, &blue, 4);
         out[i] = n++;
-        hit->xyz_id = key | n;
-        hit->rg = rg;
-        hit->blue = blue;
+        /* The last reference to a slot necessarily owns its key. If
+         * two indices collide, the later key change also cleared its ID
+         * before this loop, so the later store always wins. */
+        p->projected[indices[2*i] % CZ_ARRAY_SIZE(p->projected)].ref.id = n;
     }
     p->vertices = n;
     c->batch_count += 3;
@@ -344,10 +396,10 @@ static bool compact_append(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
         p->run = run;
     }
     const u8 *src = (const u8 *)c->arrays.attrib[0].pointer;
-    layer_point v[3];
+    struct projected_ref v[3];
     if (p->matched && count == 3 && c->batch_count &&
         project_triangle(c, p, src, indices, false, v) &&
-        pixel_triangle_reject(c, 0, v[0], v[1], v[2])) {
+        projected_outside(v)) {
         ++c->submitted;
         ++c->native.rejected_triangles;
         return true;
@@ -405,11 +457,12 @@ static bool compact_begin(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
         c->projection_dirty = true;
         c->compact->epoch = 65535;
     }
-    memset(c->compact->hit, 0, sizeof(c->compact->hit));
     c->compact->vertices = c->compact->run = c->compact->base = c->batch_calls = 0;
     c->batch_projected = count == 3 && c->compact->matched &&
         layer_project_direct_ok(c, sg_current()) && append_projected(c, indices);
     if (!c->batch_projected) {
+        if (c->arrays.attrib[0].buffer) return false;
+        memset(c->compact->hit, 0, sizeof(c->compact->hit));
         /* Do not reuse exact samples in the conservative culling path. */
         c->projection_dirty = true;
         if (!compact_append(c, indices, count)) return false;
@@ -427,13 +480,18 @@ static bool compact_begin(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
  * stream. Validate pointer arithmetic even when indices are unaligned. */
 static bool elf_append_xyz(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
 {
-    if (!c->batch_first || !xyz_client(c)) return false;
+    if (!c->batch_first) return false;
 #ifndef CZ_USER_LIB
     if (c->batch_projected) {
-        if (count != 3 || !append_projected(c, indices)) return false;
+        if (count != 3 || !xyz_layout(c) ||
+            (!c->arrays.attrib[0].buffer && !xyz_client(c)) ||
+            !append_projected(c, indices)) return false;
         c->batch_xyz = true;
         return true;
     }
+#endif
+    if (!xyz_client(c)) return false;
+#ifndef CZ_USER_LIB
     if (c->compact && c->compact->vertices)
         return compact_append(c, indices, count);
 #endif
@@ -569,7 +627,9 @@ static bool stream_gather(cz_gl_ctx_t *c, sg_binary *b, unsigned first, unsigned
     }
 #ifndef CZ_USER_LIB
     if (c->compact) c->compact->vertices = 0;
-    if (words == 6 && indices && width == 2 && xyz_client(c) && elf_position_layout(b, 3) &&
+    if (words == 6 && indices && width == 2 &&
+        (xyz_client(c) || (count == 3 && c->arrays.attrib[0].buffer && xyz_layout(c))) &&
+        elf_position_layout(b, 3) &&
         compact_begin(c, indices, count)) return true;
 #endif
     unsigned pos = 0;

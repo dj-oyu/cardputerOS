@@ -268,6 +268,64 @@ static int matrix_layer_case(cz_tty_t *tty, cz_gl_ctx_t *ctx)
     return bad ? 7 : matrix_grid_case(tty, ctx, loc, tint);
 }
 
+/* Reuse the same three indices and uniforms throughout. Old draws must
+ * survive changes to both client memory and the captured buffer store. */
+static int matrix_projection_storage(cz_gl_ctx_t *ctx, int offset)
+{
+    const u16 idx[] = {0,1,2};
+    i16 xyz[] = {-880,-80,0, -720,-80,0, -800,80,0};
+    i16 other[] = {-240,-80,0, -80,-80,0, -160,80,0};
+    cz_gl_begin_frame(ctx);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glUniform4f(offset, 0,0,0,0);
+    gl_native_stats before = cz_webgl_probe_native(ctx, false);
+    glVertexAttribPointer(0, 3, GL_SHORT, false, 6, xyz);
+    glVertexAttrib4Nub(1, 255,0,0,255);
+    for (int i = 0; i < 16; ++i)
+        glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, idx);
+
+    /* No setter between the stable run and this in-place edit. */
+    for (int j = 0; j < 9; j += 3) xyz[j] += 320;
+    glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, idx);
+    glVertexAttribPointer(0, 3, GL_SHORT, false, 6, other);
+    glVertexAttrib4Nub(1, 0,255,0,255);
+    glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, idx);
+    glVertexAttrib4Nub(1, 0,0,255,255);
+    glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, idx);
+
+    unsigned buf = 0;
+    glGenBuffers(1, &buf);
+    if (!buf) return 10;
+    glBindBuffer(GL_ARRAY_BUFFER, buf);
+    for (int j = 0; j < 9; j += 3) other[j] += 320;
+    glBufferData(GL_ARRAY_BUFFER, sizeof other, other, GL_DYNAMIC_DRAW);
+    glVertexAttribPointer(0, 3, GL_SHORT, false, 6, NULL);
+    glVertexAttrib4Nub(1, 255,255,0,255);
+    glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, idx);
+    for (int j = 0; j < 9; j += 3) other[j] += 320;
+    glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof other, other);
+    glVertexAttrib4Nub(1, 255,0,255,255);
+    glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, idx);
+
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    for (int j = 0; j < 9; j += 3) other[j] += 320;
+    glVertexAttribPointer(0, 3, GL_SHORT, false, 6, other);
+    glDeleteBuffers(1, &buf);
+    glVertexAttrib4Nub(1, 0,255,255,255);
+    glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, idx);
+    if (cz_gl_end_frame(ctx, NULL) < 0 || glGetError()) return 11;
+    const u16 *out = cz_gl_output(ctx);
+    gl_native_stats after = cz_webgl_probe_native(ctx, false);
+    if (!cz_is_emulated() && (after.reuse_hits - before.reuse_hits < 45 ||
+        after.projected_triangles - before.projected_triangles != 22)) return 19;
+    const u16 expected[] = {0xf800, 0xf800, 0x001f, 0xffe0, 0xf81f, 0x07ff};
+    if (!out) return 12;
+    for (unsigned i = 0; i < CZ_ARRAY_SIZE(expected); ++i)
+        if (out[53*320+60+40*i] != expected[i] || out[53*320+80+40*i])
+            return 13 + i;
+    return 0;
+}
+
 /* A fully rejected middle range must not poison the next translation.
  * The last two draws also reuse the same client pointer with new data. */
 static int matrix_projection_case(cz_tty_t *tty, cz_gl_ctx_t *ctx)
@@ -342,7 +400,7 @@ static int matrix_projection_case(cz_tty_t *tty, cz_gl_ctx_t *ctx)
     out = cz_gl_output(ctx);
     if (!out || out[53*320+120] != 0xf800 || out[53*320+160] != 0x07e0 ||
         out[53*320+200] != 0x001f) return 9;
-    return 0;
+    return matrix_projection_storage(ctx, offset);
 }
 
 static int probe_matrix(cz_tty_t *tty)

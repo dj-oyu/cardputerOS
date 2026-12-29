@@ -824,10 +824,11 @@ constant clip z and w, and viewport scale. This covers a specific
 quantised orthographic transform with integer translation, Q14 rotation
 and power-of-two scaling. Other shaders use the normal indexed path.
 
-A 128-entry table (2 KiB) caches only the coverage test's coordinates.
-Each entry includes the actual short XYZ and a generation advanced after
-uniform writes, including writes after a fully rejected range. Colours
-remain part of the separate packed vertex lookup. Uncertain rotations
+A 128-entry table (2 KiB) caches the projection and, for direct draws,
+a reference to the packed vertex. It also caches the four outside-plane
+bits. The identity rotation uses integer translation directly. Each entry includes the actual short
+XYZ and a generation advanced after uniform writes, including writes
+after a fully rejected range. Uncertain rotations
 near truncation boundaries, out-of-range coordinates and unsupported
 uniforms retain the original geometry. The QPU still shades surviving
 vertices. Rejected triangles count toward the logical triangle total.
@@ -846,8 +847,8 @@ application still provides the original short XYZ data and shader.
 The projection rounds the two products separately in binary32 before
 adding or subtracting, then truncates and scales in the original order.
 Position cache entries include the current uniform generation. Packed
-vertices can span uniform changes because their keys use the final
-screen XY and exact RGB. The private shader consumes five words per
+vertices from different uniform generations can share a submission.
+Changing the generation invalidates a slot's packed vertex ID on access. The private shader consumes five words per
 vertex and shares the index list. Its only uniform is viewport scale.
 Coordinates outside the checked range or unsupported uniforms end the
 projected batch before the original program processes the next draw.
@@ -868,8 +869,23 @@ buffers-only mode, invalidation and stream drains revoke the shortcut.
 No client memory becomes immutable as a result.
 
 The projected stream handles opaque byte colour writes at location 1
-using the same UNORM table as the general setter. Packed vertex lookups
-compare pixel coordinates and all three colour bit patterns before
-subtracting the viewport centre. On AArch64 a miss converts both centred
+using the same UNORM table as the general setter. For each referenced index the driver
+reads exactly six bytes, even if the application reused an address.
+The slot holds a one-based ID in the private vertex buffer. Matching
+XYZ, generation and RGB bits let the driver emit that ID directly,
+skipping a second lookup by projected XY. A miss appends a new record.
+The driver snapshots all three IDs before emitting a triangle, so even
+indices colliding in a single slot cannot overwrite an earlier reference.
+A change in RGB starts a new interval of valid IDs. Positions stay cached,
+but a colour change back to a previous RGB can require another record.
+Explicit VBO input also checks the current store, mapping and
+highest referenced index before reading. No GL object names are created
+and no application storage is retained beyond its normal GL lifetime. On AArch64 a miss converts both centred
 coordinates with the quarter-subpixel bias using NEON. The scalar path
 uses the same rounding rule.
+
+The projection storage case of `webgltest matrix` covers repeated draws,
+in-place edits without a setter, rebinding, colour changes and VBO updates
+through `glBufferSubData`. The internal counters `reuse_hits` and
+`reuse_checks` count direct references and new records respectively.
+They do not count the mandatory source reads or hardware cache hits.
