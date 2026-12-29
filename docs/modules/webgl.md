@@ -776,3 +776,20 @@ small draws per case. It checks pixels and prints route and submission
 counts. The small-both case moves the same triangle 430 times while
 alternating its colour. It also checks the trailing setter, readback
 and the next frame. `webgltest fast` also tests index lifetime and range errors.
+
+### Per-draw uniforms in GL layers
+
+Kernel GL layers can retain uniform ranges for gathered client arrays
+as well as VBOs. The driver consumes the client data before returning
+from the draw. Consecutive indexed triangles with tightly packed
+unnormalized GL_SHORT xyz positions and a constant RGB attribute can
+append directly to the shared stream. New origins can therefore share
+a submission without keeping pointers into the application's SD cache.
+The snapped 2D path still flushes when its factored projection changes.
+The ELF interface keeps its existing isolation boundary and does not
+pass kernel range pointers from userspace.
+
+The layer case of `webgltest matrix` changes both vertex and fragment
+uniforms, overwrites client arrays after each call, changes the final
+uniform without drawing and verifies the resulting pixels. On hardware
+it requires one submission for eight draws.

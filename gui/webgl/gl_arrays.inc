@@ -894,8 +894,9 @@ static __attribute__((noinline)) void elements_general(int mode, int count, int 
     /* Growth may block. Keep it out of the small-draw leaf routine. */
     if (mode == GL_TRIANGLES && type == GL_UNSIGNED_SHORT && (count == 3 || count == 6)) {
         cz_gl_ctx_t *c = gl_hot_context();
-        if (attrib_snapshot(c) && c->batch_stride == 20 && c->batch_first &&
-            c->batch_count + (unsigned)count > c->layer_capacity) {
+        if (attrib_snapshot(c) && c->batch_first &&
+            (c->batch_count + (unsigned)count) * c->batch_stride >
+                c->layer_capacity * LAYER_WORDS * sizeof(float)) {
             flush_stream(c);
             if (!c->failure && !c->nverts) layer_make_room(c);
         }
@@ -937,6 +938,9 @@ void glDrawElements(int mode, int count, int type, const void *indices)
                  !c->in_begin && !c->draining && c->mode == GL_TRIANGLES &&
                  !c->buffers_only && !c->arrays.vao->element)) &&
                 elf_append_xy(c, indices, count)) return;
+            if (c->batch_stride == 24 && attrib_snapshot(c) && c->mode == GL_TRIANGLES &&
+                !c->buffers_only && !c->arrays.vao->element &&
+                elf_append_xyz(c, indices, count)) return;
             /* Client-state changes, glBegin and buffers-only transitions
              * all revoke layer_client before accepting more commands. */
             if (count == 3 && c->layer_client && c->layer_ready &&

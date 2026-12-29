@@ -37,6 +37,10 @@ static bool elf_submit_stream(cz_gl_ctx_t *c, sg_binary *b, const float *stream,
     int rc = cz__gl_elf_submit(&b->handle, b->linked_sources, &d, c->layer);
     if (rc == -CZ_ENOSYS) b->unsupported = true;
 #else
+    if (c->runs && c->runs->n) {
+        d.ranges = c->runs->range;
+        d.range_count = c->runs->n;
+    }
     int rc = cz_v3d_submit_linked(&d);
 #endif
     submitting = NULL;
@@ -49,7 +53,11 @@ static bool elf_submit_stream(cz_gl_ctx_t *c, sg_binary *b, const float *stream,
         gl_error(GL_INVALID_OPERATION);
         return true;
     }
-    damage_stream(c, b, stream, count, stride);
+#ifndef CZ_USER_LIB
+    if (d.range_count) damage_full(c);
+    else
+#endif
+        damage_stream(c, b, stream, count, stride);
     c->pending_clear = c->solid = false;
     c->submitted += count / 3;
     c->native.draws += c->batch_calls;
@@ -74,8 +82,22 @@ static bool elf_flush_gather(cz_gl_ctx_t *c, unsigned count)
     bool inside = c->in_begin;
     if (!inside) glBegin(GL_TRIANGLES);
     if (!c->in_begin) return false;
+#ifndef CZ_USER_LIB
+    /* On a driver refusal retain the captured attributes and uniforms.
+     * The caller may already have recycled all client-side storage. */
+    u32 *vs = b->values[0], *fs = b->values[1];
+    unsigned ri = 0, end = 0;
+#endif
     const float *v = c->layer_stream;
     for (unsigned i = 0; i < count && !c->failure; ++i, v += stride / sizeof(float)) {
+#ifndef CZ_USER_LIB
+        if (i == end && c->runs && ri < c->runs->n) {
+            const cz_v3d_linked_range_t *range = &c->runs->range[ri++];
+            b->values[0] = (u32 *)range->vertex_uniforms;
+            b->values[1] = (u32 *)range->fragment_uniforms;
+            end += range->count;
+        }
+#endif
         float restored[5];
         const float *input = v;
         if (c->batch_pixels) {
@@ -89,21 +111,25 @@ static bool elf_flush_gather(cz_gl_ctx_t *c, unsigned count)
             gl_error(GL_INVALID_OPERATION);
         }
     }
+#ifndef CZ_USER_LIB
+    b->values[0] = vs;
+    b->values[1] = fs;
+#endif
     if (!inside) glEnd();
     return !c->failure;
 }
 
-/* Layout proof for two-component client arrays plus a constant RGB
+/* Layout proof for two- or three-component positions plus a constant RGB
  * attribute. Locations and packed offsets must both agree. No assumptions
  * about the meaning of the shader, its uniforms or the input coordinates. */
-static bool elf_xy_layout(const sg_binary *b)
+static bool elf_position_layout(const sg_binary *b, int size)
 {
     unsigned mask = 0;
     for (int i = 0; i < b->vs.symbols_n; ++i) {
         const sg_symbol *s = &b->vs.symbols[i];
         if (s->kind != SG_ATTR) continue;
-        if (s->location == 0 && s->type == 2 && s->result == 1) mask |= 1;
-        else if (s->location == 1 && s->type == 3 && s->result == 3) mask |= 2;
+        if (s->location == 0 && s->type == size && s->result == 1) mask |= 1;
+        else if (s->location == 1 && s->type == 3 && s->result == size + 1) mask |= 2;
         else return false;
     }
     return mask == 3;
@@ -149,6 +175,29 @@ static inline void pixel_snap(float *xy, const cz_gl_ctx_t *c)
 
 /* Subsequent small u16 draws append directly to the existing packed
  * stream. Validate pointer arithmetic even when indices are unaligned. */
+static bool elf_append_xyz(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
+{
+    const gl_array_source_t *s = &c->arrays.attrib[0];
+    if (!c->batch_first || !s->enabled || s->buffer || !s->pointer || s->divisor ||
+        s->components != 3 || s->type != GL_SHORT || s->stride != 6 || s->normalized ||
+        c->arrays.attrib[1].enabled || s->pointer > (uintptr_t)-1 - 65536u * 6u ||
+        (c->batch_count + count) * 6 > c->layer_capacity * LAYER_WORDS) return false;
+    float *dst = c->layer_stream + c->batch_count * 6;
+    for (unsigned i = 0; i < count; ++i, dst += 6) {
+        u16 index;
+        i16 xyz[3];
+        __builtin_memcpy(&index, indices + 2*i, 2);
+        __builtin_memcpy(xyz, (const u8 *)s->pointer + 6*index, sizeof(xyz));
+        dst[0] = xyz[0];
+        dst[1] = xyz[1];
+        dst[2] = xyz[2];
+        __builtin_memcpy(dst+3, c->arrays.current[1], 3*sizeof(float));
+    }
+    c->batch_count += count;
+    ++c->batch_calls;
+    return true;
+}
+
 static bool elf_append_xy(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
 {
     const gl_array_source_t *s = &c->arrays.attrib[0];
@@ -275,8 +324,8 @@ static bool stream_gather(cz_gl_ctx_t *c, sg_binary *b, unsigned first, unsigned
             return true;
         }
         c->batch_stride = words * sizeof(float);
-        c->batch_first = words == 5 && elf_xy_layout(b);
-        c->batch_pixels = c->layer && c->batch_first && layer_pixel_matrix(c, b);
+        c->batch_first = (words == 5 || words == 6) && elf_position_layout(b, words - 3);
+        c->batch_pixels = c->layer && words == 5 && c->batch_first && layer_pixel_matrix(c, b);
         if (c->batch_pixels)
             for (unsigned i = 0; i < n; i++) pixel_snap(c->layer_stream + i*words, c);
         c->batch_count = n;

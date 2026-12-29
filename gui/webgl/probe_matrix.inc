@@ -152,9 +152,72 @@ static int matrix_case(cz_tty_t *tty, cz_gl_ctx_t *ctx, int mode)
     return bad || error || n != count ? 8 : 0;
 }
 
+/* Gather independent client meshes whose storage can be reused immediately.
+ * The last setter must not affect a pending range. Test both full and
+ * partial triangles by checking the interior and a clear gap. */
+static int matrix_layer_case(cz_tty_t *tty, cz_gl_ctx_t *ctx)
+{
+    cz_gl_begin_frame(ctx);
+    unsigned vs = array_shader(tty, GL_VERTEX_SHADER,
+        "attribute vec3 pos;attribute vec3 color;uniform vec2 offset;varying vec3 rgb;"
+        "void main(){vec2 p=pos.xy+offset;gl_Position=vec4(p.x/64.,(p.y+pos.z)/32.,0.,1.);rgb=color;}");
+    unsigned fs = array_shader(tty, GL_FRAGMENT_SHADER,
+        "precision mediump float;varying vec3 rgb;uniform vec3 tint;"
+        "void main(){gl_FragColor=vec4(tint*rgb,1.);}");
+    if (!vs || !fs) return 1;
+    unsigned program = glCreateProgram();
+    glAttachShader(program, vs);
+    glAttachShader(program, fs);
+    glBindAttribLocation(program, 0, "pos");
+    glBindAttribLocation(program, 1, "color");
+    glLinkProgram(program);
+    int ok = 0;
+    glGetProgramiv(program, GL_LINK_STATUS, &ok);
+    if (!ok) return 2;
+    glUseProgram(program);
+    int loc = glGetUniformLocation(program, "offset");
+    int tint = glGetUniformLocation(program, "tint");
+    if (loc < 0 || tint < 0) return 3;
+    glEnableVertexAttribArray(0);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_DEPTH_TEST);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    for (int i = 0; i < 8; ++i) {
+        i16 xyz[] = {-6,-9,3, 6,-9,3, 0,3,3};
+        u16 idx[] = {0,1,2};
+        glUniform2f(loc, (float)(16*i-56), 0);
+        glUniform3f(tint, !(i&1), i&1, 1);
+        glVertexAttribPointer(0, 3, GL_SHORT, false, 6, xyz);
+        glVertexAttrib4Nub(1, 255, 255, i&2 ? 255 : 0, 255);
+        glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, idx);
+        memset(xyz, 0, sizeof xyz);
+        memset(idx, 0, sizeof idx);
+    }
+    glUniform2f(loc, 0, 32);
+    if (cz_gl_end_frame(ctx, NULL) != 8 || glGetError()) return 4;
+    const u16 *out = cz_gl_output(ctx);
+    if (!out) return 5;
+    unsigned bad = 0;
+    for (int i = 0; i < 8; ++i) {
+        u16 expected = ((i&1) ? 0x07e0 : 0xf800) | ((i&2) ? 31 : 0);
+        bad += out[128*32 + 16*i + 8] != expected;
+        bad += out[128*32 + 16*i] != 0;
+    }
+    gl_native_stats st = cz_webgl_probe_native(ctx, false);
+    cz_tty_printf(tty,"matrix layer native=%u scalar=%u submits=%u bad=%u\n",
+                  st.draws, st.scalar_draws, st.submits, bad);
+    if (!cz_is_emulated() && (st.submits != 1 || st.draws != 8 || st.scalar_draws)) return 6;
+    return bad ? 7 : 0;
+}
+
 static int probe_matrix(cz_tty_t *tty)
 {
-    int failed = 0;
+    cz_gl_ctx_t *layer = cz_gl_create_layer(128,64);
+    if (!layer) return 1;
+    int failed = matrix_layer_case(tty, layer);
+    cz_gl_destroy(layer);
+    if (failed) cz_tty_printf(tty, "matrix layer stage=%d\n", failed);
     for (int mode = 0; mode < 7; ++mode) {
         cz_gl_ctx_t *ctx = cz_gl_create(320,300);
         if (!ctx) return 1;

@@ -9,7 +9,10 @@ struct uniform_runs {
 
 static bool save_uniform_run(cz_gl_ctx_t *c, sg_binary *b)
 {
-    if (!c->batch_count || c->batch_stride || c->layer || c->draining ||
+    /* Gathered attributes are already independent of the client's VAO.
+     * A snapped pixel stream, however, depends on a single factored MVP. */
+    if (!c->batch_count || (c->batch_stride && (!c->layer || c->batch_pixels)) ||
+        c->draining ||
         c->msaa4 || c->stencil || c->lost || c->failure || c->nverts ||
         !b->native || b->nblock || b->native->instance_mask) return false;
     for (unsigned i = 0; i < b->fs.stage->layout.nsampler; ++i)
