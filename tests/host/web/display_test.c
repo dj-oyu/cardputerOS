@@ -83,6 +83,7 @@ int64_t czweb_load(uint32_t kind, const uint8_t *url, size_t n)
     if (kind == 0) return give(g_page, g_npage);
     if (kind == 3) {
         size_t len = 0;
+        if (!strcmp(u, "card")) return -1;
         g_body = (char *)web_font(!n ? 2 : !strcmp(u, "bold"), &len);
         return g_body ? (int64_t)len : -1;
     }

@@ -436,6 +436,27 @@ def web_faces(ctx):
     return "the next page is that page"
 
 
+@test("card_font", "web")
+def web_card_font(ctx):
+    """font.cjk is used for all text, and the kernel's fonts for what it lacks.  Here DejaVu Sans, which every card has: letters, no kanji."""
+    _scripts(ctx)
+    with _Browser(ctx, "web-card-font", sd=ctx.sd_image("web-card-font", settings=["font.cjk=/sd/system/fonts/DejaVuSans.ttf"])) as b:
+        ja = b.open("/ja.html", r"ja: ([\d.]+) ([\d.]+)")
+        check(27 < float(ja.group(1)) < 30 and ja.group(2) == "24", f"not the fonts expected: {ja.groups()}")     # kernel's: 21 and 24
+        time.sleep(1)
+        b.shot("ja")
+        b.open("/faces")
+        ja = b.open("/ja.html", r"ja: ([\d.]+) ([\d.]+)")
+        check(27 < float(ja.group(1)) < 30, f"gone after a page with fonts of its own: {ja.groups()}")
+        b.g.cmd("cfg set web.card_font 0")
+        b.g.cmd("app launcher")
+        time.sleep(1)
+        off = b.open("/ja.html", r"ja: ([\d.]+) ([\d.]+)")
+        check(off.groups() == ("21", "24"), f"not turned off: {off.groups()}")
+        check(not b.g.faulted(), f"fault: {b.g.faulted()}")
+    return f"{ja.group(1)} px for abc"
+
+
 @test("floats", "web")
 def web_floats(ctx):
     """A bar of the lower edge comes after the end of the page, also after scripts changed it; H hides a dialog and brings it back."""

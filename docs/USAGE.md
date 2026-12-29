@@ -237,8 +237,9 @@ Where a site forbids code made from text (`Content-Security-Policy` without `'un
 A script that computes for 10 s without a pause is stopped; the page stays. If its scripts fail and leave an empty page, it is shown without them. Settings: `web.scripts=0` (none), `web.script_seconds` (1-60),
 `web.script_mb` (their memory, default 64).
 
-With a mouse: click a link or button, turn the wheel, back and forward buttons. `web ADDRESS` in the shell opens a page. Pages are shown in the built-in bitmap font;
-for Japanese, a font on the card (`/sd/system/fonts/`, setting `font.cjk`) is used if there is one.
+With a mouse: click a link or button, turn the wheel, back and forward buttons. `web ADDRESS` in the shell opens a page. Pages are shown in the built-in bitmap font,
+or in a font that you put on the card: copy a `.ttf` or `.otf` with Japanese (for example BIZ UDGothic from Google Fonts) to `/sd/system/fonts/` and open the app again. It is used for
+letters too; less text fits on the screen, but all kanji can be read. With several fonts there, `font.cjk` names the one to use.
 
 ### Shader Lab
 
@@ -1972,6 +1973,7 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `ui.status_volts` | 0 | show the battery voltage next to the percentage in the status bar (Settings > Display > *Battery voltage*) |
 | `usb.console` | 0 | USB serial console for a PC on at boot (USB switch on Slave, right USB-C port) |
 | `web.memory_mb` | 256 | memory the [Web](#web) app's renderer may use, 8-320 MB |
+| `web.card_font` | 1 | 0: the [Web](#web) app draws with the built-in font even if there is a Japanese font on the card |
 | `web.scripts` | 1 | 0: the [Web](#web) app runs no scripts of pages |
 | `web.script_seconds` | 10 | how long such a script may compute without a pause, 1-60 |
 | `web.script_mb` | 64 | memory for them, 4-128 MB |
@@ -2008,7 +2010,7 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `font.vector` | 1 | smooth TrueType text on HDMI (DejaVu fonts in `/sd/system/fonts`); 0 = enlarged pixel fonts |
 | `mouse.speed` | 5 | how fast the mouse arrow moves, 1 (slow) to 10 (fast) |
 | `input.ext_layout` | 0 | layout of USB keyboards: 0 = automatic (Japanese when the keyboard says so or one of its Japanese keys is pressed, else US), 1 = US, 2 = Japanese (JIS); Settings > Keyboard > *USB keyboard layout* |
-| `font.cjk` | (empty) | a Japanese/Chinese/Korean `.ttf`/`.otf` you copied to `/sd/system/fonts` (by default the first non-DejaVu font there) |
+| `font.cjk` | (empty) | a Japanese/Chinese/Korean `.ttf`/`.otf` you copied to `/sd/system/fonts` (by default the first non-DejaVu font there); for the HDMI desktop, and for all text in the [Web](#web) app |
 | `font.cache_kb` | 2048 | memory for rendered glyphs |
 | `mmal.fourcc` | unset | hex VCHIQ service name for the MMAL client; leave it unset for the standard lowercase `'mmal'`. Set it only if a firmware build registers a differently-named MMAL service |
 | `mmal.version` / `mmal.min_version` | unset | ask for another MMAL protocol revision on OPEN (diagnostics; measured here: versions 15, 14 and 12 all answer the same way). Leave them unset unless investigating a firmware variant |

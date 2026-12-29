@@ -133,6 +133,22 @@ PATCHES = [
      "/// The first of `runs` (pairs, in order) that ends at `c` or after it.\npriv fn first_run(runs: Vec<u32>, c: u32) -> u64 {\n    let lo: u64 = 0\n    let hi = runs.len() / 2\n"
      "    while lo < hi {\n        let mid = (lo + hi) / 2\n        if runs[mid * 2 + 1] < c { lo = mid + 1 } else { hi = mid }\n    }\n    lo\n}\n\n"
      "/// The outline of a glyph fitted at `size` pixels per em, in ems."),
+    # The font on the card for all text of pages that name no font there is (lib/web/blood/session.blood).
+    ("fonts/db.blood", "/// Learn what a file holds without keeping its bytes.",
+     "/// Does a face of this file have the character?\npub fn FontDb.file_covers(db: FontDb, path: str, ch: u32) -> bool {\n    let .Some(ix) = db.by_path.lookup_str(path) else { return false }\n"
+     "    for e in db.entries { if e.file == ix && e.info.covers(ch) { return true } }\n    false\n}\n\n"
+     "/// The faces of this file are the standard font from now on. Others are used for characters they lack.\npub fn FontDb.prefer(mut db: FontDb, path: str) {\n"
+     "    let .Some(ix) = db.by_path.lookup_str(path) else { return }\n    let own: Vec<u32> = []\n"
+     "    for i in 0..db.entries.len() { if db.entries[i].file == ix { own.push(i.to_u32()) } }\n"
+     "    if own.is_empty() { return }\n    db.by_family.insert(\"serif\", move own)\n    db_changed(mut db)\n}\n\n"
+     "/// The bytes of a file, for another database: this one cannot use it any more.\npub fn FontDb.take_file(mut db: FontDb, path: str) -> Vec<u8> {\n"
+     "    let .Some(ix) = db.by_path.lookup_str(path) else { return [] }\n    std.mem.take(mut db.files[ix.to_u64()].data)\n}\n\n"
+     "/// Learn what a file holds without keeping its bytes."),
+    # Outlines of kanji are not hinted up to 18 px, as Chrome does it for the two Noto fonts: a quarter of the time of a page of text, and little
+    # to see.  The kernel's own font keeps it: its pixels have to stay on those of the screen.
+    ("paint/grid_fit.blood", "    if std.os.target() is .MacOs { return false }\n    for name in info.families {\n"
+     "        if name.contains(\"Noto Sans CJK JP\") || name.contains(\"Noto Serif CJK JP\") { return true }\n    }\n    false\n",
+     "    for name in info.families { if name == \"Built-in Japanese\" { return false } }\n    true\n"),
 ]
 HEAP = ["malloc", "calloc", "realloc", "free", "posix_memalign"]
 

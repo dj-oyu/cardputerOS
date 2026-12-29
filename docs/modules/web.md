@@ -170,9 +170,14 @@ Public samples of 320x300 with one to six objects take 200-700 ms a frame, as th
 
 **Fonts.** `font.c` makes TrueType files of the kernel's bitmap fonts, in memory: every glyph is the outline of its pixels. One em is 16 pixels, so text of 16 px shows
 the pixels of the bitmap (7 px a letter, 12 px a Japanese character); other sizes are scaled and smoothed. Letters come from the UI font and its fallbacks, once normal and
-once with every pixel doubled to the right for bold (0.1 MB each, made when the app starts). Japanese (1 MB) is made when a page first needs it, unless there is a font on the card
-(`font.cjk`, see [font.md](font.md)), which is then used for it. Kanji beyond JIS level 1 and half-width kana are those of 8 rows (Misaki, 6x8), twice as large. All families look the same,
+once with every pixel doubled to the right for bold (0.1 MB each, made when the app starts). Japanese (1 MB) is made when a page first needs it. Kanji beyond JIS level 1 and half-width kana are those of 8 rows (Misaki, 6x8), twice as large. All families look the same,
 whatever a page asks for, and all letters are equally wide. The font inside blood-browser (a part of Liberation, SIL OFL) is left out by `tools/web_engine.py`.
+
+A font on the card (`font.cjk`, or the first one in the folder that is not DejaVu, see [font.md](font.md); up to 24 MB and a third of `web.memory_mb`) takes their place for all text, once a page other than the start page opens; the kernel's are used for
+characters it lacks, and for all letters if it has none (`use_card` in `session.blood`). `web.card_font=0` turns it off: measure the speed of drawing with the kernel's
+fonts, as all numbers in this file and in HW_BRINGUP.md were, unless a font is what is measured. It stays in memory until the app closes, also when a page with fonts of its own goes. Fonts with kanji are not hinted up to
+18 px, as Chrome does it for the Noto fonts (a quarter of the drawing time). Tried with BIZ UDGothic (4.7 MB, SIL OFL, so neither in the repository nor on the card of a release): JIS level 2 kanji can be read at 10 px,
+a screen of new text takes 20 ms at 16 px (18 with the kernel's font) and 25 ms at 14 px (26), the renderer 3.6 MB more, and reading the file 1.2 s in QEMU, once.
 
 Where the time goes: a glyph is hinted and drawn once for each size, colour level and quarter of a pixel, then its mask is kept as long as the page. The hinter (`autofit` in the `fonts` package) first asks which script each
 glyph is of; `tools/web_engine.py` changes it to ask only for characters the font has, from its index, instead of all of 9 scripts for each font of each page. `font.c` walks along the rows of a glyph with words of bits

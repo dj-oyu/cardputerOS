@@ -43,6 +43,7 @@ static int g_live;
 static char g_title[128], g_urls[4096];
 static unsigned char g_px[4][W * H * 4];
 static int g_draws;
+static int g_card, g_cards, g_japanese;   /* a font on the card (the bold letters); how often it and the Japanese one were read */
 static unsigned g_sum[16];       /* of each picture */
 
 static void check(int ok, const char *what)
@@ -93,7 +94,12 @@ int64_t czweb_load(uint32_t kind, const uint8_t *url, size_t n)
     if (kind == 0) return slurp(g_steps[g_at - 1].file);
     if (kind == 3) {
         size_t len = 0;
-        g_body = (char *)web_font(!n ? 2 : !strcmp(u, "bold"), &len);
+        if (!strcmp(u, "card")) {
+            g_cards++;
+            if (!g_card) return -1;
+        }
+        g_japanese += !n;
+        g_body = (char *)web_font(!n ? 2 : !strcmp(u, "bold") || !strcmp(u, "card"), &len);
         return g_len = g_body ? (long)len : -1;
     }
     const char *base = "http://site.test/";
@@ -237,7 +243,23 @@ int main(int argc, char **argv)
     check(memcmp(g_px[0], g_px[1], sizeof g_px[0]) != 0, "scrolling changes the picture");
     check(memcmp(g_px[0], g_px[2], sizeof g_px[0]) == 0, "scrolling back restores it");
     check(g_px[0][0] == 0x10 && g_px[0][1] == 0x20 && g_px[0][2] == 0x30, "the linked style sheet counts");
+    check(g_cards == 1, "the card is asked for a font");
     check(g_missing == 1, "a missing style sheet is asked for once and left out");
+
+    /* The same page, one with Japanese and a font of its own, the first one again. */
+    static const step_t carded[] = { { 1, 0, "index.html", NULL, NULL }, { 2, 0, NULL, NULL, "card" }, { 1, 0, "@html", NULL, NULL }, { 2, 0, NULL, NULL, "card-ja" },
+        { 1, 0, "index.html", NULL, NULL }, { 2, 0, NULL, NULL, NULL }, { 0 } };
+    static unsigned char bare[W * H * 4];
+    run(page);
+    memcpy(bare, g_px[0], sizeof bare);
+    strcpy(g_html, "<meta charset=utf-8><style>@font-face { font-family: F; src: url(none.ttf) } i { font-family: F }</style><p>Text <i>of</i> \xe6\xbc\xa2\xe5\xad\x97</p>");
+    g_card = 1;
+    g_cards = g_japanese = 0;
+    check(run(carded) == 1 && g_draws == 3, "with a font on the card");
+    check(memcmp(g_px[0], bare, sizeof bare) != 0, "it is used for letters");
+    check(g_japanese == 1, "and the kernel's for what it lacks");
+    check(g_cards == 1 && memcmp(g_px[0], g_px[2], sizeof bare) == 0, "it is read once, and still there after a page with fonts");
+    g_card = 0;
 
     static const step_t pics[] = { { 1, 0, "index.html", NULL, NULL }, { 2, 0, NULL, NULL, NULL }, { 3, 0, NULL, NULL, NULL }, { 2, 0, NULL, NULL, "images" }, { 0 } };
     int before = g_height;

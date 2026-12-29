@@ -50,7 +50,7 @@ const OP_NEAR: i32 = 9
 const LOAD_PAGE: u32 = 0
 const LOAD_SHEET: u32 = 1
 const LOAD_IMAGE: u32 = 2
-const LOAD_FONT: u32 = 3        // "": Japanese; "latin", "bold"
+const LOAD_FONT: u32 = 3        // "": Japanese; "latin", "bold"; "card": the one on the card, if any
 
 const LOAD_NEAR: u32 = 8        // of `want` only: a picture for OP_NEAR
 
@@ -439,6 +439,15 @@ priv fn own_fonts() -> fonts.FontDb needs { Host } {
     db
 }
 
+/// The font on the card, if it has bytes: for all text, or only for what the kernel's letters lack if it has no letters.
+/// Then `have_cjk` says whether it has kana, ideographs or hangul.
+priv fn use_card(mut db: fonts.FontDb, move font: Vec<u8>, mut have_cjk: bool) {
+    if font.is_empty() { return }
+    db.add_file("card", move font)
+    if db.file_covers("card", 'a') && db.file_covers("card", 'Z') { db.prefer("card") }
+    if db.file_covers("card", 0x3042) || db.file_covers("card", 0x4E00) || db.file_covers("card", 0xAC00) { have_cjk = true }
+}
+
 /// Runs until `Host.next` says OP_QUIT. Answers 1 then, and 0 after a trap: the session is lost
 /// with its page, and C may start another.
 @export("czweb_session")
@@ -446,6 +455,7 @@ pub fn czweb_session(w: u32, h: u32, scale: f32) -> i32 needs { Host } {
     let s = Screen { w: w.to_f32(), h: h.to_f32(), scale }
     let db = own_fonts()
     let have_cjk = false
+    let asked_card = false
     // None or one.
     let pages: Vec<Page> = []
     let arg: Vec<u32> = [0, 0, 0, 0, 0, 0]
@@ -461,7 +471,17 @@ pub fn czweb_session(w: u32, h: u32, scale: f32) -> i32 needs { Host } {
             let had_fonts = false
             for p in pages { if !p.faces.is_empty() { had_fonts = true } }
             pages.clear()
-            if had_fonts { db = own_fonts(); have_cjk = false }
+            if had_fonts {
+                let card = db.take_file("card")
+                db = own_fonts()
+                have_cjk = false
+                use_card(mut db, move card, mut have_cjk)
+            }
+            // A few MB: not for the start page.
+            if !asked_card && !about(ABOUT_URL).starts_with("web:") {
+                asked_card = true
+                use_card(mut db, fetch(LOAD_FONT, "card") ?? [], mut have_cjk)
+            }
             pages.push(open(bytes, mut db, mut have_cjk, s))
         }
         for p in mut pages {
