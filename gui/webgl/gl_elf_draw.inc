@@ -109,6 +109,56 @@ static bool elf_xy_layout(const sg_binary *b)
     return mask == 3;
 }
 
+#ifdef GL_NEON_TRIANGLES
+/* Only the append path uses this queue. The first draw already occupies
+ * the stream, so batch_count remains nonzero even if all lanes collapse.
+ * A full group or a barrier drains the group before later draws. */
+static __attribute__((noinline)) void pixel_drain(cz_gl_ctx_t *c)
+{
+    unsigned n = c->pixel_count;
+    int32x4x2_t a = vld2q_s32(c->pixel_xy[0]);
+    int32x4x2_t b = vld2q_s32(c->pixel_xy[1]);
+    int32x4x2_t d = vld2q_s32(c->pixel_xy[2]);
+    int32x4_t xmin = vminq_s32(a.val[0], vminq_s32(b.val[0], d.val[0]));
+    int32x4_t xmax = vmaxq_s32(a.val[0], vmaxq_s32(b.val[0], d.val[0]));
+    int32x4_t ymin = vminq_s32(a.val[1], vminq_s32(b.val[1], d.val[1]));
+    int32x4_t ymax = vmaxq_s32(a.val[1], vmaxq_s32(b.val[1], d.val[1]));
+    uint32x4_t outside = vorrq_u32(
+        vorrq_u32(vcltzq_s32(xmax), vcgeq_s32(xmin, vdupq_n_s32(c->w))),
+        vorrq_u32(vcltq_s32(ymax, vdupq_n_s32(c->layer_top)),
+                  vcgeq_s32(ymin, vdupq_n_s32(c->layer_top + c->h))));
+
+    /* For signed 16-bit points the absolute doubled area is at most
+     * 65535^2 (the bounding rectangle). Modular subtraction and products
+     * therefore preserve the zero test. Leave wider coordinates to V3D
+     * because float conversion could change collinearity. */
+    uint32x4_t narrow = vandq_u32(
+        vcgeq_s32(vminq_s32(xmin, ymin), vdupq_n_s32(-32768)),
+        vcltq_s32(vmaxq_s32(xmax, ymax), vdupq_n_s32(32768)));
+    int32x4_t left = vmulq_s32(vsubq_s32(b.val[0], a.val[0]), vsubq_s32(d.val[1], a.val[1]));
+    int32x4_t right = vmulq_s32(vsubq_s32(b.val[1], a.val[1]), vsubq_s32(d.val[0], a.val[0]));
+    u32 reject[4];
+    vst1q_u32(reject, vorrq_u32(outside, vandq_u32(narrow, vceqq_s32(left, right))));
+    float *dst = c->layer_stream + c->batch_count * 5;
+    float32x2_t center = vld1_f32(c->layer_center);
+    for (unsigned i = 0; i < n; ++i) {
+        if (reject[i]) {
+            ++c->submitted;
+            continue;
+        }
+        int32x2_t x = vld1_s32(c->pixel_xy[0]+2*i);
+        int32x2_t y = vld1_s32(c->pixel_xy[1]+2*i);
+        int32x2_t z = vld1_s32(c->pixel_xy[2]+2*i);
+        const float *rgb = c->pixel_color[i];
+        layer_pack(dst, vmulq_n_f32(vcvtq_f32_s32(vcombine_s32(x,y)),16),
+                   vmul_n_f32(vcvt_f32_s32(z),16), center, rgb, rgb, rgb);
+        dst += 15;
+        c->batch_count += 3;
+        ++c->batch_calls;
+    }
+    c->pixel_count = 0;
+}
+#else
 /* C: reject repeated XY pairs in the integer pixel layer. Distinct
  * collinear points go through clipping and coverage just like float
  * arrays. Equal input pairs remain equal even after FP32 conversion.
@@ -128,6 +178,8 @@ static inline bool pixel_triangle_reject(const cz_gl_ctx_t *c, layer_point a,
            (a.y < top && b.y < top && d.y < top) ||
            (a.y >= bottom && b.y >= bottom && d.y >= bottom);
 }
+
+#endif
 
 /* Round before the orthographic multiply. In particular a half-step
  * near an edge can move to the other side of the tie in clip space. */
@@ -157,6 +209,12 @@ static bool elf_append_xy(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
      * flushing, so both setters revoke the proof, as do clear and the
      * buffers-only transition. Never reuse client data across calls. */
     const u8 *src = c->batch_int_xy;
+#ifdef GL_NEON_TRIANGLES
+    /* Reserve worst-case space even if every buffered face survives. */
+    if (c->pixel_count && (count != 3 || !src ||
+        c->batch_count + 3*c->pixel_count + count > c->layer_capacity))
+        pixel_drain(c);
+#endif
     if (c->batch_count + count > c->layer_capacity) return false;
     float *dst = c->layer_stream + c->batch_count * 5;
     const bool integral = src || s->type == GL_INT;
@@ -172,6 +230,17 @@ static bool elf_append_xy(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
     if (integral && count == 3) {
         layer_point p = layer_load(src, indices), q = layer_load(src, indices+2);
         layer_point t = layer_load(src, indices+4);
+#ifdef GL_NEON_TRIANGLES
+        if (c->batch_pixels) {
+            unsigned i = c->pixel_count++;
+            __builtin_memcpy(c->pixel_xy[0]+2*i, &p, 8);
+            __builtin_memcpy(c->pixel_xy[1]+2*i, &q, 8);
+            __builtin_memcpy(c->pixel_xy[2]+2*i, &t, 8);
+            __builtin_memcpy(c->pixel_color[i], c->arrays.current[1], 16);
+            if (i == 3) pixel_drain(c);
+            return true;
+        }
+#else
         if (c->batch_pixels && pixel_triangle_reject(c, p, q, t)) {
             ++c->submitted;
             return true;
@@ -195,7 +264,9 @@ static bool elf_append_xy(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
                 memcpy(dst+5*j+2,c->arrays.current[1],12);
             }
 #endif
-        } else {
+        } else
+#endif
+        {
             dst[0] = (float)p.x; dst[1] = (float)p.y;
             dst[5] = (float)q.x; dst[6] = (float)q.y;
             dst[10] = (float)t.x; dst[11] = (float)t.y;

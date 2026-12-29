@@ -1,6 +1,7 @@
 /* Offscreen ELF test. The same public calls and expected pixels as the
  * kernel pipeline probe, this time compiled as an independent EL0 app. */
 #include <cz/board.h>
+#include <string.h>
 #include <cz/elfapp.h>
 #include <cz/gl.h>
 #include <cz/gfx.h>
@@ -430,6 +431,57 @@ static int check_indexed_shader(cz_gl_ctx_t *ctx, bool refuse)
     return 0;
 }
 
+/* One initial draw, four interleaved lanes, then 1..3 trailing faces.
+ * Overwrite every client record and colour before the actual submission. */
+static int check_pixel_groups(cz_gl_ctx_t *ctx)
+{
+    unsigned p = glCreateProgram();
+    if (!probe_stage(p, GL_VERTEX_SHADER,
+            "attribute vec2 pos;attribute vec3 color;uniform mat4 mvp;varying vec3 rgb;"
+            "void main(){gl_Position=mvp*vec4(pos,0.,1.);rgb=color;}") ||
+        !probe_stage(p, GL_FRAGMENT_SHADER,
+            "precision mediump float;varying vec3 rgb;void main(){gl_FragColor=vec4(rgb,1.);}"))
+        return 117;
+    glBindAttribLocation(p, 0, "pos");
+    glBindAttribLocation(p, 1, "color");
+    if (!probe_link(p)) return 118;
+    const float m[16] = {[0]=1.f/32, [5]=-1.f/32, [10]=-1, [12]=-1, [13]=1, [15]=1};
+    glUniformMatrix4fv(glGetUniformLocation(p,"mvp"), 1, false, m);
+    glEnableVertexAttribArray(0);
+    static const i32 points[][6] = {
+        {0,0, 16,0, 0,16}, {0,0, 5,5, 10,10}, {16,0, 32,0, 16,16},
+        {1,1, 1,1, 9,2}, {32,0, 48,0, 32,16}, {48,0, 64,0, 48,16},
+        {-20,0, -10,0, -10,12}, {0,0, 16,0, 0,16}
+    };
+    const u16 idx[] = {0,1,2};
+    i32 xy[6];
+    glVertexAttribPointer(0, 2, GL_INT, false, 8, xy);
+    for (int n = 6; n <= 8; ++n) {
+        cz_gl_begin_frame(ctx);
+        glClear(GL_COLOR_BUFFER_BIT);
+        for (int i = 0; i < n; ++i) {
+            memcpy(xy, points[i], sizeof xy);
+            glVertexAttrib4Nub(1, i == 0 || i == 4 ? 255 : 0,
+                              i == 2 || i == 4 ? 255 : 0, i >= 5 ? 255 : 0, 255);
+            glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, idx);
+        }
+        memset(xy, 0, sizeof xy);
+        glVertexAttrib3f(1, 0,0,0);
+        int submitted = cz_gl_end_frame(ctx,NULL);
+        /* The CPU clipper drops face 7 before counting. The native
+         * queue accounts for it even when rejected before submission. */
+        int clipped = cz_is_emulated() && n >= 7;
+        if (submitted != n - clipped || glGetError()) return 119;
+        const u16 *out = cz_gl_output(ctx);
+        if (!out || out[4*64+4] != (n == 8 ? 31 : 0xf800) || out[4*64+20] != 0x07e0 ||
+            out[4*64+36] != 0xffe0 || out[4*64+52] != 31) return 120;
+    }
+    glDisableVertexAttribArray(0);
+    glUseProgram(0);
+    glDeleteProgram(p);
+    return 0;
+}
+
 static int check_layer(cz_gl_ctx_t *ctx)
 {
     glMatrixMode(GL_PROJECTION);
@@ -556,6 +608,7 @@ static void elfgl_main(void *arg)
         ctx = cz_gl_create_layer(64,64);
         stage = ctx ? check_indexed_shader(ctx,true) : 90;
         if (!stage) stage = check_indexed_shader(ctx,false);
+        if (!stage) stage = check_pixel_groups(ctx);
         if (!stage) stage = check_layer(ctx);
     }
     if (!stage && !cz_is_emulated()) {

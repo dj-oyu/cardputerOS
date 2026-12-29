@@ -133,6 +133,12 @@ struct cz_gl_ctx {
     float *layer_stream, layer_xy[2][2];
     void *layer_private;
     const void *layer_client;
+#if defined(CZ_GL_NEON_TRIANGLES) && defined(__aarch64__) && defined(__ARM_NEON)
+#define GL_NEON_TRIANGLES 1
+    unsigned pixel_count;
+    i32 pixel_xy[3][8];
+    float pixel_color[4][4];
+#endif
 #endif
 };
 
