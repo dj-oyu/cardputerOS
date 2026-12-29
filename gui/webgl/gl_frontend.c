@@ -4,6 +4,7 @@
 #include "../../lib/tgl/shader_native.h"
 #include "native_probe.h"
 #include <cz/gl.h>
+#include <cz/gfx.h>
 #include <cz/v3d.h>
 #include <cz/mem.h>
 #include <cz/kernel.h>
@@ -53,13 +54,22 @@ static void gl_error(int err)
 }
 static bool gl_inside(void) { return g_ctx && g_ctx->in_begin; }
 static void flush_stream(cz_gl_ctx_t *c);
-static bool outside(void)
+static void layer_flush(cz_gl_ctx_t *c);
+static bool outside_arrays(void)
 {
     if (gl_inside())
         gl_error(GL_INVALID_OPERATION);
     cz_gl_ctx_t *c = g_ctx;
     if (c && c->batch_count) flush_stream(c);
     return c && !c->lost && !c->in_begin;
+}
+static bool outside(void)
+{
+    if (!outside_arrays()) return false;
+    cz_gl_ctx_t *c = g_ctx;
+    if (c->layer_count) layer_flush(c);
+    c->layer_ready = false;
+    return true;
 }
 static bool gl_valid_mode(int m) { return m >= GL_POINTS && m <= GL_QUADS; }
 static float sat(float x) { return x > 0 ? (x < 1 ? x : 1) : 0; }
@@ -311,6 +321,8 @@ void glMultMatrixf(const float *m)
     }
 }
 #include "gl_coverage.inc"
+static float *layer_map(cz_gl_ctx_t *c);
+static bool layer_submit(cz_gl_ctx_t *c, const float *stream, unsigned count);
 #include "gl_state.inc"
 static bool shader_fragment(cz_gl_ctx_t *, unsigned, float [3], float, int, int, float, int, int, float [4]);
 #include "gl_damage.inc"
@@ -361,6 +373,7 @@ static void flush_stream(cz_gl_ctx_t *c)
 
 #include "gl_frame.inc"
 #include "gl_sync.inc"
+#include "gl_overlay.inc"
 
 static void free_output(cz_gl_ctx_t *c)
 {
@@ -409,7 +422,7 @@ int cz_gl_resize(cz_gl_ctx_t *c, int w, int h)
     if (!c || c->classic || !gl_target_dimensions(w, h)) return -CZ_EINVAL;
     if (c->lost) return -CZ_EIO;
     if (c->binding != cz_thread_self() || c->worker || c->in_begin ||
-        c->nverts || c->batch_count || submitting == c || frame_owner == c) return -CZ_EBUSY;
+        c->nverts || c->batch_count || c->layer_count || submitting == c || frame_owner == c) return -CZ_EBUSY;
     if (c->w == w && c->h == h) return 0;
 
     /* Keep the old frame intact on allocation failure. Only slot zero
@@ -428,6 +441,7 @@ int cz_gl_resize(cz_gl_ctx_t *c, int w, int h)
     c->emulated = cz_is_emulated() || (w & 7);
 #endif
     c->solid = c->fresh_z = true;
+    c->layer_ready = false;
     c->pending_clear = false;
     c->background = c->clear_rgba = 0;
     return 0;
@@ -557,6 +571,7 @@ void cz_gl_destroy(cz_gl_ctx_t *c)
     cz_waitq_wake_all(&frame_events);
     cz_free(c->heap_verts);
     cz_free(c->draws);
+    layer_release(c);
     shader_destroy(c);
     sample_release(c);
     arrays_destroy(c);
@@ -596,6 +611,9 @@ void cz_gl_begin_frame(cz_gl_ctx_t *ctx)
         c->open = NULL;
     }
     if (c->batch_count) flush_stream(c);
+    if (c->layer_count && !c->in_begin) layer_flush(c);
+    c->layer_count = 0;
+    c->layer_active = c->layer_ready = false;
     c->nverts = c->submitted = 0;
     c->failure = 0;
     c->in_begin = false;
@@ -605,6 +623,7 @@ const u16 *cz_gl_output(cz_gl_ctx_t *ctx)
 {
     if (!ctx) return NULL;
     if (ctx->worker) cz_wait_event(&frame_events, !ctx->worker, -1);
+    if (ctx->layer_count && !ctx->in_begin && ctx == g_ctx) layer_flush(ctx);
     if (ctx->batch_count && ctx == g_ctx) flush_stream(ctx);
     if (!ctx->lost) resolve_clear(ctx);
     return ctx->lost || ctx->rgba_default ? NULL : ctx->out;

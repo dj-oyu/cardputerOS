@@ -157,6 +157,8 @@ static void stroke(clip_vertex a, clip_vertex b, bool point, float size)
     enqueue(u, v, w, false, a.vary, a.vary, b.vary);
     enqueue(u, w, t, false, a.vary, b.vary, b.vary);
 }
+#include "gl_layer.inc"
+
 void glBegin(int mode)
 {
     if (classic_bound()) return CLASSIC(glBegin)(mode);
@@ -172,6 +174,20 @@ void glBegin(int mode)
     if (texture_feedback(c)) return gl_error(GL_INVALID_OPERATION);
     c->mode = mode;
     c->count = 0;
+    c->layer_active = c->layer && mode == GL_TRIANGLES && layer_ortho(c);
+    if (c->layer_active) {
+        /* Preserve submission order when mixing fixed-function modes. */
+        if (c->nverts && !gl_sync()) {
+            c->layer_active = false;
+            return;
+        }
+        if (!c->layer_stream) c->layer_stream = layer_map(c);
+        if (!c->layer_stream) {
+            c->layer_active = false;
+            return gl_error(GL_OUT_OF_MEMORY);
+        }
+        c->layer_count = 0;
+    }
     c->in_begin = true;
 }
 void glEnd(void)
@@ -183,6 +199,10 @@ void glEnd(void)
     if (c->mode == GL_LINE_LOOP && c->count > 1)
         stroke(c->assembly[1], c->assembly[0], false, 0);
     c->in_begin = false;
+    if (c->layer_active) {
+        c->layer_active = false;
+        layer_flush(c);
+    }
 }
 static void gl_emit_clip(const float clip[4], const float rgba[4], const float uv[2], float size)
 {
@@ -294,6 +314,21 @@ void glVertex4f(float x, float y, float z, float w)
     if (!gl_inside())
         return gl_error(GL_INVALID_OPERATION);
     cz_gl_ctx_t *c = g_ctx;
+    if (c->layer_active) {
+        if (w == 1 && z == 0) return layer_vertex(c, x, y);
+        /* Submit complete primitives and continue the current one in
+         * clip space. Its first two colours are already in assembly. */
+        unsigned tail = c->layer_count % 3;
+        c->layer_active = false;
+        layer_flush(c);
+        for (unsigned i = 0; i < tail; ++i) {
+            float v[] = {c->layer_xy[i][0], c->layer_xy[i][1] + c->layer_top, 0, 1};
+            m_apply(c->stack[1][c->sp[1]], v, c->assembly[i].p);
+            memset(c->assembly[i].uv, 0, sizeof c->assembly[i].uv);
+            memset(c->assembly[i].vary, 0, sizeof c->assembly[i].vary);
+        }
+        c->count = tail;
+    }
     float v[4] = {x, y, z, w}, eye[4], clip[4], rgba[4];
     const float *m = c->stack[0][c->sp[0]];
     m_apply(m, v, eye);
@@ -313,9 +348,13 @@ void glVertex4f(float x, float y, float z, float w)
     float uv[2] = {q ? c->texture.uv[0] / q : 0, q ? c->texture.uv[1] / q : 0};
     gl_emit_clip(clip, rgba, uv, g_ctx->size);
 }
-void glVertex2f(float x, float y) {
-    if (classic_bound()) return CLASSIC(glVertex2f)(x, y);
-    glVertex4f(x, y, 0, 1); }
+void glVertex2f(float x, float y)
+{
+    cz_gl_ctx_t *c = cz__gl_bound();
+    if (c && c->classic) return CLASSIC(glVertex2f)(x, y);
+    if (c && c->in_begin && c->layer_active) return layer_vertex(c, x, y);
+    glVertex4f(x, y, 0, 1);
+}
 void glVertex3f(float x, float y, float z) {
     if (classic_bound()) return CLASSIC(glVertex3f)(x, y, z);
     glVertex4f(x, y, z, 1); }
@@ -334,9 +373,16 @@ void glColor4f(float r, float g, float b, float a)
     }
 }
 void glColor4ub(u8 r, u8 g, u8 b, u8 a) { glColor4f(r / 255.f, g / 255.f, b / 255.f, a / 255.f); }
-void glColor3ub(u8 r, u8 g, u8 b) {
-    if (classic_bound()) return CLASSIC(glColor3ub)(r, g, b);
-    glColor4ub(r, g, b, 255); }
+void glColor3ub(u8 r, u8 g, u8 b)
+{
+    cz_gl_ctx_t *c = cz__gl_bound();
+    if (!c) return;
+    if (c->classic) return CLASSIC(glColor3ub)(r, g, b);
+    c->cur_color[0] = r / 255.f;
+    c->cur_color[1] = g / 255.f;
+    c->cur_color[2] = b / 255.f;
+    c->cur_color[3] = 1.f;
+}
 void glColor3f(float r, float g, float b) {
     if (classic_bound()) return CLASSIC(glColor3f)(r, g, b);
     glColor4f(r, g, b, 1); }

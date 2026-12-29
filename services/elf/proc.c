@@ -424,7 +424,8 @@ typedef struct { uproc_t *p; const elf_image_t *lib; } load_ctx_t;
 static bool extended_gl_import(const char *name)
 {
     if (!strncmp(name, "cz_gl_", 6))
-        return !strcmp(name, "cz_gl_submit") || !strcmp(name, "cz_gl_fence_wait") ||
+        return !strcmp(name, "cz_gl_create_layer") || !strcmp(name, "cz_gl_present_layer") ||
+               !strcmp(name, "cz_gl_create_cached") || !strcmp(name, "cz_gl_submit") || !strcmp(name, "cz_gl_fence_wait") ||
                !strcmp(name, "cz_gl_begin_frame_wait") || !strcmp(name, "cz_gl_context_lost") ||
                !strcmp(name, "cz_gl_buffers_only") || !strcmp(name, "cz_gl_set_limits");
     if (strncmp(name, "gl", 2) || name[2] < 'A' || name[2] > 'Z') return false;

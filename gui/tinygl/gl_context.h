@@ -118,6 +118,12 @@ struct cz_gl_ctx {
     gl_shader_t shader;
     gl_marker_t markers[16];
     bool sync_worker, sync_keep_frame;
+    /* Immediate orthographic triangles. Storage belongs to the layer. */
+    bool layer, layer_active, layer_ready;
+    int layer_top;
+    unsigned layer_count;
+    float *layer_stream, layer_xy[2][2];
+    void *layer_private;
 #endif
 };
 

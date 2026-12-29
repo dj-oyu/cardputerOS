@@ -196,6 +196,10 @@ cz_gl_ctx_t *cz_gl_create(int w, int h);           /* kernel: CPU coverage on QE
  * V3D handles CPU/GPU visibility at submission. The output is CPU-readable
  * after completion. It cannot be swapped or passed to cz_display_show(). */
 cz_gl_ctx_t *cz_gl_create_cached(int w, int h);
+/* RGB565 overlay for the current UI target. Black pixels pass through.
+ * Draw with ordinary GL calls. Present ends the frame and honours UI clip. */
+cz_gl_ctx_t *cz_gl_create_layer(int w, int h);
+bool cz_gl_present_layer(cz_gl_ctx_t *ctx, int x, int y);
 /* Optional linear RGBA8 default surface. As in a premultiplied WebGL canvas,
  * shaders supply premultiplied colours. The output is top-down, no conversion.
  * The RGB565 output and swap accessors return NULL for this format. */

@@ -3,6 +3,7 @@
 #include <cz/board.h>
 #include <cz/elfapp.h>
 #include <cz/gl.h>
+#include <cz/gfx.h>
 #include <cz/services.h>
 #include "../../drivers/vc/gl_probe.h"
 
@@ -313,11 +314,67 @@ static int check_gl(cz_gl_ctx_t *ctx)
     return 0;
 }
 
+static int check_layer(cz_gl_ctx_t *ctx)
+{
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0,64,64,0,-1,1);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_DEPTH_TEST);
+    cz_gfx_fill_rect(0,34,64,64,0x1234);
+    cz_gl_begin_frame(ctx);
+    glClearColor(0,0,0,0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBegin(GL_TRIANGLES);
+    glColor3ub(255,0,0);
+    for (int i = 0; i < 2049; ++i) {
+        float x = i == 2048 ? 32 : 4;
+        glVertex2f(x,4);
+        glVertex2f(x+24,4);
+        glVertex2f(x,28);
+    }
+    glEnd();
+    if (!cz_gl_present_layer(ctx,0,34) || glGetError()) return 91;
+    u16 row[64];
+    cz_gfx_read(0,42,64,1,row);
+    if (row[0] != 0x1234 || row[8] != 0xf800 || row[36] != 0xf800) return 92;
+    cz_gl_begin_frame(ctx);
+    glClear(GL_COLOR_BUFFER_BIT);
+    if (!cz_gl_present_layer(ctx,0,34) || cz_gl_output(ctx)[8*64+8]) return 93;
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0,64,98,34,-1,1);
+    cz_gl_begin_frame(ctx);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    int points[][2] = {{4,38},{28,38},{4,62}};
+    u8 face[] = {0,0,0,1,0,2,0};
+    glVertexPointer(2,GL_INT,8,points);
+    glColor3ub(255,0,0);
+    glDrawElements(GL_TRIANGLES,3,GL_UNSIGNED_SHORT,face+1);
+    for (int i=0; i<3; ++i) points[i][0] += 28;
+    glVertexPointer(2,GL_INT,8,points);
+    glColor3ub(0,255,0);
+    glDrawElements(GL_TRIANGLES,3,GL_UNSIGNED_SHORT,face+1);
+    glFlush();
+    if (!cz_gl_present_layer(ctx,0,34) || glGetError()) return 94;
+    cz_gfx_read(0,42,64,1,row);
+    if (row[8] != 0xf800 || row[36] != 0x07e0) return 95;
+    return 0;
+}
+
 static void elfgl_main(void *arg)
 {
     (void)arg;
     cz_gl_ctx_t *ctx = cz_gl_create(64, 64);
     int stage = ctx ? check_gl(ctx) : 1;
+    if (!stage) {
+        cz_gl_destroy(ctx);
+        ctx = cz_gl_create_layer(64,64);
+        stage = ctx ? check_layer(ctx) : 90;
+    }
     int error = ctx ? glGetError() : 0;
     const char *result = !ctx ? "NO_CONTEXT" : stage ? "FAIL" : "PASS";
     if (ctx) cz_gl_destroy(ctx);

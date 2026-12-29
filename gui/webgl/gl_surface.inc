@@ -167,7 +167,7 @@ void glClear(u32 bits)
      * draw consumes background. Readback and CPU paths use resolve_clear. */
     if (!c->texture.framebuffer && !linear && !c->sample_color && mask == 0xffff) {
         if (!c->scissor) {
-            c->pending_clear = !c->msaa4 && shader_bound();
+            c->pending_clear = !c->msaa4 && (shader_bound() || c->layer);
             if (!c->pending_clear) fill565_span(out, w*h, col);
             if (d >= 0)
                 for (int i = 0; i < w*h; ++i) c->z[d][i] = c->depth_clear;
@@ -621,6 +621,7 @@ static bool submit_batch(bool final)
     cz_gl_ctx_t *c = g_ctx;
     if (!c) return false;
     if (c->batch_count) flush_stream(c);
+    if (c->layer_count && !c->in_begin) layer_flush(c);
     resolve_clear(c);
     if (!c->nverts) return !c->failure;
     if (submitting || (frame_owner && frame_owner != c)) {
@@ -635,7 +636,12 @@ static bool submit_batch(bool final)
     cz_waitq_wake_all(&frame_events);
     return ok;
 }
-static bool gl_sync(void) { return submit_batch(false); }
+static bool gl_sync(void)
+{
+    cz_gl_ctx_t *c = g_ctx;
+    if (c) c->layer_ready = false;
+    return submit_batch(false);
+}
 void glFlush(void)
 {
     if (outside())

@@ -325,3 +325,11 @@ Related work: [experiment plan](V3D_LAB_PLAN.md), [V3D Lab](modules/v3d-lab.md),
 - [x] glMapBufferRange streaming hints, glFlushMappedBufferRange and mapping queries.
 - [x] glFenceSync, glClientWaitSync, glWaitSync, glGetSynciv, glIsSync and glDeleteSync for programmable contexts.
 - [x] glScissor on eligible linked V3D draws, skipping unrelated tiles on retained colour passes.
+
+### Pixel-space rendering exercise
+
+- [x] Route immediate and indexed GL_TRIANGLES under a pixel-space orthographic projection
+  through the linked pipeline for compatible layers, including ELF clients.
+  Keep batching, subpixel conversion and retained submissions inside GL.
+  Creation and color-key presentation are platform surface glue in cz/gl.h.
+  They do not extend the WebGL interface.

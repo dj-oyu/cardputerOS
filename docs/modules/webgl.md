@@ -491,3 +491,24 @@ no triangles. When preserving colour, only intersecting tiles are loaded
 and stored. A pass that also clears the background writes the entire
 target. The grid dimensions stay fixed while tile_count reports the
 number of rendered tiles.
+
+### Pixel-space layers
+
+Create a cached RGB565 target with `cz_gl_create_layer(w,h)`. Set the projection
+with `glOrtho(0,w,h,0,-1,1)`, leave modelview at identity and disable depth and
+culling. Begin each frame, clear to black and draw ordinary colored GL_TRIANGLES.
+`cz_gl_present_layer(ctx,x,y)` ends the frame and composites onto the graphics
+framebuffer, skipping RGB565 zero. It does not start LCD transfer. Black cannot
+represent opaque ink on this surface. Use a regular surface for opaque black.
+
+On hardware, compatible panel-sized layers with width divisible by eight use
+a private linked shader and a reusable 6,144-vertex stream (120 KiB).
+Integer vertical origins are supported. With only a client GL_VERTEX_ARRAY
+enabled (two contiguous GL_INT components), glDrawElements(GL_TRIANGLES, 3,
+GL_UNSIGNED_SHORT, indices) consumes the current color and indexed positions
+before it returns, so another mesh can reuse the same client memory. Flush
+or present to submit the accumulated triangles. The GL
+implementation rejects collapsed and wholly outside triangles, rounds positions
+to 1/16 pixel, and retains prior draws on overflow. Other state uses the usual
+pipeline. QEMU uses the software path. Layer creation can fail if the program
+or stream cannot be allocated. Call cz_gl_destroy after the last presentation.

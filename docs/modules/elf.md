@@ -352,3 +352,12 @@ recognised as installed by its file name. See docs/modules/update.md, "Online up
   launching, key injection, drivers or device control.
 * A thread in a system call that waits for something not interruptible delays the release of the app's memory, by at most 30 s.
 * The font files of `cz_vfont` are rendered by the kernel; the app gets the coverage bitmaps.
+
+### GL layers
+
+ELF applications importing cz_gl_create_layer or cz_gl_present_layer require the
+GPU permission. The layer stream follows the same process budget, registration,
+source validation and submission path as linked vertex buffers. No raw hardware
+addresses cross the application boundary. The elfgl test covers overflow,
+transparent presentation and clearing an empty frame in addition to permission
+revocation.

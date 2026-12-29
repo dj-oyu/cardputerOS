@@ -435,7 +435,7 @@ void glDeleteBuffers(int n, const u32 *buffers)
 
 static void arrays_client(int array, bool enabled)
 {
-    if (!outside()) return;
+    if (!outside_arrays()) return;
     gl_array_source_t *s = arrays_fixed(array);
     if (!s) { gl_error(GL_INVALID_ENUM); return; }
     s->enabled = enabled;
@@ -478,7 +478,7 @@ static size_t arrays_width(int type)
 static void arrays_pointer(int slot, int size, int type, bool normalized,
                            int stride, const void *pointer)
 {
-    if (!outside()) return;
+    if (!outside_arrays()) return;
     if (g_ctx->buffers_only && !g_ctx->arrays.vertex) return gl_error(GL_INVALID_OPERATION);
     int min_size = slot == ARR_POSITION ? 2 : slot == ARR_COLOR ? 3 : 1;
     if (stride < 0 || size < min_size || size > 4) { gl_error(GL_INVALID_VALUE); return; }
@@ -723,5 +723,23 @@ void glDrawElementsInstanced(int mode, int count, int type, const void *indices,
 
 void glDrawElements(int mode, int count, int type, const void *indices)
 {
+    /* Consecutive flat-colour client triangles can share a layer submission.
+     * Prove pointer arithmetic for every possible u16 index without reading
+     * the indices twice. Buffer-backed sources use normal range checks. */
+    if (mode == GL_TRIANGLES && count == 3 && type == GL_UNSIGNED_SHORT && indices) {
+        cz_gl_ctx_t *c = g_ctx;
+        if (c && c->layer && !c->in_begin && !c->lost && !c->buffers_only &&
+            !c->batch_count && !c->nverts && !c->arrays.vao->element) {
+            const gl_array_source_t *s = c->arrays.fixed, *p = &s[ARR_POSITION];
+            if (p->enabled && !p->buffer && p->type == GL_INT && p->components == 2 &&
+                p->stride == 8 && p->pointer && p->pointer <= (uintptr_t)-1 - 65536u * 8 &&
+                (uintptr_t)indices <= (uintptr_t)-1 - 3 * sizeof(u16) &&
+                !s[ARR_COLOR].enabled && !s[ARR_NORMAL].enabled && !s[ARR_TEX].enabled &&
+                layer_ortho(c)) {
+                layer_indexed(c, (const void *)p->pointer, indices);
+                return;
+            }
+        }
+    }
     glDrawElementsInstanced(mode, count, type, indices, 1);
 }
