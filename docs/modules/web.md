@@ -140,7 +140,7 @@ a script asks for an answer. The finished picture goes onto the canvas like `put
 * `copyTexImage2D` and `readPixels` of a canvas that is drawn smaller go through a picture of the size the script asked for.
 * Limits: 16 contexts a page, 8 MiB of textures and buffers each (the C API has no more; a cube map of 512x512 with mipmaps does not fit, and the log says `webgl: no memory`), no matrix attributes, 64 KiB a shader, 8 attributes, 8 textures in a draw, 65535 vertices of a strip, fan or line, 2^20 vertices of all instances of a draw.
 
-The log says for each context at its end what a frame took (`webgl: 152x110 for 150x110, ...`). `requestAnimationFrame` comes 16 ms after the last frame began, and at least 4 ms after it is asked for; on the device an empty frame takes 16.8 ms, one with 8 ms of work 19.0 ms (run 91). The turning cube of
+The log says once for each page what it asked `getContext` for (`canvas: webgl`, `canvas: webgl2 is not there`). The log says for each context at its end what a frame took (`webgl: 152x110 for 150x110, ...`). `requestAnimationFrame` comes 16 ms after the last frame began, and at least 4 ms after it is asked for; on the device an empty frame takes 16.8 ms, one with 8 ms of work 19.0 ms (run 91). The turning cube of
 the test page (12 triangles, texture, light, depth, 150x110) takes 16.6 ms a frame on the device, 60 a second: 0.7 ms of script, 3.4 ms of GL, 1.3 ms onto the canvas,
 8.0 ms of painting the page, 1.1 ms to the screen, and a wait of 2 ms (run 93). With alpha and the C API of run 105, GL takes 2.6 ms.
 Public samples of 320x300 with one to six objects take 200-700 ms a frame, as they leave the fast path (run 105; orders C18-C26 of the TinyGL branch).
