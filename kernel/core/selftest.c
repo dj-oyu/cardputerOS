@@ -19,6 +19,7 @@
 #include <cz/hal.h>
 #include <cz/proc.h>
 #include <cz/smp.h>
+#include "sched_priv.h"
 
 static int fails;
 /* QEMU wakes a vCPU halted in WFI with host timer slack (macOS: up to ~10 ms),
@@ -1482,8 +1483,9 @@ static void test_fiber_watch(void)
             visits++;
         } else {                         /* at home, beside a thread that wants to run every 5 ms */
             cz_thread_t *th = cz_thread_create("beat", beat, (void *)&beats, 4096, CZ_PRIO_HIGH);
+            t = cz_time_us();
             cz_fiber_run(&deaf.f);
-            CHECK(beats >= 10);
+            CHECK(beats >= (cz_time_us() - t) / 10000);       /* how much was left depends on the computer */
             beats = ~0u;
             cz_thread_join(th);
         }
@@ -1652,6 +1654,13 @@ static void canary_thread(void *arg)
 }
 #endif
 
+static void print_sched(void)
+{
+    char line[160];
+    for (u32 i = 0; cz__sched_text(&i, line, sizeof(line)); )
+        LOG("steps: %s", line);
+}
+
 static void selftest_thread(void *arg)
 {
     test_basic();
@@ -1682,6 +1691,7 @@ static void selftest_thread(void *arg)
     for (int i = 0; i < n; i++)
         LOG("thread %-10s state=%d cpu=%lluus stack %zu/%zu", ti[i].name, ti[i].state,
             (unsigned long long)ti[i].cpu_us, ti[i].stack_used_max, ti[i].stack_size);
+    print_sched();
     LOG("%s (%d failures)", fails ? "SELFTEST FAILED" : "SELFTEST PASSED", fails);
 
 #ifdef CZ_SELFTEST_CONSOLE

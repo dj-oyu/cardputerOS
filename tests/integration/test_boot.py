@@ -98,7 +98,7 @@ def selftest(ctx):
     if m.group(1) != "PASSED" or fails:
         raise Fail("; ".join(f.strip()[:160] for f in fails[:6]) or "SELFTEST FAILED")
     m2 = re.search(r"SELFTEST PASSED[^\n]*", log)
-    return (m2.group(0).strip() if m2 else "SELFTEST PASSED") + "; groups: " + _replay_groups(ctx, log) + "; queue: " + _replay_queue(ctx, log)
+    return (m2.group(0).strip() if m2 else "SELFTEST PASSED") + "; groups: " + _replay_groups(ctx, log) + "; queue: " + _replay_queue(ctx, log) + "; scheduler: " + _replay_sched(ctx, log)
 
 
 def _replay_groups(ctx, log):
@@ -145,6 +145,15 @@ def _replay_queue(ctx, log):
         check((wrong or "all allowed") in answer, f"the replay of '{name}': {answer}")
     check(len(steps) > 400, f"only {len(steps)} steps of the queue in the log")
     check(rc == 1 and "all allowed" in said[-1], "queue: " + said[-1])
+    return said[-1]
+
+
+def _replay_sched(ctx, log):
+    """What the scheduler did since the boot, on its specification (Sched.lean)."""
+    steps = [s for ln in re.findall(r"steps: ([^\r\n]+)", log) for s in ln.split(";")]
+    check(len(steps) > 2000, f"only {len(steps)} steps of the scheduler in the log")
+    rc, said = _replay(ctx, "sched", steps)
+    check(rc in (0, 77), "scheduler: " + said[-1])
     return said[-1]
 
 

@@ -1,6 +1,8 @@
 import Join
 import DomCounter
 import Wait
+import Sched
+import Std.Data.HashMap
 /-!
 Replays what the C code did (tests/host/side, and the group trace of the kernel self test) on the proved models.
 Every line must be a step the model allows; a race, a wrong answer or a step out of turn ends with its line number.
@@ -9,6 +11,7 @@ Every line must be a step the model allows; a race, a wrong answer or a step out
   lean --run Replay.lean groups FILE       cores given to groups (kernel/core/resident.c)
   lean --run Replay.lean queue FILE        starts that wait for a core (the same file; times in us); several traces, with a
                                            line `--` after each but the last, get an answer each
+  lean --run Replay.lean sched FILE        the scheduler of core 0 (kernel/core/runq.h), several traces like queue
 -/
 namespace Replay
 open Groups (TS)
@@ -179,6 +182,99 @@ def tidyQ (q : Q) : Q :=
   let core := tab 3 s.core; let st := tab n s.st; let due := tab n s.due; let stamp := tab 3 s.stamp; let opened := tab 3 s.opened
   { q with s := { s with core := at' core none, st := at' st .new, due := at' due 0, stamp := at' stamp 0, opened := at' opened 0 } }
 
+/-- One line for each `Sched.Action`; threads and queues are named by their addresses.  First `boot THREAD PRIO`.
+    What the code did (`ready`, `pick`, `stay`, `give`) has to be what the model does with the same past. -/
+structure S where
+  s : Option Sched.State := none
+  threads : Std.HashMap String Nat := {}
+  queues : Std.HashMap String Nat := {}
+
+def Sched.at' : Sched.Pl → String
+  | .none => "never made" | .run => "running" | .ready => "ready" | .blocked _ => "waiting" | .sleeping => "sleeping" | .owe => "woken" | .dead => "dead"
+
+def S.name (x : S) (t : Nat) : String := ((x.threads.toList.find? (·.2 = t)).map (·.1)).getD "?"
+
+def S.why (x : S) (s : Sched.State) (a : Sched.Action) : String :=
+  let who (l : List Nat) := " ".intercalate (l.map x.name)
+  match a, s.owe with
+  | .ready t _ m, u :: _ => if t = u then s!"timed out: {m} is wrong" else s!"{x.name u} is the next to become ready"
+  | .ready t _ _, [] => s!"nobody woke it, it is {Sched.at' (s.pl t)}"
+  | _, _ :: _ => s!"forgotten: {who s.owe}"
+  | .prio t p, [] => match s.said with
+    | [] => s!"the priority of {x.name t} is right, {s.prio t}, not {p}"
+    | (u, q) :: _ => s!"it is {x.name u} that gets the priority {q}"
+  | .pick now r, [] =>
+    if s.said ≠ [] then s!"the priority of {who (s.said.map (·.1))} should have changed"
+    else if s.run ≠ none then "somebody runs already"
+    else if s.looked = false ∧ s.slp ≠ [] then "did not look who has slept enough"
+    else if s.slp ≠ [] ∧ s.armed ≠ Sched.head s then s!"the timer is set to {s.armed}, right is {Sched.head s}"
+    else s!"right is {((Sched.choose s now).map x.name).getD "nobody"}, not {(r.map x.name).getD "nobody"}"
+  | .stay _, [] => "somebody else should run"
+  | .give _, [] => "nobody else should run"
+  | .ask _ r, [] => s!"{r} is the wrong answer"
+  | .abort _, [] => "it waits for a mutex"
+  | .exit, [] => "ends with a mutex"
+  | _, [] => if s.said ≠ [] then s!"the priority of {who (s.said.map (·.1))} should have changed" else "the model does not allow it"
+
+def schedLine (x : S) (l : List String) : R S := do
+  let num (w : String) : R Nat := match w.toNat? with | some n => .ok n | none => .error s!"not a number: {w}"
+  let date (w : String) : R (Option Nat) := if w = "-" then pure none else return some (← num w)
+  let thread (x : S) (w : String) : S × Nat :=
+    match x.threads[w]? with | some t => (x, t) | none => let t := x.threads.size; ({ x with threads := x.threads.insert w t }, t)
+  let queue (x : S) (w : String) : S × Nat :=
+    match x.queues[w]? with | some q => (x, q) | none => let q := x.queues.size; ({ x with queues := x.queues.insert w q }, q)
+  let go (x : S) (a : Sched.Action) : R S :=
+    match x.s with
+    | none => .error "before boot"
+    | some s => match Sched.step s a with | some s' => .ok { x with s := some s' } | none => .error (x.why s a)
+  match l with
+  | ["boot", t, p] => let (x, _) := thread x t; pure { x with s := some (Sched.init (← num p)) }
+  | ["new", t, p] => let (x, t) := thread x t; go x (.new t (← num p))
+  | ["ready", t, at', m] => let (x, t) := thread x t; go x (.ready t (← num at') (m = "1"))
+  | ["block", q, d] => let (x, q) := queue x q; go x (.block q (← date d))
+  | ["sleep", d] => go x (.sleep (← num d))
+  | ["exit"] => go x .exit
+  | ["one", q] => let (x, q) := queue x q; go x (.one q)
+  | ["all", q] => let (x, q) := queue x q; go x (.all q)
+  | ["abort", t] => let (x, t) := thread x t; go x (.abort t)
+  | ["late", n] => go x (.late (← num n))
+  | ["give", n] => go x (.give (← num n))
+  | ["stay", n] => go x (.stay (← num n))
+  | ["ask", n, r] => go x (.ask (← num n) (r = "1"))
+  | ["kick"] => go x .kick
+  | ["prio", t, p] => let (x, t) := thread x t; go x (.prio t (← num p))
+  | ["base", t, p] => let (x, t) := thread x t; go x (.base t (← num p))
+  | ["take", q] => let (x, q) := queue x q; go x (.take q)
+  | ["again", q] => let (x, q) := queue x q; go x (.again q)
+  | ["busy", q] => let (x, q) := queue x q; go x (.busy q)
+  | ["wait", q] => let (x, q) := queue x q; go x (.wait q)
+  | ["unlock", q] => let (x, q) := queue x q; go x (.unlock q)
+  | ["hog", b] => go x (.hog (b = "1"))
+  | ["pick", n, "-"] => go x (.pick (← num n) none)
+  | ["pick", n, t] => let (x, t) := thread x t; go x (.pick (← num n) (some t))
+  | ["arm", d] => go x (.arm (← date d))
+  | ["fired"] => go x .fired
+  | _ => throw s!"unknown: {l}"
+
+def tidyS (x : S) : S :=
+  match x.s with
+  | none => x
+  | some s =>
+    let n := x.threads.size
+    let pl := tab n s.pl; let prio := tab n s.prio; let hog := tab n s.hog; let since := tab n s.since; let wake := tab n s.wake
+    let base := tab n s.base; let held := tab n s.held; let lock := tab n s.lock
+    let owner := tab x.queues.size s.owner; let depth := tab x.queues.size s.depth
+    let tmo := tab n s.tmo; let ready := tab 4 s.ready; let wait := tab x.queues.size s.wait
+    { x with s := some { s with pl := at' pl .none, prio := at' prio 0, hog := at' hog false, since := at' since 0, wake := at' wake none,
+                                tmo := at' tmo false, ready := at' ready [], wait := at' wait [],
+                                base := at' base 0, held := at' held [], lock := at' lock false, owner := at' owner none, depth := at' depth 0 } }
+
+/-- Somebody woken and then forgotten in the last line of all -/
+def S.last (x : S) : R Unit :=
+  match x.s with
+  | some s => if s.owe = [] then .ok () else .error s!"forgotten: {" ".intercalate (s.owe.map x.name)}"
+  | none => .error "no boot"
+
 def play {σ} (lines : Array String) (init : σ) (line : σ → List String → R σ) (tidy : σ → σ) (last : σ → R Unit := fun _ => .ok ()) : IO UInt32 := do
   let mut s := init
   let mut n := 0
@@ -218,4 +314,13 @@ def main (a : List String) : IO UInt32 := do
         rc := max rc (← Replay.play part ({} : Replay.Q) Replay.queueLine Replay.tidyQ Replay.Q.settled)
         part := #[]
     return rc
-  | _ => IO.eprintln "Replay.lean side N FILE | groups FILE | queue FILE"; return 2
+  | ["sched", f] =>
+    let mut rc := 0
+    let mut part := #[]
+    for l in (← IO.FS.lines f).push "--" do
+      if l ≠ "--" then part := part.push l
+      else
+        rc := max rc (← Replay.play part ({} : Replay.S) Replay.schedLine Replay.tidyS Replay.S.last)
+        part := #[]
+    return rc
+  | _ => IO.eprintln "Replay.lean side N FILE | groups FILE | queue FILE | sched FILE"; return 2

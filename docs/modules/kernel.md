@@ -11,6 +11,7 @@ Contracts: `include/cz/kernel.h`, `mem.h`, `hal.h`, `pv_guest.h` (all changes ad
 | `kernel/arch/exceptions.c` | register dump + FP backtrace, panic "CPU exception ... NULL pointer access ..."; EL1 only: faults of ELF apps go to services/elf ([elf.md](elf.md)) |
 | `kernel/arch/uspace.c` | user address spaces and EL0 (`include/cz/uspace.h`, see "EL0") |
 | `kernel/core/sched.c` | cooperative scheduler, wait queues, mutex (priority inheritance), semaphore, join, stack canaries, stats, `cz_thread_set_prio` |
+| `kernel/core/runq.h` | the part of it that decides: ready queues, wait queues, sleepers, mutexes and the priorities they lend, who is next. Nothing of the machine, so `tests/host/sched` runs it on a PC |
 | `kernel/core/smp.c`, `kernel/arch/smp_entry.S` | cores 1-3 as compute workers (`include/cz/smp.h`, see "Worker cores"), shell command `cores` |
 | `kernel/core/resident.c`, `smp_lend.h` | `-D CZ_POOL_RESIDENT`: lends one worker to a long computation (`include/cz/resident.h`) |
 | `kernel/core/proc.c` | processes (`include/cz/proc.h`): PID table, life cycle, signals, handles, atexit, tracked memory; `sched_priv.h` is its private interface to the scheduler |
@@ -47,6 +48,22 @@ RAM size comes from the firmware mailbox (tag 0x00010005) at boot; `cz_mem_layou
 result. The DMA pool is fixed at `CZ_DMA_BASE` (board.h), so the kernel panics early with a clear
 message if ARM RAM ends below it (`gpu_mem` too large). On hardware the area above the DMA pool is
 remapped cacheable and added to the heap (2 MiB granularity).
+
+## Changing the scheduler
+
+`formal/side/Sched.lean` says what the deciding part (`runq.h`) has to do: with the same past, who is ready, who runs next, who gets a mutex and which priority everybody
+has, when the timer rings. Two tests compare every step with it: `tests/host/sched/run.sh` (random calls, seconds; it also breaks `runq.h` in 29 ways that must be
+noticed) and `boot.selftest` (what the real kernel did since the boot, the first 16384 steps). Without `lean` both only run (formal/side/README.md).
+
+* The same behaviour, written differently: change `runq.h`, run the host test. It names the first step that differs.
+* Another behaviour: change `Sched.lean` first, see that the proofs still hold, see the host test fail, then change `runq.h`.
+* On the device: build with `-D CZ_SCHED_TRACE=2097152` (steps, 16 bytes each, from the boot on until the buffer is full), use it, then `schedtrace FILE`; put
+  each step on a line of its own (`tr ';' '\n'`) and run `sh formal/side/check.sh sched FILE`. Last done 2026-12-29 (docs/HW_BRINGUP.md).
+* Not compared: when `cz_thread_user_resched()`
+  stops a thread, switching, stacks, the masking of IRQs, `cz_should_yield()` in the kernel (only on the host), speed.
+* Priorities are passed on along 8 owners (`PI_CHAIN_MAX`); proved is that they are right while no chain has been longer.
+* `cz_thread_abort()` does not end the wait for a mutex. It did, and if the owner unlocked before the thread was back in the queue, the thread waited
+  for a mutex that nobody had. No caller got there: all of them allow it only around a wait on a queue (`cz_thread_set_intr()`).
 
 ## Scheduler / sync (what changed and why)
 * `cz_wait_event()` evaluates `cond` with IRQs masked and sleeps atomically: no lost wakeup when an

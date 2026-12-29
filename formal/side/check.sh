@@ -4,6 +4,7 @@
 #   sh formal/side/check.sh side N FILE        replays a trace on the models (Replay.lean)
 #   sh formal/side/check.sh groups FILE
 #   sh formal/side/check.sh queue FILE
+#   sh formal/side/check.sh sched FILE
 # LEAN names the program lean, and it has to be there (CI: nothing is skipped); otherwise PATH or tools/cache/lean-*/bin.
 # Ends with 77 if there is none.
 # A proof is checked again only when it or one that it builds on may have changed (build/formal-side; may be cached).
@@ -12,9 +13,9 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 VERSION=4.37.1
 # What a file imports is in a row above its own.  The files of a row are checked at the same time.
-ROWS="Model Ring Dom Bell Dma Icache Own Shared Time
-Safety Counter Weak DomSafety DomCounter
-Results Wait
+ROWS="Model Ring Dom Bell Dma Icache Own Shared Time Sched
+Safety Counter Weak DomSafety DomCounter SchedSafety
+Results Wait SchedLock
 Join WaitResults
 JoinResults WaitCounter"
 if [ -n "$LEAN" ] && ! "$LEAN" --version 2>/dev/null | grep -qF "version $VERSION,"; then

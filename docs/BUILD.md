@@ -118,7 +118,7 @@ Test artifacts (screenshots of the launcher and every app, captured audio, guest
    project are built with the unpacked SDK, as an app's author would;
 6. `.github/workflows/ci.yml` with that kernel: the host unit tests, a boot in QEMU, the kernel self test (a build of its
    own) and the models of `formal/`. Lean is pinned like the toolchain (`LEAN_VERSION`, `LEAN_SHA256`; the version also
-   in `formal/side/check.sh`): it checks the proofs, and the steps that the host test of `side.c` and the self test
+   in `formal/side/check.sh`): it checks the proofs, and the steps that the host tests of `side.c` and `runq.h` and the self test
    log are replayed on them. A release waits for all this.
 
 The artifact `cardputeros-<date>-<commit>` holds `cardputeros-<ver>-<date>-sdcard.zip`,

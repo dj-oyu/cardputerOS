@@ -1,8 +1,8 @@
-# A page's scripts on a core of their own: models and proofs
+# A page's scripts on a core of their own, and the scheduler: models and proofs
 
 Lean 4 (4.37.1, no Mathlib). `sh formal/side/check.sh` checks all proofs; it needs `lean` (`LEAN=...`, `PATH`, or an unpacked
 release in `tools/cache/lean-*`) and ends with 77 without one, but fails if `LEAN` names a wrong one. CI sets it (`.github/workflows/ci.yml`). No `sorry`, and no axioms but Lean's own three: the script looks for both.
-From nothing it takes about 10 s; what has not changed is not proved again (`build/formal-side`, which a CI job may cache). An `import` has to
+From nothing it takes about half a minute; what has not changed is not proved again (`build/formal-side`, which a CI job may cache). An `import` has to
 follow the rows of files in the script. The comments in the Lean files are in Japanese.
 
 | File | What |
@@ -13,6 +13,7 @@ follow the rows of files in the script. The comments in the Lean files are in Ja
 | `Join`, `JoinResults` | all of them together: no race, no lost answer, no deadlock, nothing freed too early |
 | `Own`, `Shared`, `Dma`, `Icache`, `Time` | memory that is handed over, shared flags, DMA buffers, compiled code on another core, bounds of time |
 | `Wait`, `WaitResults`, `WaitCounter` | starts that wait for a core, with deadlines. `fill()` and `cz_res_wanted()` in `resident.c` |
+| `Sched`, `SchedSafety`, `SchedLock` | the scheduler of core 0 (`kernel/core/runq.h`): what it has to do, to change it safely (docs/modules/kernel.md, "Changing the scheduler") |
 | `Replay` | not a proof: replays what the C code did |
 
 Each part also has designs with a fault (`bad_...`) for which the model finds the failure, so that it is not true of everything.
@@ -25,8 +26,25 @@ before it, with the same values:
 * The same test for the starts that wait (`queue`). Traces with a
   mistake are replayed along with it and have to be found out.
 
+* `tests/host/sched/run.sh` and `boot.selftest` again: every step of the scheduler. Then `runq.h` is broken in 29 ways.
+
 What this does not cover: `lib/web/beside.c` and `js.c` around the queue, the fiber's assembly, and anything about real time. When `side.c` or the rules for groups
 change, change the model first, see the proofs or the replay fail, then change the code.
+
+## The scheduler (`Sched`)
+
+A step is one call with IRQs masked. It is a specification to compare the code with; proved is that it makes sense:
+
+* a thread is in exactly one place and the queues agree with it (`inv_step`); nobody runs only if nobody is ready (`pick_idle`);
+* who is chosen is of the highest priority there is, or has waited for 16 ms or more, and never before realtime (`pick_who`);
+* if the first of a lower queue has waited that long, nobody who became ready after it is chosen (`pick_fair`). So it gets its turn, unless
+  realtime threads never stop. Threads that did not give the CPU away by themselves (hogs) have no such right;
+* who waits for a mutex always waits for somebody else who has it (`no_orphan`), and an unlock gives it to the first (`unlock_hands`);
+* after every step everybody's priority is their own or that of the highest who waits for a mutex of theirs (`reach_right`), as long as no chain of
+  owners was longer than 8. Two threads that wait for each other are allowed: that is the callers' affair;
+* everybody whose time has come is woken and nobody else (`late_all`), and nothing else can happen before they are in a queue (`owed`).
+
+The timer is not proved but asked for: nobody is chosen while it is set to anything but the first sleeper's time.
 
 ## Waiting for a core (`Wait`)
 
