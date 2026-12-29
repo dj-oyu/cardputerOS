@@ -920,6 +920,14 @@ and no application storage is retained beyond its normal GL lifetime. On AArch64
 coordinates with the quarter-subpixel bias using NEON. The scalar path
 uses the same rounding rule.
 
+Pixel projection shifts the two absolute offsets by the binary zoom
+and restores their signs after checking that both magnitudes fit in
+11 bits. The validated rotation and signed-short inputs keep the offsets
+away from INT_MIN. This preserves truncation toward zero for negative
+coordinates. An overflow on either axis still sends the triangle through
+the general path before testing for coincident vertices or a common
+outside plane.
+
 The projection storage case of `webgltest matrix` covers repeated draws,
 in-place edits without a setter, rebinding, colour changes and VBO updates
 through `glBufferSubData`. The internal counters `reuse_hits` and

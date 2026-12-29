@@ -99,12 +99,13 @@ static bool layer_projection_set(layer_projection *p, const sg_binary *b)
 static inline layer_point layer_project_pixel(const layer_projection *p, i32 rx, i32 ry, i16 z)
 {
     i32 dx = rx + z / 6 - p->sx, dy = ry + z / 2 - p->sy;
-    /* Truncate toward zero, including for negative offsets. */
-    dx = (dx + ((dx >> 31) & ((1 << p->zoom) - 1))) >> p->zoom;
-    dy = (dy + ((dy >> 31) & ((1 << p->zoom) - 1))) >> p->zoom;
-    if ((u32)(dx + 2047) > 4094 || (u32)(dy + 2047) > 4094)
+    /* Rotation and signed-short offsets keep both deltas below 2^18
+     * in magnitude. Shift magnitudes to truncate toward zero. Both must
+     * fit in 11 bits, so one test covers all four clipping limits. */
+    i32 ax = __builtin_abs(dx) >> p->zoom, ay = __builtin_abs(dy) >> p->zoom;
+    if ((ax | ay) > 2047)
         return (layer_point){-2147483647-1, -2147483647-1};
-    return (layer_point){p->cx + dx, p->cy - dy};
+    return (layer_point){p->cx + (dx < 0 ? -ax : ax), p->cy - (dy < 0 ? -ay : ay)};
 }
 
 /* Reproduce the two FMUL results and then the FADD/FSUB in binary32.
