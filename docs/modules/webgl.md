@@ -693,10 +693,19 @@ matrix with independent varyings, the frontend can round XY before the
 matrix multiply to preserve half-step ties. It centres the private input
 at the viewport midpoint in sixteenths, biases nonzero values a quarter
 of a subpixel away from zero to tolerate clipping roundoff and adjusts
-the private matrix. It can reject collapsed and offscreen
-integer triangles and bound the colour-key blit. Unknown expressions and
+the private matrix. For small indexed integer triangles it rejects repeated
+XY pairs and common outside planes, leaving distinct collinear points
+to rasterization. It also bounds the colour-key blit. Unknown expressions and
 perspective matrices keep conservative bounds. The projection from
 geographic coordinates into layer pixels remains with the application.
+
+Binding promotes a registered context to the front of the live list.
+The owner and worker are adjacent so AArch64 can load both together.
+Small indexed draws share one ownership check between the programmable
+and fixed-function paths. For a validated integer XY stream, an opaque
+glVertexAttrib4Nub at location 1 writes the three normalized colors and
+an exact alpha of one directly to the current attribute. Other locations
+and alpha values keep the full four-component conversion.
 
 For frequent color, vertex and indexed draws the first live context is usable
 only if it belongs to this thread and has no worker. Other cases use the normal

@@ -32,6 +32,15 @@ struct cz_gl_ctx {
     u32   tris_last;
     bool  in_begin;
     int   mode;
+#ifdef CZ_GL_KERNEL
+    /* Keep the owner pair in AArch64 LDP range, beside the state read
+     * on consecutive attribute updates and small indexed draws. */
+    cz_thread_t *binding, *worker;
+    const u8 *batch_int_xy; /* validated client layout, never cached vertices */
+    unsigned batch_first, batch_count, batch_calls, batch_stride;
+    int failure;
+    bool buffers_only, lost, draining;
+#endif
     /* state */
     float clear[4];
     int   viewport[4];         /* x, y, w, h in pixels                       */
@@ -94,19 +103,14 @@ struct cz_gl_ctx {
     float vary[32], (*vary_queue)[32];
     bool emulated, reference;
     gl_native_stats native;
-    /* Pending contiguous, direct triangle VBO range. No borrowed client pointers. */
-    const u8 *batch_int_xy; /* validated client layout, never cached vertices */
-    unsigned batch_first, batch_count, batch_calls, batch_stride;
-    bool draining, force_qpu, discard_depth;
-    int failure;
-    bool buffers_only, lost, msaa4;
+    bool force_qpu, discard_depth, msaa4;
     bool sample_coverage, sample_invert, alpha_coverage;
     float sample_value;
     u16 *sample_color;
     float *sample_depth;
     u8 *sample_stencil;
     cz_gl_ctx_t *next;
-    cz_thread_t *binding, *worker, *fence_owner;
+    cz_thread_t *fence_owner;
     cz_gl_fence_t fence;
     int fence_result;
     size_t max_bytes, used_bytes, coverage_pixels;

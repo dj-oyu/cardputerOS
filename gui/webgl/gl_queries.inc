@@ -255,7 +255,29 @@ void glGetShaderSource(unsigned shader, int size, int *length, char *source)
 
 void glVertexAttrib4Nub(unsigned i, u8 x, u8 y, u8 z, u8 w)
 {
-    attrib_set(i, color_byte[x], color_byte[y], color_byte[z], color_byte[w]);
+    cz_gl_ctx_t *c = gl_hot_context();
+    /* The checked XY stream uses a constant RGB at location 1. Keep
+     * the opaque write at a fixed offset and preserve the exact UNORM
+     * rounding of color_byte, including for a later attribute query. */
+    if (c && !c->lost && !c->failure) {
+        if (c->batch_int_xy && i == 1 && w == 255) {
+            float *v = c->arrays.current[1];
+            v[0] = color_byte[x];
+            v[1] = color_byte[y];
+            v[2] = color_byte[z];
+            v[3] = 1.f;
+            return;
+        }
+        if (i < ARR_ATTRIBUTES && attrib_snapshot(c)) {
+            float *v = c->arrays.current[i];
+            v[0] = color_byte[x];
+            v[1] = color_byte[y];
+            v[2] = color_byte[z];
+            v[3] = color_byte[w];
+            return;
+        }
+    }
+    attrib_general(i, color_byte[x], color_byte[y], color_byte[z], color_byte[w]);
 }
 
 void glVertexAttrib1f(unsigned i, float x) { glVertexAttrib4f(i, x, 0, 0, 1); }

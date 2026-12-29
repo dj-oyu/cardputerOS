@@ -314,6 +314,33 @@ static int check_gl(cz_gl_ctx_t *ctx)
     return 0;
 }
 
+/* Switch away with an indexed batch pending. Check all byte values in
+ * every channel before RGB565 packing can hide a one-ULP error. */
+static int check_byte_binding(cz_gl_ctx_t *ctx)
+{
+    cz_gl_ctx_t *peer = cz_gl_create(8, 8);
+    if (!peer) return 111;
+    int result = 0;
+    float v[4] = {0};
+    for (unsigned i = 0; i < 256; ++i) {
+        u8 rgba[] = {i, 255-i, i^85, i^170};
+        glVertexAttrib4Nub(1, rgba[0], rgba[1], rgba[2], rgba[3]);
+        glGetVertexAttribfv(1, GL_CURRENT_VERTEX_ATTRIB, v);
+        for (unsigned j = 0; j < 4; ++j)
+            if (v[j] != rgba[j] / 255.f) result = 112;
+    }
+    if (glGetError()) result = 113;
+    cz_gl_bind(ctx);
+    glVertexAttrib4Nub(1, 3, 127, 203, 17);
+    glVertexAttrib4Nub(2, 43, 7, 229, 59);
+    cz_gl_bind(peer);
+    glGetVertexAttribfv(1, GL_CURRENT_VERTEX_ATTRIB, v);
+    if (v[0] != 1 || v[1] != 0 || v[2] != 170/255.f || v[3] != 85/255.f) result = 114;
+    cz_gl_destroy(peer);
+    cz_gl_bind(ctx);
+    return result;
+}
+
 /* The kernel linker currently declines preprocessor directives. A late
  * refusal must replay the original records, not mutable client memory. */
 static int check_indexed_shader(cz_gl_ctx_t *ctx, bool refuse)
@@ -347,6 +374,8 @@ static int check_indexed_shader(cz_gl_ctx_t *ctx, bool refuse)
     face[1] = 3; face[3] = 4; face[5] = 5;
     glVertexAttrib4Nub(1, 0,255,0,255);
     glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, face+1);
+    int binding = check_byte_binding(ctx);
+    if (binding) return binding;
     for (unsigned i = 0; i < CZ_ARRAY_SIZE(xy); ++i) xy[i] = 0;
     /* A validated GL_INT layout may be reused, but client bytes may
      * change between calls. The first draw below must now collapse.
@@ -364,9 +393,17 @@ static int check_indexed_shader(cz_gl_ctx_t *ctx, bool refuse)
     glVertexAttrib3f(1, 0,0,1);
     glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, indices);
     for (unsigned i = 0; i < CZ_ARRAY_SIZE(quad); ++i) quad[i] = 0;
-    glVertexAttrib3f(1, 1,1,1);
+    glVertexAttrib4Nub(1, 3, 127, 203, 17);
     glFlush();
     if (cz_gl_end_frame(ctx,NULL) != 6 || glGetError()) return 106;
+    float v[4] = {0};
+    glGetVertexAttribfv(1, GL_CURRENT_VERTEX_ATTRIB, v);
+    if (v[0] != 3/255.f || v[1] != 127/255.f || v[2] != 203/255.f || v[3] != 17/255.f)
+        return 115;
+    glGetVertexAttribfv(2, GL_CURRENT_VERTEX_ATTRIB, v);
+    if (v[0] != 43/255.f || v[1] != 7/255.f || v[2] != 229/255.f || v[3] != 59/255.f)
+        return 116;
+    glVertexAttrib3f(1, 1,1,1);
     const u16 *out = cz_gl_output(ctx);
     if (!out || out[52*64+16] != 0xf800 || out[52*64+48] != 0x07e0 ||
         out[52*64+32] != 0xffe0 || out[16*64+32] != 0x001f || out[32*64+32]) return 107;

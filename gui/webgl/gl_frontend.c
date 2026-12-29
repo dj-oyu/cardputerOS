@@ -35,8 +35,8 @@ cz_gl_ctx_t *cz__gl_bound(void)
     }
     return NULL;
 }
-/* Most draws use the head of the live list. Never cache a context across
- * destruction, thread switches or asynchronous ownership changes. */
+/* Bind promotes the chosen live context. Recheck ownership on every call
+ * since a thread switch or worker submission need not change the list. */
 static inline cz_gl_ctx_t *gl_hot_context(void)
 {
     cz_gl_ctx_t *c = contexts;
@@ -49,7 +49,10 @@ static inline cz_gl_ctx_t *gl_hot_context(void)
 #endif
     /* A miss must tail-call the general entry point. Keeping the wait
      * path out of line avoids saving arguments on every vertex. */
-    return c && c->binding == self && !c->worker ? c : NULL;
+    if (!c) return NULL;
+    /* Read both adjacent pointers before branching on either. */
+    cz_thread_t *owner = c->binding, *worker = c->worker;
+    return owner == self && !worker ? c : NULL;
 }
 
 static cz_gl_ctx_t *gl_current(void)
@@ -638,8 +641,20 @@ void cz_gl_bind(cz_gl_ctx_t *ctx)
     if ((ctx->binding && ctx->binding != self) ||
         (ctx->worker && render_owner != self)) return;
     if (ctx->worker) cz_wait_event(&frame_events, !ctx->worker, -1);
-    for (cz_gl_ctx_t *c = contexts; c; c = c->next)
-        if (c->binding == self) c->binding = NULL;
+    if (contexts == ctx && ctx->binding == self) return;
+    cz_gl_ctx_t **bound = NULL;
+    for (cz_gl_ctx_t **link = &contexts; *link; link = &(*link)->next) {
+        if ((*link)->binding == self) (*link)->binding = NULL;
+        if (*link == ctx) bound = link;
+    }
+    /* No blocking calls from the scan to the splice. Only promote a
+     * registered context, keeping destruction and fallback lookup on
+     * the same authoritative list. */
+    if (bound && bound != &contexts) {
+        *bound = ctx->next;
+        ctx->next = contexts;
+        contexts = ctx;
+    }
     ctx->binding = self;
 }
 

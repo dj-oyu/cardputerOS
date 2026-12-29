@@ -109,18 +109,20 @@ static bool elf_xy_layout(const sg_binary *b)
     return mask == 3;
 }
 
-/* Only a proven unit-scale pixel projection permits object-space rejection.
- * Larger inputs go through the shader because FP32 conversion can perturb
- * collinearity. Restrict the determinant to exact signed 64-bit products. */
+/* C: reject repeated XY pairs in the integer pixel layer. Distinct
+ * collinear points go through clipping and coverage just like float
+ * arrays. Equal input pairs remain equal even after FP32 conversion.
+ * The common-plane tests compare against exactly representable edges. */
 static inline bool pixel_triangle_reject(const cz_gl_ctx_t *c, layer_point a,
                                          layer_point b, layer_point d)
 {
-    unsigned span = ((u32)a.x + 32768u) | ((u32)a.y + 32768u) |
-                    ((u32)b.x + 32768u) | ((u32)b.y + 32768u) |
-                    ((u32)d.x + 32768u) | ((u32)d.y + 32768u);
-    if (span > 65535u) return false;
+    _Static_assert(sizeof(layer_point) == sizeof(u64), "two packed GL_INT coordinates");
+    u64 p, q, r;
+    __builtin_memcpy(&p, &a, sizeof p);
+    __builtin_memcpy(&q, &b, sizeof q);
+    __builtin_memcpy(&r, &d, sizeof r);
     int top = c->layer_top, bottom = top + c->h;
-    return (i64)(b.x-a.x) * (d.y-a.y) == (i64)(b.y-a.y) * (d.x-a.x) ||
+    return p == q || p == r || q == r ||
            (a.x < 0 && b.x < 0 && d.x < 0) ||
            (a.x >= c->w && b.x >= c->w && d.x >= c->w) ||
            (a.y < top && b.y < top && d.y < top) ||

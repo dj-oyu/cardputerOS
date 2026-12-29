@@ -871,18 +871,20 @@ void glDrawElements(int mode, int count, int type, const void *indices)
     if (mode == GL_TRIANGLES && type == GL_UNSIGNED_SHORT && (count == 3 || count == 6) &&
         indices && (uintptr_t)indices <= (uintptr_t)-1 - (unsigned)count * sizeof(u16)) {
         cz_gl_ctx_t *c = gl_hot_context();
-        if (c && !c->lost && !c->failure &&
-            (c->batch_int_xy || (attrib_snapshot(c) && c->batch_stride == 20 &&
-             c->mode == GL_TRIANGLES && !c->buffers_only && !c->arrays.vao->element)) &&
-            elf_append_xy(c, indices, count)) return;
-    }
-    if (layer_triangle(mode, count, type, indices)) {
-        cz_gl_ctx_t *c = gl_hot_context();
-        /* glBegin, client-state changes and buffers-only transitions
-         * all revoke layer_client before accepting more commands. */
-        if (c && c->layer_client && c->layer_ready && !c->lost &&
-            c->layer_count < c->layer_capacity)
-            return layer_indexed(c, c->layer_client, indices);
+        /* Both small-draw paths use the same checked binding. A failed
+         * append does not block or change context ownership. */
+        if (c && !c->lost) {
+            if (!c->failure &&
+                (c->batch_int_xy || (c->batch_stride == 20 && c->batch_count &&
+                 !c->in_begin && !c->draining && c->mode == GL_TRIANGLES &&
+                 !c->buffers_only && !c->arrays.vao->element)) &&
+                elf_append_xy(c, indices, count)) return;
+            /* Client-state changes, glBegin and buffers-only transitions
+             * all revoke layer_client before accepting more commands. */
+            if (count == 3 && c->layer_client && c->layer_ready &&
+                c->layer_count < c->layer_capacity)
+                return layer_indexed(c, c->layer_client, indices);
+        }
     }
     elements_general(mode, count, type, indices);
 }
