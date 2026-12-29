@@ -49,6 +49,7 @@ adds about 7 MB to the kernel image, 4 MB of it dictionaries and tables.
 | `state.c`, `state.js` | cookies and storage on the card, pages visited; requests, `history`, `location`, `Storage` for scripts |
 | `apis.js`, `blood/apis.blood` | document methods, `matchMedia`, `CSS`, observers, and the parts below when they are first used |
 | `ranges.js`, `window.js`, `intl.js` | ranges, walkers, `DOMParser`; rarer window APIs; `Intl` in English and Japanese |
+| `sheets.js` | style sheets as scripts see them: `styleSheets`, `sheet`, rules, `new CSSStyleSheet()`, `adoptedStyleSheets` |
 | `canvas.js` | `CanvasRenderingContext2D`, `Path2D`, `ImageData`, and the pictures scripts load |
 | `webgl.js` | `WebGLRenderingContext`: names, objects and arguments of WebGL 1; collects commands for `gl.c` |
 | `gl.c` | runs those commands on the kernel's WebGL C API (`gui/webgl`) and puts the picture on the canvas |
@@ -111,7 +112,13 @@ which text it has made (the next `textContent` then forgets only that one), and 
 presses go to `forms.js` as events 3-6; keys the page has no use for come back to the app (host operation 121). Esc is never the page's. Lists, dates and the input
 method are the app's (`forms.c`). A form goes out through `web_app_send()`, as a visit with `web_nav` filled in.
 
-**Rarely used APIs.** `intl.js`, `ranges.js`, `window.js` and node's streams are in the kernel as source and compiled when a page first uses one of their names, not when it only
+**Style sheets for scripts.** `sheets.js` reads the text of a `<style>` or of a file of the page's own site into rules at the first look (a sheet of another site
+throws `SecurityError`). What scripts change stays apart from the element's text, as in every browser: the renderer gets the new text of the whole sheet (`API_SHEET`) at
+the end of the turn, or before something asks how the page looks, and uses it as long as the element says the same. Sheets in `document.adoptedStyleSheets` come after all
+others. A change makes the renderer read all sheets of the page again. Not there: selectors are not checked (`insertRule` takes one that a browser refuses, the renderer
+leaves it out), the order of `@import`, `CSSImportRule.styleSheet`, sheets in shadow roots, which are not drawn.
+
+**Rarely used APIs.** `intl.js`, `ranges.js`, `window.js`, `sheets.js` and node's streams are in the kernel as source and compiled when a page first uses one of their names, not when it only
 asks for `typeof`.
 
 **Canvas 2D.** `canvas.js` keeps the state that scripts can ask for and turns drawing into a list of numbers (`Float32Array`) and texts for each canvas.

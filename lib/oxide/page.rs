@@ -318,8 +318,8 @@ fn load_module(compiler: &mut Compiler<'_>, name: &str, _: &[(String, String)]) 
 
 /// Parts of the built-in scripts that apis.js compiles when a page first asks for them.
 const SOURCE: i32 = 168;
-static SOURCES: [&str; 4] = [include_str!("../web/intl.js"), include_str!(concat!(env!("OUT_DIR"), "/web-streams.js")),
-                             include_str!("../web/ranges.js"), include_str!("../web/window.js")];
+static SOURCES: [&str; 5] = [include_str!("../web/intl.js"), include_str!(concat!(env!("OUT_DIR"), "/web-streams.js")),
+                             include_str!("../web/ranges.js"), include_str!("../web/window.js"), include_str!("../web/sheets.js")];
 
 /// The compiler of a page whose policy has no 'unsafe-eval': `eval()`, the constructors of functions and timers with a text
 /// come here. Such a text cannot be told from one of ours, so ours are announced (`pass`): a part of the built-in scripts,

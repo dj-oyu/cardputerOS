@@ -105,7 +105,8 @@ enum { WEB_DOM_GET = 2, WEB_DOM_QUERY = 11, WEB_DOM_AT = 21, WEB_DOM_RESOLVE = 2
                          (1ull << WEB_FORM_VALUE) | (1ull << WEB_FORM_OPTIONS) | (1ull << WEB_FORM_SELECTED) | (1ull << WEB_FORM_ELEMENTS) | \
                          (1ull << WEB_FORM_DATA) | (1ull << WEB_FORM_VALID))
 /* The same, for apis.js: blood/apis.blood; the last two are js.c's own. */
-enum { WEB_API_CSS = 160, WEB_API_MEDIA, WEB_API_TEXT_AT, WEB_API_DOCTYPE, WEB_API_PARSE, WEB_API_BOX, WEB_API_EDITS, WEB_API_WATCH };
+enum { WEB_API_CSS = 160, WEB_API_MEDIA, WEB_API_TEXT_AT, WEB_API_DOCTYPE, WEB_API_PARSE, WEB_API_BOX, WEB_API_EDITS, WEB_API_WATCH,
+       /* for sheets.js; 168 and 169 are below, 170 is prof.c's */ WEB_API_SHEET = 171, WEB_API_SHEET_TEXT };
 const char *web_engine_url(void);
 /* blood/save.blood.  The answer is the caller's: cz_free it (NULL: none). */
 enum { WEB_SAVE_MARKDOWN = 168 /* a = 1: the main part */, WEB_SAVE_JPEG /* b rows from a on; answers the height of the page */ };

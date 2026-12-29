@@ -80,6 +80,11 @@ priv struct Page {
     engine: Vec<css.Engine> = []
     /// Linked sheets by address, as text.
     sheets: Map<str, str> = Map.new()
+    /// Those of the page's own site: scripts may read them.
+    own_sheets: Set<str> = Set.new()
+    /// The text of sheets that scripts have changed, by their element, and what the element said then.
+    edited: Map<u32, str> = Map.new()
+    edited_from: Map<u32, str> = Map.new()
     /// What the rest is for: scripts may change the page.
     live: bool = false
     sheet_elements: Vec<u32> = []
@@ -156,8 +161,20 @@ priv fn resolve(d: dom.Document, reference: str) -> Option<str> {
 
 priv fn lower(s: str) -> str { std.text.ascii_lower_str(s) }
 
+/// What an element says its sheet is: its text, or an address.
+priv fn sheet_source(d: dom.Document, n: base.NodeId) -> str {
+    if d.is_element(n, base.atom.LINK) { attr(d, n, base.atom.HREF) } else if n == d.root { "" } else { d.text_content(n) }
+}
+
+/// The text that a script gave the sheet of `n`, while its element says the same as then.
+priv fn edited_text(d: dom.Document, n: base.NodeId, edited: Map<u32, str>, edited_from: Map<u32, str>) -> Option<str> {
+    if edited.is_empty() || !edited.contains(n.ix) { return .None }
+    if (try edited_from.get(n.ix)).ok() is .Some(was) { if was != sheet_source(d, n) { return .None } }
+    match try edited.get(n.ix) { .Ok(t) => .Some(base.own(t)), .Err(_) => .None }
+}
+
 /// Sheets of `style` and `link` elements in document order, with what they import (sheets.blood).
-priv fn page_sheets(d: dom.Document, mut have: Map<str, str>, move m: css.Media) -> Vec<css.Sheet> needs { Host } {
+priv fn page_sheets(d: dom.Document, mut have: Map<str, str>, mut own: Set<str>, edited: Map<u32, str>, edited_from: Map<u32, str>, move m: css.Media) -> Vec<css.Sheet> needs { Host } {
     let c = Cascade { media: move m }
     let linked: u64 = 0
     let n = d.root
@@ -177,15 +194,19 @@ priv fn page_sheets(d: dom.Document, mut have: Map<str, str>, move m: css.Media)
                 if rel.contains("stylesheet") && !rel.contains("alternate") && !href.is_empty() {
                     if resolve(d, href) is .Some(url) {
                         linked += 1
+                        let asked = have.contains(url)
                         text = sheet_file(url, mut have)
+                        if !asked && about(ABOUT_OWN) == "1" { let _ = own.insert(base.own(url)) }
                         from = url.clone()
                     }
                 }
             }
         }
+        if edited_text(d, n, edited, edited_from) is .Some(t) { if !text.is_empty() || !linking { text = move t } }
         if !text.is_empty() { add_sheet(mut c, mut have, text, from, if linking { [from.clone()] } else { [] }, "", []) }
         n = d.next_in(n, d.root)
     }
+    if edited_text(d, d.root, edited, edited_from) is .Some(t) { add_sheet(mut c, mut have, t, d.url, [], "", []) }
     move c.out
 }
 
@@ -228,7 +249,8 @@ priv fn open(bytes: Vec<u8>, mut db: fonts.FontDb, mut have_cjk: bool, s: Screen
     }
     let engine = css.Engine.new(media(s, live))
     let sheets: Map<str, str> = Map.new()
-    let all = page_sheets(doc, mut sheets, media(s, live))
+    let own_sheets: Set<str> = Set.new()
+    let all = page_sheets(doc, mut sheets, mut own_sheets, Map.new(), Map.new(), media(s, live))
     let faces: Vec<Face> = []
     declare_faces(mut db, mut faces, all, media(s, live))
     engine.set_sheets(move all)
@@ -242,7 +264,7 @@ priv fn open(bytes: Vec<u8>, mut db: fonts.FontDb, mut have_cjk: bool, s: Screen
     }
     let p = Page {
         doc: move doc, styles: move styles, tree: move none, images: paint.Images.new(), sizes: Map.new(),
-        sheets: move sheets, live, elements, style_edits, faces: move faces
+        sheets: move sheets, own_sheets: move own_sheets, live, elements, style_edits, faces: move faces
     }
     let _ = data_pictures(mut p)
     p.tree = layout.run(p.doc, p.styles, mut db, p.sizes, page_options(p, s, false))

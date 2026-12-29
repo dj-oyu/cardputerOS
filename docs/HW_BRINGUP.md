@@ -3222,6 +3222,32 @@ Zenn の記事は Space で 22 画面分スクロールして本文を読めた�
 - 続けて GL ブランチの `cc9f428` と `a0ca27c`（画面に重ねるレイヤーの最適化）を取り込んだ版（build 622b1fc7fe83d2dd、スロット B、committed）: 自己検査は 3 回とも 94 項目良し、
   `webgltest` PASS、panic なし。ブラウザはこの経路を使わないため速さは同じ（立方体 2.6〜2.7 ms、見本 230 / 208 / 554 ms）。
 
+### run 106（2026-12-29）WebGL で作られたサイト
+
+2 台目、build 622b1fc7fe83d2dd。WebGL 総本山（webgl.souhonzan.org）が紹介するサイトを年代をずらして 11 選び、1 つ 22 秒ずつ開いた。どれも WebGL の絵は出なかった。panic なし、
+ヒープは閉じると戻る。要求したコンテキストは、`getContext` をログに出す版（build f6bb714988b242a0）で QEMU から同じサイトと torflow.uncharted.software を開いて調べた。
+
+| サイト | 要求 | 止まった所 |
+|---|---|---|
+| fannymyard-design.com | webgl | Pixi.js 4: サンプラーの配列（注文 C28） |
+| cubictime.ru | webgl | three.js r72: uniform が 64 個を超える（C27）、メモリ 8 MiB（C22） |
+| onelastbeat.com | webgl | エラーなし、真っ黒。原因は不明 |
+| lightyear.fm | webgl | 古い jQuery と `with` 文 |
+| ikeryou.jp/works/g | 要求の前に停止 | jQuery 1.11.3 |
+| casadisolare.com | webgl2、次に webgl | `document.styleSheets` がない |
+| weareuprising.com、14islands.com | 要求の前に停止 | `<style>` の `sheet`（`cssRules`、`insertRule`）がない |
+| aikawakenichi.com | 要求の前に停止 | `Worker` がない |
+| torflow.uncharted.software（QEMU だけ） | webgl2 | `Worker` がない、`proxy: inconsistent get` |
+| wd-inc.jp | webgl | `not a function`、どの関数かは未特定 |
+| jockey.stuudio.xyz | 要求の前に停止 | React の中で `not a function`、未特定 |
+
+スタイルシートの API（`sheets.js`）と `WEBGL_debug_renderer_info` を足して（build 75ddebcb47e417ea、スロット B、committed）、それで止まっていた 3 サイトを 24 秒ずつ開き直した。
+どれも webgl2、次に webgl を要求する所まで進んだが、WebGL の絵はまだ出ない。3 つ閉じた後のヒープは 1.1 → 1.5 MB、panic なし。
+
+* 14islands.com: スクリプトのエラーが消え、コンテキストを作って 14 フレーム。描画命令はまだ 0。
+* casadisolare.com: シェーダーの uniform が 64 個を超える（C27）、メモリ 8 MiB（C22）。QEMU では 60 秒で入口の画面（CSS の部分）まで出た。
+* weareuprising.com: Web Audio（three.js の `AudioListener`、`AudioContext`）がなくて止まる。
+
 ### cz/gl.h への統合（実機 B 0eedadecdbc3ae23）
 
 - `glcompat` で記録と VBO 描画を交互に使い、破棄順を入れ替えて確認。通常コンテキストでも記録後にフレームの所有権を解放し、同じ VBO で緑の画素を確認した。

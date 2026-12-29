@@ -444,7 +444,11 @@ static void api_call(i32 op, const i32 *a, const char *s, size_t sn, const char 
         return;
     }
     out->number = rc;
-    if (rc >= 0 && (op == WEB_API_MEDIA || op == WEB_API_TEXT_AT || op == WEB_API_BOX || (op == WEB_API_DOCTYPE && a[1] == 1)))
+    if (rc >= 0 && op == WEB_API_SHEET) {
+        J.dirty |= WEB_NEWS_PAGE;
+        J.edits++;
+    }
+    if (rc >= 0 && (op == WEB_API_SHEET_TEXT || op == WEB_API_MEDIA || op == WEB_API_TEXT_AT || op == WEB_API_BOX || (op == WEB_API_DOCTYPE && a[1] == 1)))
         set_text(out, text, n);
 }
 
@@ -484,6 +488,7 @@ static void serve(i32 op, const i32 *a, const char *s, size_t sn, const char *t,
     case 123: J.asked = a[0] + 1; web_tell(); return;
     case 124: set_text(out, J.typed ? J.typed : "", J.typed ? strlen(J.typed) : 0); return;
     case WEB_API_CSS: case WEB_API_MEDIA: case WEB_API_TEXT_AT: case WEB_API_DOCTYPE: case WEB_API_PARSE: case WEB_API_BOX:
+    case WEB_API_SHEET: case WEB_API_SHEET_TEXT:
         api_call(op, a, s, sn, t, tn, out);
         return;
     case WEB_PROF_SAY: web_prof_say(s, sn); return;
