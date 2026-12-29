@@ -147,7 +147,10 @@ theorem mx_step {s s' a} (i : Inv s) (h : Mx s) (e : step π s a = some s') : Mx
   have mv := @mx_move s
   have h' := h
   obtain ⟨m1, m2, m3, m4, m5, m6, m7⟩ := h'
-  cases a <;> simp only [step] at e
+  by_cases b : same a = true
+  · obtain ⟨_, _, _, rfl⟩ := step_same e b
+    exact ⟨m1, m2, m3, m4, m5, m6, m7⟩
+  cases a <;> first | exact absurd rfl b | simp only [step] at e
   case ready t since tmo =>
     split at e <;> try contradiction
     split at e <;> try contradiction
@@ -158,9 +161,6 @@ theorem mx_step {s s' a} (i : Inv s) (h : Mx s) (e : step π s a = some s') : Mx
     by_cases c : u = t
     · subst c; right; exact ⟨not_locked h fun q e => (by rw [this] at e; cases e), by simp [upd], by simp [upd]⟩
     · left; simp [upd, c]
-  case prio | arm | fired | stay | ask | again | busy =>
-    repeat' split at e
-    all_goals first | contradiction | (cases e; exact ⟨m1, m2, m3, m4, m5, m6, m7⟩)
   case one q | all q =>
     split at e <;> try contradiction
     split at e <;> try contradiction
@@ -462,7 +462,10 @@ theorem right_free {s l b} (i : Inv s) (h : Mx s) (r : Right s) (p : ∀ t ∈ l
 /-- 操作のたびに、全員の優先度は正しい -/
 theorem right_step {s s' a} (i : Inv s) (h : Mx s) (r : Right s) (e : step π s a = some s') : Right s' := by
   have np : ¬(s.owe ≠ [] ∨ s.said ≠ []) → s.pend = [] := by have := h.pend; grind
-  cases a <;> simp only [step] at e
+  by_cases b : same a = true
+  · obtain ⟨_, _, _, rfl⟩ := step_same e b
+    exact right_same r rfl rfl rfl rfl rfl rfl fun _ _ _ => rfl
+  cases a <;> first | exact absurd rfl b | simp only [step] at e
   case ready t since tmo =>
     split at e <;> try contradiction
     split at e <;> try contradiction
@@ -473,17 +476,13 @@ theorem right_step {s s' a} (i : Inv s) (h : Mx s) (r : Right s) (e : step π s 
     have pt : s.pl t = .owe := (i.owe t).1 (by rw [ho]; simp)
     have nl := not_locked h fun q e => by rw [pt] at e; cases e
     apply right_settle
-    · obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, hb, h13⟩ := i
-      constructor <;> simp only [wakeAt] at * <;> grind [upd]
+    · exact inv_ready i ho
     · refine mx_move h rfl rfl rfl rfl h.timed fun u => ?_
       by_cases c : u = t
       · subst c; right; exact ⟨nl, by simp [upd], by simp [upd]⟩
       · left; simp [upd, c]
     · exact right_same r rfl rfl rfl rfl rfl rfl fun _ _ _ => rfl
-  case prio | arm | fired | stay | ask | again | busy | exit | give | kick | pick =>
-    repeat' split at e
-    all_goals first | contradiction | (cases e; exact right_same r rfl rfl rfl rfl rfl rfl fun _ _ _ => rfl)
-  case sleep d =>
+  case exit | give | kick | pick | sleep =>
     repeat' split at e
     all_goals first | contradiction | (cases e; exact right_same r rfl rfl rfl rfl rfl rfl fun _ _ _ => rfl)
   case one q | all q =>
@@ -556,16 +555,14 @@ theorem right_step {s s' a} (i : Inv s) (h : Mx s) (r : Right s) (e : step π s 
     · show s.prio v = _
       rw [r d v (by simp [pn])]; symm; exact due_congr rfl (by simp [upd, hv]) rfl (fun _ _ => rfl) fun _ _ _ _ => rfl
   case wait m =>
-    have pn : s.pend = [] := by split at e <;> first | contradiction | exact np (by assumption)
-    have e0 := e
     repeat' split at e
     all_goals try contradiction
+    have pn := np (by assumption)
     rename_i t heq hr _ u hu ne
     cases heq
     cases e
     refine right_chain ?_ ?_ fun d v hv => ?_
-    · obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, hb, h13⟩ := i
-      constructor <;> simp only [stop, wakeAt] at * <;> grind [upd]
+    · exact inv_wait i hr
     · exact mx_wait i h pn hr hu ne
     · show s.prio v = _
       rw [r d v (by simp [pn])]

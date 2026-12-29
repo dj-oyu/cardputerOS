@@ -139,21 +139,52 @@ theorem inv_settle {s} (h : Inv s) : Inv (settle s) := by
     exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, hb, h13⟩
   · exact h
 
+/-- 誰の居場所も優先度も持ち物も変えない操作 -/
+def same : Action → Bool
+  | .prio .. | .arm _ | .fired | .stay _ | .ask .. | .again _ | .busy _ => true
+  | _ => false
+
+theorem step_same {s s' a} (e : step π s a = some s') (b : same a = true) :
+    ∃ armed said depth, s' = { s with armed, said, depth } := by
+  cases a <;> try cases b
+  all_goals simp only [step] at e
+  all_goals repeat' split at e
+  all_goals first | contradiction | (cases e; exact ⟨_, _, _, rfl⟩)
+
+/-- 起こされた t が列に入ったところ -/
+theorem inv_ready {s t since rest} (h : Inv s) (o : s.owe = t :: rest) :
+    Inv { s with owe := rest, pl := upd s.pl t .ready, since := upd s.since t since,
+                 ready := upd s.ready (s.prio t) (s.ready (s.prio t) ++ [t]) } := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, hb, h13⟩ := h
+  constructor <;> simp only [wakeAt] at * <;> grind [upd]
+
+/-- 走っている t が q の待ち行列に並んだところ -/
+theorem inv_wait {s t q tmo lock} (h : Inv s) (r : s.run = some t) :
+    Inv { stop s t (.blocked q) with wait := upd s.wait q (s.wait q ++ [t]), tmo, lock } := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, hb, h13⟩ := h
+  constructor <;> simp only [stop, wakeAt] at * <;> grind [upd]
+
+/-- 走っている t が終わるか、譲ったところ -/
+theorem inv_leave {s t p owe} (h : Inv s) (r : s.run = some t) (o : s.owe = []) (c : p = .dead ∧ owe = [] ∨ p = .owe ∧ owe = [t]) :
+    Inv { stop s t p with owe } := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, hb, h13⟩ := h
+  rcases c with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> constructor <;> simp only [stop, wakeAt] at * <;> grind [upd]
+
 theorem inv_step {s s' a} (h : Inv s) (e : step π s a = some s') : Inv s' := by
   have h' := h
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, hb, h13⟩ := h'
+  by_cases b : same a = true
+  · obtain ⟨_, _, _, rfl⟩ := step_same e b
+    exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, hb, h13⟩
   cases a with
+  | prio | arm | fired | stay | ask | again | busy => exact absurd rfl b
   | ready t since tmo =>
     simp only [step] at e
     split at e <;> try contradiction
     split at e <;> try contradiction
+    rename_i o c
     cases e
-    apply inv_settle
-    constructor <;> simp only [wakeAt] at * <;> grind [upd]
-  | arm d =>
-    simp only [step] at e
-    cases e
-    exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, hb, h13⟩
+    exact inv_settle (inv_ready h (c.1 ▸ o))
   | one q =>
     simp only [step] at e
     split at e <;> try contradiction
@@ -191,8 +222,7 @@ theorem inv_step {s s' a} (h : Inv s) (e : step π s a = some s') : Inv s' := by
     rename_i t ht
     split at e <;> try contradiction
     cases e
-    have base : Inv { stop s t (.blocked q) with wait := upd s.wait q (s.wait q ++ [t]), tmo := upd s.tmo t false } := by
-      constructor <;> simp only [stop, wakeAt] at * <;> grind [upd]
+    have base := inv_wait (q := q) (tmo := upd s.tmo t false) (lock := s.lock) h ht
     cases d with
     | none => exact base
     | some d =>
@@ -234,17 +264,15 @@ theorem inv_step {s s' a} (h : Inv s) (e : step π s a = some s') : Inv s' := by
   | exit | give now | kick =>
     simp only [step] at e
     split at e <;> try contradiction
+    rename_i np
+    have o : s.owe = [] := by grind
     split at e <;> try contradiction
-    try split at e <;> try contradiction
-    rename_i t ht _
-    cases e
-    constructor <;> simp only [stop, wakeAt] at * <;> grind [upd]
-  | prio t p =>
-    simp only [step] at e
-    split at e <;> try contradiction
-    split at e <;> try contradiction
-    cases e
-    exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, hb, h13⟩
+    all_goals try split at e <;> try contradiction
+    all_goals
+      cases e
+      first
+        | exact inv_leave h (by assumption) o (.inr ⟨rfl, rfl⟩)
+        | exact inv_leave (owe := s.owe) h (by assumption) o (.inl ⟨rfl, o⟩)
   | base t p =>
     simp only [step] at e
     split at e <;> try contradiction
@@ -263,9 +291,10 @@ theorem inv_step {s s' a} (h : Inv s) (e : step π s a = some s') : Inv s' := by
     split at e <;> try contradiction
     split at e <;> try contradiction
     split at e <;> try contradiction
+    rename_i heq hr _ _ _ _
+    cases heq
     cases e
-    apply inv_chain
-    constructor <;> simp only [stop, wakeAt] at * <;> grind [upd]
+    exact inv_chain (inv_wait h hr)
   | unlock m =>
     simp only [step] at e
     split at e <;> try contradiction
@@ -281,13 +310,12 @@ theorem inv_step {s s' a} (h : Inv s) (e : step π s a = some s') : Inv s' := by
         have := inv_free (late := false) (l := [u]) h (by simp) (fun t m => .inr ⟨_, (h3 t _).1 (by rw [hw]; grind)⟩) (by grind)
         obtain ⟨k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, kb, k13⟩ := this
         exact ⟨k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, kb, k13⟩
-  | stay now | ask now r | fired | take m | again m | busy m =>
+  | take m =>
     simp only [step] at e
     split at e <;> try contradiction
-    try split at e <;> try contradiction
-    try split at e <;> try contradiction
-    all_goals
-      cases e
+    split at e <;> try contradiction
+    split at e <;> try contradiction
+    · cases e
       exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, hb, h13⟩
 
 theorem reach_inv {p s} (hp : p < levels) (r : Reach π p s) : Inv s := by
@@ -330,6 +358,6 @@ theorem one_wakes {s s' q t l} (w : s.wait q = t :: l) (e : step π s (.one q) =
 /-- 起こすと決まった者が列に入るまで、ほかの操作はできない (忘れると再生が止まる) -/
 theorem owed {s s' a} (o : s.owe ≠ []) (e : step π s a = some s') :
     (∃ t since b, a = .ready t since b ∧ s.owe.head? = some t) ∨ (∃ d, a = .arm d) ∨ ∃ t p, a = .prio t p := by
-  cases a <;> simp only [step] at e <;> grind
+  cases a <;> simp [step, o] at e ⊢ <;> grind
 
 end Sched

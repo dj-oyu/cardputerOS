@@ -1,9 +1,12 @@
 # A page's scripts on a core of their own, and the scheduler: models and proofs
 
 Lean 4 (4.37.1, no Mathlib). `sh formal/side/check.sh` checks all proofs; it needs `lean` (`LEAN=...`, `PATH`, or an unpacked
-release in `tools/cache/lean-*`) and ends with 77 without one, but fails if `LEAN` names a wrong one. CI sets it (`.github/workflows/ci.yml`). No `sorry`, and no axioms but Lean's own three: the script looks for both.
-From nothing it takes about half a minute; what has not changed is not proved again (`build/formal-side`, which a CI job may cache). An `import` has to
-follow the rows of files in the script. The comments in the Lean files are in Japanese.
+release in `tools/cache/lean-*`) and ends with 77 without one, but fails if `LEAN` names a wrong one. CI sets it (`.github/workflows/formal.yml`, `ci.yml`). No `sorry`, and no axioms but Lean's own three: the script looks for both.
+From nothing it takes about half a minute on four cores, and a second if nothing changed: a file is proved again only when it or
+one that it imports, directly or not, has changed (`build/formal-side`; CI caches it). A file starts as soon as its imports are
+proved, the longest chain first; `LEAN_JOBS` limits how many run at a time and `LEAN_TIMES=1` prints when each starts and ends.
+New files are found by themselves. What several steps of a proof need belongs in a lemma of its own (`step_same`, `inv_wait`):
+proved once, and Lean checks lemmas in parallel, but the cases of one theorem one after the other. The comments in the Lean files are in Japanese.
 
 | File | What |
 |---|---|

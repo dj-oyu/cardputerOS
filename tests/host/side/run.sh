@@ -28,16 +28,29 @@ rc=0; replay "$OUT/trace.txt" || rc=$?
 timeout 20 "$OUT/traced" 5 "$OUT/trace.txt"         # the fifth has no core of its own
 replay "$OUT/trace.txt"
 
-broken() {      # what, sed command: must make a difference and be found
-    sed "$2" "$ROOT/lib/web/side.c" > "$OUT/broken.c"
-    if cmp -s "$OUT/broken.c" "$ROOT/lib/web/side.c"; then echo "broken: $1: nothing to break any more"; exit 1; fi
-    build "$OUT/broken.c" broken -DSIDE_SLOTS=4 -DSIDE_TRACE -w
-    build "$OUT/broken.c" brokent -DSIDE_SLOTS=4 -w -fsanitize=thread
-    if timeout 5 "$OUT/broken" 1 "$OUT/broken.txt" > "$OUT/broken.log" 2>&1 && replay "$OUT/broken.txt" >> "$OUT/broken.log" 2>&1 &&
-       quiet timeout 20 "$OUT/brokent" 30 >> "$OUT/broken.log" 2>&1; then
-        echo "broken on purpose, not noticed: $1"; exit 1
-    fi
-    echo "noticed: $1: $(grep -v 'all allowed' "$OUT/broken.log" | grep -m1 -oE 'the model does.*|a race|data race|answered.*|took.*|test_side.c:.*' || echo 'it hangs')"
+n=0
+rm -rf "$OUT"/broken*
+broken() {      # what, sed command: must make a difference and be found.  All at the same time
+    n=$((n + 1))
+    d=$OUT/broken-$n
+    mkdir -p "$d"
+    echo "$1" > "$d/what"
+    sed "$2" "$ROOT/lib/web/side.c" > "$d/side.c"
+    if cmp -s "$d/side.c" "$ROOT/lib/web/side.c"; then echo "broken: $1: nothing to break any more"; exit 1; fi
+    (build "$d/side.c" broken-$n/plain -DSIDE_SLOTS=4 -DSIDE_TRACE -w && build "$d/side.c" broken-$n/tsan -DSIDE_SLOTS=4 -w -fsanitize=thread ||
+         { echo "does not compile" > "$d/bad"; exit 0; }
+     if timeout 15 "$d/plain" 1 "$d/trace.txt" > "$d/log" 2>&1 && replay "$d/trace.txt" >> "$d/log" 2>&1 &&
+        quiet timeout 20 "$d/tsan" 30 >> "$d/log" 2>&1; then
+         echo "not noticed" > "$d/bad"
+     fi) &
 }
 . "$HERE/broken.sh"
+wait
+i=0
+while [ $i -lt $n ]; do
+    i=$((i + 1))
+    d=$OUT/broken-$i
+    [ ! -f "$d/bad" ] || { echo "broken on purpose: $(cat "$d/what"): $(cat "$d/bad")"; exit 1; }
+    echo "noticed: $(cat "$d/what"): $(grep -v 'all allowed' "$d/log" | grep -m1 -oE 'the model does.*|a race|data race|answered.*|took.*|test_side.c:.*' || echo 'it hangs')"
+done
 echo "SIDE TESTS PASSED"
