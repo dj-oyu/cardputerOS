@@ -2503,6 +2503,13 @@ rates use the summed counts. QEMU supports event discovery only. See the
 [profiler guide](modules/v3d-profiler.md) for event IDs and timing limits.
 
 
+## LCD recovery
+
+If the built-in LCD fades or shows inverted colours after enabling an accessory,
+run `lcd recover` over the USB console. It briefly blanks the panel and restores
+the last buffered frame without restarting the OS or turning off EXT 5V.
+If the screen is asleep, recovery waits for the next wake.
+
 ## Battery tips
 
 * Keep WiFi and Bluetooth off when not needed (they are the biggest consumers after the display).

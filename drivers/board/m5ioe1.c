@@ -126,6 +126,9 @@ static int rd16(u8 reg_l, u16 *val)
 
 static bool pin_ok(int pin) { return pin >= 0 && pin < CZ_IOE_NPINS; }
 
+/* Optional on builds without the LCD backend. */
+extern int cz_st7789_recover(void) __attribute__((weak));
+
 /* Update one bit of a shadowed bank register pair. */
 static int update_bit(u8 reg_l, u16 *shadow, int pin, bool set)
 {
@@ -137,12 +140,17 @@ static int update_bit(u8 reg_l, u16 *shadow, int pin, bool set)
     u16 bit = (u16)(1u << pin);
     u16 nv = set ? (*shadow | bit) : (*shadow & ~bit);
     int r = 0;
+    bool rising_ext = shadow == &ioe.out && pin == CZ_IOE_EXT_5V_OUT && set && nv != *shadow;
     if (nv != *shadow) {
         r = wr_bank(reg_l, nv, pin);
         if (!r)
             *shadow = nv;
     }
     cz_mutex_unlock(&ioe.lock);
+    /* EXT inrush can disturb the panel. Recovery uses this same IOE for
+     * backlight PWM, so it must run after releasing the expander lock. */
+    if (!r && rising_ext && cz_st7789_recover)
+        (void)cz_st7789_recover();
     return r;
 }
 

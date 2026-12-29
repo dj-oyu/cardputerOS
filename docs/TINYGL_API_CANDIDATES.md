@@ -249,6 +249,9 @@ each GLSL function and format once, so they are what the next program will miss.
   `reflect` takes 7.5 ms with a simple vertex shader. Intent: `projection * view * world * position` is how most hand-written pages do it (the environment map and skybox samples: 290-340 ms a frame).
 - [x] C41. Many small draws in a frame. cubictime.ru (three.js r72) makes about 430 draws of one or two triangles a frame and takes 3 s for it, 7 ms a draw, whatever path they take.
   Intent: pages that do not merge their objects. Say which of the conditions they miss, or let consecutive draws with the same program and target share one submission.
+- [ ] C42. A varying that the fragment shader declares and never reads, with no output of that name in the vertex shader (found in QEMU with 444c169). `in vec2 a;` alone, or read only in a function that
+  nobody calls or behind `if (false)`, fails with "fragment varying has no vertex output"; GLSL ES asks for the output only if the input is used. Intent: after C30 this is where the
+  current three.js stops (threejs.org/examples, `webgl_geometry_cube`, MeshBasicMaterial): it comes before C33, which then stops MeshLambertMaterial with "gl_FrontFacing is not declared".
 
 C40/C41 driver verification: see `webgltest matrix`. Both alternating
 colours and per-object transforms plus colour now take one submission
