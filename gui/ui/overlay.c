@@ -163,6 +163,7 @@ static void place_ime(int w)
     int y = ime_y >= 20 ? ime_y - 20 : ime_y + ime_height + 2;
     ime_bounds = cz_rect_xywh(x, CZ_CLAMP(y, 0, CZ_LCD_HEIGHT - 18), w, 18);
     update();
+    wm_ime(ime_owner ? ime_label : NULL, ime_x, ime_y, ime_height);
     ui_post(UI_MF_PRESENT);
 }
 
