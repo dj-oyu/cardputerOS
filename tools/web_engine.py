@@ -90,7 +90,23 @@ priv fn paint_shown(mut p: Painter, mut db: fonts.FontDb, images: Images, ix: u3
 }
 
 """
+GROWN = """/// Tiles smaller than a pixel of the screen, as one that fills it: parts of a tile at its edge would leave seams.
+priv fn whole_pixels(t: Tiling, m: base.Affine) -> Tiling {
+    if m.b != 0.0 || m.c != 0.0 || !(m.a > 0.0) || !(m.d > 0.0) { return t }
+    let kx = if t.repeat_x && t.step_x * m.a < 1.0 { 1.0 / (t.step_x * m.a) } else { 1.0 }
+    let ky = if t.repeat_y && t.step_y * m.d < 1.0 { 1.0 / (t.step_y * m.d) } else { 1.0 }
+    if !std.f32.is_finite(kx * ky) { return t }
+    Tiling { tile: rect(t.tile.x, t.tile.y, t.tile.w * kx, t.tile.h * ky), step_x: t.step_x * kx, step_y: t.step_y * ky, repeat_x: t.repeat_x, repeat_y: t.repeat_y }
+}
+
+"""
 PATCHES = [
+    # Tiles smaller than a pixel: 256 x 256 copies of the picture were drawn for each layer, and rounding left nothing of most of them.
+    # Now one copy stands for as many tiles as fill a pixel, which gives their mean colour, and 32 x 32 copies of any small tile make a block.
+    ("paint/background.blood", "    let first_x: f32 = 0.0\n", "    let t = whole_pixels(t, p.m)\n    let first_x: f32 = 0.0\n"),
+    ("paint/background.blood", "/// How many copies of a `d`-pixel tile to join", GROWN + "/// How many copies of a `d`-pixel tile to join"),
+    ("paint/background.blood", "    let k = unit * max2(std.f32.floor(256.0 / max2(d * unit, 1.0)), 1.0)\n",
+     "    let k = unit * max2(std.f32.floor(min2(256.0 / max2(d * unit, 1.0), 32.0 / unit)), 1.0)\n"),
     # The parts of one SVG that are drawn, copies by <use> counted: 100000, with nothing in between.  A large allocation
     # makes room for others (lib/web/posix.c); small ones come from the pools of the library.
     ("paint/svg.blood", "let budget: u32 = 100_000", "let budget: u32 = 30_000"),
