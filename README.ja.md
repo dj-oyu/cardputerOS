@@ -125,6 +125,11 @@ make release         # → build/release/（sdcard/ フォルダ・zip・書き�
 リリースとして公開されます。そこでのイメージは圧縮した `cardputeros-*-sd.img.xz` です。
 Raspberry Pi Imager と balenaEtcher はそのまま書き込めます。`dd` で書くときは先に `xz -d` で展開してください。
 
+**日本語フォント（任意）**: ここで作るカードに、なめらかな日本語フォントは入っていません。日本語は内蔵のビットマップフォントで
+表示します。Web アプリと HDMI デスクトップの文字をなめらかにするには、日本語の `.ttf` か `.otf`（例:
+[BIZ UDGothic](https://fonts.google.com/specimen/BIZ+UDGothic) の `BIZUDGothic-Regular.ttf`）をカードの `system/fonts/` に
+コピーしてください。詳しくは [docs/BUILD.md](docs/BUILD.md#japanese-font)。
+
 詳しくは [docs/FLASHING.md](docs/FLASHING.md)。SSH のパスワードは最初 `cardputer` なので、
 `set ssh.password` か設定 > SSH server で変えてください。
 

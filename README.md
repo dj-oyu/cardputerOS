@@ -126,6 +126,11 @@ Or skip the build: GitHub Actions builds the same files for every push to `main`
 There the image is compressed, `cardputeros-*-sd.img.xz`: Raspberry Pi Imager and balenaEtcher
 take it as it is, for `dd` unpack it with `xz -d` first.
 
+**Japanese font (optional).** The cards made here have no smooth Japanese font: Japanese is drawn with the built-in
+bitmap font. For smooth text in the Web app and on the HDMI desktop, copy a Japanese `.ttf` or `.otf`, for
+example [BIZ UDGothic](https://fonts.google.com/specimen/BIZ+UDGothic) (`BIZUDGothic-Regular.ttf`), to
+`system/fonts/` on the card. More in [docs/BUILD.md](docs/BUILD.md#japanese-font).
+
 Details are in [docs/FLASHING.md](docs/FLASHING.md). The SSH password starts as `cardputer`: change it with
 `set ssh.password` or in Settings > SSH server.
 
