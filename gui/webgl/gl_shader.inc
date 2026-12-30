@@ -63,6 +63,11 @@ typedef struct {
     char active[SG_NAME + 3];   /* array reflection includes the [0] suffix */
     int first, offset[2];       /* locations are per element, offsets per word */
 } sg_uniform;
+#ifndef CZ_USER_LIB
+typedef struct {
+    unsigned pos, normal, model, projection, rotation, ambient, colour, direction, lights;
+} pre_layout;
+#endif
 typedef struct {
     sg_ir vs, fs;
     gl_tf_layout_t tf;
@@ -78,8 +83,10 @@ typedef struct {
     u8 from[32];
     sl_native_t *native, *sprite;
 #ifndef CZ_USER_LIB
-    sl_native_t *mrt[3], *hdr, *sample_mask;
+    sl_native_t *mrt[3], *hdr, *sample_mask, *shared_vertex;
     unsigned mrt_failed;
+    pre_layout pre;
+    bool pre_checked, pre_match;
 #endif
     bool sprite_tried;
 #ifdef CZ_USER_LIB
@@ -350,6 +357,7 @@ static void sg_free_binary(sg_binary *b)
 #else
     for (int i = 0; i < 3; ++i) cz_free(b->mrt[i]);
     cz_free(b->hdr);
+    cz_free(b->shared_vertex);
     gl_release(b->sample_mask, false);
 #endif
     cz_free(b->native);

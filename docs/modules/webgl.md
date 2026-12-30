@@ -795,6 +795,31 @@ counts. The small-uniform case repeats each tint twice and checks that
 alternating its colour. It also checks the trailing setter, readback
 and the next frame. `webgltest fast` also tests index lifetime and range errors.
 
+### Sharing vertex expressions across tiles
+
+VC4 can execute a vertex program again when a primitive spans tiles.
+For ranged, untextured triangle batches on a kernel buffers-only surface,
+the frontend recognises a Lambert vertex stage with two position matrices,
+a normal matrix, ambient light and one to four directional lights. It
+checks the scalar IR for every position and RGB output. The result of
+this check is cached for the lifetime of the linked program.
+
+For a match (at least 96 vertices and 100 VS words), the CPU evaluates
+clip coordinates and lighting once per submitted vertex. A repeated
+normal can reuse lighting within one uniform range. Workers split the
+stream on range boundaries, using up to two groups at 1,024 vertices
+and four at 2,048. The original input stays intact. The idle software
+queue holds eight floats per vertex, including one padding word.
+V3D reads these records for binning and rendering. The short QPU
+programs still perform the perspective divide and viewport transform
+and the original fragment shader runs unchanged. No result survives
+the draw. Other stages, unsupported state and allocation failures use
+the original path. CPU and QPU floating-point rounding can differ.
+
+The host vsnative suite checks the IR match, negative cases, partition
+boundaries, repeated normals and the QPU output layout for zero to
+eight varyings.
+
 ### Per-draw uniforms in GL layers
 
 Kernel GL layers can retain uniform ranges for gathered client arrays

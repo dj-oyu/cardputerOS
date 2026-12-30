@@ -2,6 +2,7 @@
  * and the exact VPM layout to the interpreter for the same linked IR. */
 #include "shader_native.h"
 #include "shader_eval.h"
+#include <cz/gl.h>
 #include "v3d_vs_shader.h"
 #include "v3d_feedback.h"
 #include "../v3d/qpu_sim.h"
@@ -272,8 +273,156 @@ static void rejected(void)
     sl_free(p);
 }
 
+static void prevertex(void)
+{
+    sl_native_t n = {.sprites = true, .fs.words = 1, .fs.code[0] = 42};
+    assert(!sl_native_prevertex(&n, false));
+    n.sprites = false;
+    n.vary = 9;
+    assert(!sl_native_prevertex(&n, false));
+    u32 fifo[] = {bits(512), bits(255)};
+    for (int grid = 0; grid <= 1; ++grid) {
+        /* With fewer than two varyings, VPM reads cannot cover both
+         * reciprocal delay slots. The model checks the SFU hazard. */
+        for (unsigned v = 0; v <= 8; ++v) {
+            n.vary = v;
+            n.instance_mask = 0xff;
+            assert(sl_native_prevertex(&n, grid));
+            assert(n.attribute_words == 4+v && !n.instance_mask && n.vary == v);
+            assert(n.fs.words == 1 && n.fs.code[0] == 42);
+            for (int cs = 0; cs <= 1; ++cs) {
+                sl_native_code_t *s = cs ? &n.cs : &n.vs;
+                assert(s->count == 2 && s->input[0] == SL_NATIVE_WIDTH &&
+                       s->input[1] == SL_NATIVE_HEIGHT);
+                qsim_t q = {.code=s->code, .words=s->words, .unif=fifo, .unif_words=2};
+                float clip[16][4];
+                for (int l = 0; l < 16; ++l) {
+                    clip[l][0] = (l-8)/16.f + 3.f/16384.f;
+                    clip[l][1] = (7-l)/16.f;
+                    clip[l][2] = (l-4)/16.f;
+                    clip[l][3] = 1 << (l%3);
+                    for (int j = 0; j < 4; ++j) q.vpm[j][l] = bits(clip[l][j]);
+                    for (unsigned j = 0; j < v; ++j) q.vpm[j+4][l] = bits(16*j + l);
+                }
+                assert(qsim_run(&q, 100) == 0);
+                assert(!q.vpm_early && q.vpm_writes == (cs ? 7 : 3 + (int)v));
+                for (int l = 0; l < 16; ++l) {
+                    int base = cs ? 4 : 0;
+                    float iw = 1.f/clip[l][3];
+                    float x = clip[l][0]*iw*512.f*8.f, y = clip[l][1]*iw*-255.f*8.f;
+                    u32 xi = (u16)(int)(grid ? roundf(x) : x);
+                    u32 yi = (u16)(int)(grid ? roundf(y) : y);
+                    assert(q.vpm[base][l] == (xi | yi << 16));
+                    assert(q.vpm[base+1][l] == bits(.5f + .5f*clip[l][2]*iw));
+                    assert(q.vpm[base+2][l] == bits(iw));
+                    if (cs) {
+                        for (int j = 0; j < 4; ++j) assert(q.vpm[j][l] == bits(clip[l][j]));
+                    } else {
+                        for (unsigned j = 0; j < v; ++j) assert(q.vpm[j+3][l] == bits(16*j + l));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* Minimal linker state for exercising the shared-vertex producer. */
+typedef struct { sl_prog_t *program; sl_stage_t layout; } pre_stage;
+typedef struct {
+    unsigned pos, normal, model, projection, rotation, ambient, colour, direction, lights;
+} pre_layout;
+typedef struct {
+    struct { pre_stage *stage; } vs;
+    pre_layout pre;
+    bool pre_checked, pre_match;
+} sg_binary;
+#include "../../../gui/webgl/gl_pretransform.inc"
+
+void cz_parallel_for(int n, cz_par_fn fn, void *arg)
+{
+    while (n--) fn(arg, n, n);
+}
+
+static float test_value(u32 *seed)
+{
+    *seed = *seed * 1664525u + 1013904223u;
+    return ((int)(*seed >> 8) - 8388608) / 8388608.f;
+}
+
+static void pretransform(void)
+{
+    const char *src =
+        "uniform mat4 unused,A,B,unused2; uniform mat3 C; uniform vec3 unused3;"
+        "attribute vec3 x,n; attribute vec2 uv; varying vec3 v;"
+        "uniform vec3 env,colour[2],dir[2];"
+        "void main(){vec3 m=C*n; vec4 t=A*vec4(x,1.); gl_Position=B*t;"
+        "v=vec3(0.); vec3 h=normalize(m);"
+        "for(int i=0;i<2;i++){v+=colour[i]*clamp(dot(h,dir[i]),0.,1.);}v+=env;}";
+    tgl_error_t err;
+    pre_stage s = {.layout = {.vertex = true}};
+    sg_binary b = {.vs = {&s}};
+    sl_prog_t *p = s.program = sl_compile_stage(src, strlen(src), &err, &s.layout);
+    assert(p && p->uniforms <= SL_VERTEX_UNIFORMS);
+    u32 seed = 123, u[2][SL_VERTEX_UNIFORMS];
+    float in[9][8], out[9][8];
+    sl_native_t program = {.vary = 3};
+    cz_v3d_linked_range_t runs[] = {
+        {.vertex_uniforms = u[0], .count = 3}, {.vertex_uniforms = u[1], .count = 6}
+    };
+    cz_v3d_linked_draw_t d = {
+        .program = &program, .vertices = in[0], .count = 9,
+        .ranges = runs, .range_count = 2, .vertex_uniform_count = p->uniforms
+    };
+    sl_eval_t ev = {.scratch = calloc(p->nv, sizeof(u32))};
+    assert(ev.scratch);
+    for (int sample = 0; sample < 300; ++sample) {
+        for (int r = 0; r < 2; ++r)
+            for (unsigned j = 0; j < p->uniforms; ++j) u[r][j] = bits(test_value(&seed));
+        for (int i = 0; i < 9; ++i)
+            for (int j = 0; j < 8; ++j) in[i][j] = test_value(&seed);
+        /* Reuse within a face, then across a change of uniforms. */
+        memcpy(in[1]+3, in[0]+3, 3*sizeof(float));
+        memcpy(in[3]+3, in[2]+3, 3*sizeof(float));
+        assert(gl_pretransform(&b, &d, out[0]));
+        for (int i = 0; i < 9; ++i) {
+            float expected[7];
+            ev.input = in[i];
+            ev.uniforms = u[i >= 3];
+            assert(sl_eval_stage(p, &s.layout, &ev, expected, expected+4, NULL));
+            assert(!memcmp(expected, out[i], sizeof(expected)));
+        }
+    }
+    /* Exercise uneven partitions, including boundaries inside a pair of
+     * uniform runs. The host shim executes the partitions in reverse. */
+    static float stream[2700][8], shared[2700][8];
+    cz_v3d_linked_range_t batch[600];
+    for (int j = 0; j < 300; ++j) {
+        memcpy(stream + 9*j, in, sizeof(in));
+        memcpy(batch + 2*j, runs, sizeof(runs));
+    }
+    cz_v3d_linked_draw_t multi = d;
+    multi.vertices = stream[0];
+    multi.count = 2700;
+    multi.ranges = batch;
+    multi.range_count = 600;
+    assert(gl_pretransform(&b, &multi, shared[0]));
+    for (int j = 0; j < 300; ++j)
+        assert(!memcmp(shared + 9*j, out, sizeof(out)));
+    --multi.count;
+    assert(!gl_pretransform(&b, &multi, shared[0]));
+    /* A different varying expression with the same declarations must miss. */
+    s.layout.outputs[0] = s.layout.outputs[1];
+    b.pre_checked = false;
+    assert(!gl_pretransform(&b, &d, out[0]));
+    assert(b.pre_checked && !b.pre_match);
+    free(ev.scratch);
+    sl_free(p);
+}
+
 int main(void)
 {
+    pretransform();
+    prevertex();
     exercise("attribute vec3 p,n;uniform mat4 view,projection;uniform mat3 normals;"
              "varying vec3 light;void main(){vec4 eye=view*vec4(p,1.);"
              "gl_Position=projection*eye;light=normals*n;}");

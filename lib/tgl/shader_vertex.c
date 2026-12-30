@@ -280,6 +280,44 @@ static void screen(qpu_asm_t *a, bool grid)
     QX_MOV(QR_VPM_WR, QR_R4);
 }
 
+/* The producer already evaluated the vertex expressions. Keep division,
+ * viewport conversion and clipping on the same path as ordinary draws.
+ * The binner only needs the first four rows of each input record. */
+bool sl_native_prevertex(sl_native_t *out, bool pixel_grid)
+{
+    if (!out || out->sprites || out->vary > VARYINGS) return false;
+    out->instance_mask = 0;
+    out->attribute_words = 4 + out->vary;
+    for (int stage = 0; stage < 2; ++stage) {
+        bool coord = stage == 0;
+        sl_native_code_t *code = coord ? &out->cs : &out->vs;
+        qpu_asm_t buf = { code->code, 0, SL_NATIVE_WORDS, -1, -1, 0 };
+        qpu_asm_t *a = &buf;
+        QX_LDU(QR_VR_SETUP, v3d_vpm_setup(coord ? 4 : out->attribute_words, 0));
+        QX_LDU(QR_VW_SETUP, v3d_vpm_setup(0, 0));
+        QX_LDU(QRA(5), 0xffffu);
+        for (int k = 0; k < 3; ++k) QX_MOV(QRB(4+k), QR_VPM_RD);
+        QX_MOV(QR_R2, QR_VPM_RD);
+        QX_MOV(QR_SFU_RCP, QR_R2);
+        if (coord) {
+            for (int k = 0; k < 3; ++k) QX_MOV(QR_VPM_WR, QRB(4+k));
+            QX_MOV(QR_VPM_WR, QR_R2);
+        } else {
+            for (u32 k = 0; k < out->vary; ++k) QX_MOV(QRA(16+k), QR_VPM_RD);
+        }
+        code->count = 2;
+        code->input[0] = SL_NATIVE_WIDTH;
+        code->input[1] = SL_NATIVE_HEIGHT;
+        screen(a, pixel_grid);
+        if (!coord)
+            for (u32 k = 0; k < out->vary; ++k) QX_MOV(QR_VPM_WR, QRA(16+k));
+        v3d_vs_emit_end(a);
+        if (a->n > a->cap) return false;
+        code->words = a->n;
+    }
+    return true;
+}
+
 /* The VPM read setup encodes 1..16 rows. A second request may
  * follow only after the first FIFO has been drained. */
 static int input_reg(unsigned row)

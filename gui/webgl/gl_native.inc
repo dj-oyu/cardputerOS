@@ -150,6 +150,38 @@ static bool native_wide_inputs(sg_binary *b, u32 mask, const u8 rows[32],
     return true;
 }
 
+#include "gl_pretransform.inc"
+
+/* Evaluate the expensive part once per input vertex. The ordinary queue
+ * is idle while draining a packed batch, including during GPU execution.
+ * The original stream remains available for fallback. */
+static bool native_share_vertices(cz_gl_ctx_t *c, sg_binary *b, cz_v3d_linked_draw_t *d)
+{
+    if (!c->buffers_only || c->nverts || d->program != b->native ||
+        d->indices || d->instance || d->texture_count || d->direct ||
+        d->vertices == (const float *)c->queue || d->line_width ||
+        d->program->sprites || d->program->vary > 8 ||
+        d->program->vs.words < 100 || d->count < 96) return false;
+    unsigned stride = CZ_MAX(8u, 4u + d->program->vary) * sizeof(float);
+    if (d->count > c->vert_max * sizeof(*c->queue) / stride) return false;
+    float *shared = (float *)c->queue;
+    if (!gl_pretransform(b, d, shared)) return false;
+    if (!b->shared_vertex) {
+        sl_native_t *p = cz_malloc(sizeof(*p));
+        if (!p) return false;
+        *p = *d->program;
+        if (!sl_native_prevertex(p, false)) {
+            cz_free(p);
+            return false;
+        }
+        b->shared_vertex = p;
+    }
+    d->program = b->shared_vertex;
+    d->vertices = shared;
+    d->vertex_stride = stride;
+    return true;
+}
+
 static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_t width)
 {
     cz_gl_ctx_t *c = g_ctx;
@@ -554,6 +586,7 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
     };
     if (c->scissor && !cz_v3d_linked_scissor(&d, c->box)) return true;
     if (retained) return native_samples(c,b,&d,slot,st);
+    if (ranged && !im && st < 0 && !c->layer) native_share_vertices(c, b, &d);
     /* GL images are bottom-up, the rasterizer writes top-down. Avoid
      * quantizing the low colour bits and alpha during the row reversal. */
     float *surface = NULL;
@@ -655,8 +688,8 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
     c->native.draws += calls;
     c->native.submits += passes;
     if (stream != (const float *)c->queue && !c->packed_words) c->native.direct += calls;
-    c->native.cs = program->cs.words;
-    c->native.vs = program->vs.words;
-    c->native.fs = program->fs.words;
+    c->native.cs = d.program->cs.words;
+    c->native.vs = d.program->vs.words;
+    c->native.fs = d.program->fs.words;
     return true;
 }
