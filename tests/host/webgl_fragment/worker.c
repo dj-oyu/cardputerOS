@@ -140,6 +140,11 @@ static void check_reuse(void)
         assert(project_push(&q, &t, bytes+1, ids+1, green, i==0 || i==3,
                             i<2 ? 0xff0000ffu : 0));
     }
+    /* The first three draws share one snapshot, regardless of color
+     * representation. A changed uniform starts the next dense slot. */
+    assert(q.last_transform == 1);
+    for (int i=0; i<4; ++i)
+        assert((q.in[i].transform & 0x7fff) == (i == 3));
     project_run(&q);
     const struct project_block *b = q.blocks;
     assert(b->count == 12 && b->vertices == 9);
@@ -153,6 +158,7 @@ static void check_reuse(void)
         q.count=0;
         bool ok=project_push(&q,&t,bytes+1,ids+1,green,true,0);
         assert(ok==(i>=-8192 && i<8192));
+        if (ok) assert(!q.last_transform && !q.in[0].transform);
     }
 }
 

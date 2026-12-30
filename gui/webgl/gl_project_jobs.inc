@@ -5,7 +5,7 @@ enum {
     PROJECT_LIMIT = PROJECT_PARTS * PROJECT_GROUP, PROJECT_MIN = 96
 };
 struct project_queue {
-    unsigned count, room, span;
+    unsigned count, room, span, last_transform;
     float *first_stream;
     struct project_input {
         u32 xy[3];
@@ -53,12 +53,13 @@ static inline bool project_push(struct project_queue *q, const layer_projection 
         in->z[i] = z;
     }
     if ((high & 0x60006000u) || zrange >= 16384u) return false;
+    /* Dense transform snapshots keep a run of draws in adjacent cache
+     * lines. The first successful push after a drain starts a new run. */
     if (!q->count || changed) {
-        in->transform = q->count;
-        q->transforms[q->count] = *t;
-    } else {
-        in->transform = in[-1].transform & 0x7fffu;
+        q->last_transform = q->count ? q->last_transform + 1 : 0;
+        q->transforms[q->last_transform] = *t;
     }
+    in->transform = q->last_transform;
     if (packed) {
         in->transform |= 0x8000u;
         in->packed = packed;
@@ -88,14 +89,26 @@ static void project_group(void *arg, int item, int core)
         const layer_projection *t = &q->transforms[in->transform & 0x7fffu];
         layer_point xy[3];
         unsigned common = 15;
+        /* Keep coordinates relative to the viewport centre through
+         * culling and packing. project_push proved the 11-bit bound,
+         * so identity rotation needs no overflow sentinel check. */
+        const bool identity = t->co == 16384 && !t->sn;
         for (int j = 0; j < 3; ++j) {
             i16 x = (i16)in->xy[j], y = (i16)(in->xy[j] >> 16), z = in->z[j];
-            layer_point p = t->co == 16384 && !t->sn
-                ? layer_project_pixel(t, x+t->ox, y+t->oy, z)
-                : layer_project_exact(t, x, y, z);
+            layer_point p;
+            if (identity) {
+                int dx = x + t->ox + z / 6 - t->sx;
+                int dy = t->sy - (y + t->oy + z / 2);
+                p.x = dx < 0 ? -((-dx) >> t->zoom) : dx >> t->zoom;
+                p.y = dy < 0 ? -((-dy) >> t->zoom) : dy >> t->zoom;
+            } else {
+                p = layer_project_exact(t, x, y, z);
+                p.x -= t->cx;
+                p.y -= t->cy;
+            }
             xy[j] = p;
-            common &= (p.x < 0) | ((p.x >= 2*t->cx) << 1) |
-                      ((p.y < 0) << 2) | ((p.y >= 2*t->cy) << 3);
+            common &= (p.x < -t->cx) | ((p.x >= t->cx) << 1) |
+                      ((p.y < -t->cy) << 2) | ((p.y >= t->cy) << 3);
         }
         u64 a, b, d;
         __builtin_memcpy(&a, xy, 8);
@@ -119,7 +132,7 @@ static void project_group(void *arg, int item, int core)
             blue = next_blue;
         }
         for (int j = 0; j < 3; ++j) {
-            int x = xy[j].x - t->cx, y = xy[j].y - t->cy;
+            int x = xy[j].x, y = xy[j].y;
             unsigned h = ((u32)x + 17u*(u32)y) & 31;
             if (cache[h].id > base && cache[h].x == x && cache[h].y == y) {
                 block->indices[count++] = cache[h].id - 1;

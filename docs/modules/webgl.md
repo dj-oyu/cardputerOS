@@ -1036,7 +1036,11 @@ A kernel layer with a proven screen transform can reserve a 512-face queue
 inside its charged compact allocation (about 67 KiB extra). A smaller
 allocation still supports the scalar path. The queue snapshots each draw's
 three signed-short positions, current RGB and transform before returning.
-Identical transforms are shared until a uniform change. The first primitive
+Each new transform occupies the next consecutive slot. Draws reuse that
+slot until a uniform change, independently of packed or floating-point
+colour. The first successful insertion after a drain resets the slot to
+zero. Worker groups keep projected positions relative to the viewport
+centre for clipping, vertex reuse and packing. The first primitive
 or the preceding XY layer supplies a nonempty prefix.
 
 From 96 faces, cz_parallel_for runs four contiguous ranges with a stride
