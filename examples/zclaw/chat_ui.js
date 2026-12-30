@@ -37,7 +37,7 @@ function selectTree(value){
 }
 const operations={git:"Git 操作",list_files:"一覧を取得",read_file:"ファイルを読む",ui_types:"SDKを参照",
     lsp_hover:"型を確認",lsp_definition:"定義を検索",edit_file:"ファイルを変更",
-    lsp_diagnostics:"型検査",node_test:"node --test 実行",run_tests:"アプリを実行",gl_api:"TinyGLの関数を参照",run_sketch:"スケッチを実行",show_diff:"差分を取得",set_expression:"表情を変更"};
+    lsp_diagnostics:"型検査",node_test:"node --test 実行",run_tests:"アプリを実行",gl_api:"TinyGLの関数を参照",read_page:"ウェブページを読む",run_sketch:"スケッチを実行",show_diff:"差分を取得",set_expression:"表情を変更"};
 function checkGate(){
     const id=zclawGate();
     if(id<=0){
@@ -422,7 +422,7 @@ function App(){
     if(approval){
         const a=approval,total=Math.ceil(a.rows.length/4);
         return h(Column,{gap:2},
-            h(Text,{size:16,color:0x65eed0},"毎回承認  "+a.title),
+            h(Text,{size:16,color:0x65eed0},"承認  "+a.title),
             h(Text,{size:16},"/wt/"+a.tree+"  "+(a.page+1)+"/"+total),
             ...a.rows.slice(a.page*4,a.page*4+4).map(row=>h(Text,{size:16},row)),
             h(Text,{size:16,color:0xfff0bd},"結果をAIに送ります。許可しますか？"),

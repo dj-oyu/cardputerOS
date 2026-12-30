@@ -1,0 +1,106 @@
+<!doctype html><meta charset=utf-8><title>Style sheets</title><script src="../kit.js"></script>
+<style id=first title="">/* one; { */ div { width: 50px } #a, #b { width: 10px; color: red !important }
+@media (min-width: 1px) { #c { width: 11px } #d { width: 12px } }
+@keyframes k { from { left: 0 } 50%, 60% { left: 1px } }
+@font-face { font-family: "No, {such}; one"; src: url(data:font/woff2;base64,AA'{) }
+@supports (color: red) { #e { width: 13px } }
+#f::before { content: "}" } #g { width: 14px }</style>
+<link id=link rel=stylesheet href="_own.css">
+<style id=empty></style><style id=print media=print>#a { width: 80px }</style><style id=other type="text/x">#a { width: 81px }</style>
+<body><script>
+const $ = s => document.getElementById(s);
+const w = id => { const e = document.body.appendChild(document.createElement("div")); e.id = id; const r = getComputedStyle(e).width; e.remove(); return r; };
+kit.run(function lists() {
+    const all = document.styleSheets;
+    kit.is("in order", Array.from(all).map(s => s.ownerNode.id), ["first", "link", "empty", "print"]);
+    kit.is("as a list", [all.length, all.item(1) === $("link").sheet, all[9], all.item(9), all instanceof StyleSheetList, all[0] === $("first").sheet, document.styleSheets[0] === all[0]], [4, true, null, null, true, true, true].map((v, i) => i === 2 ? undefined : v));
+    kit.is("addresses", [all[0].href, all[1].href, all[0].type, all[3].media.mediaText, all[0].disabled], [null, new URL("_own.css", location).href, "text/css", "print", false]);
+    kit.is("no sheet", [$("other").sheet, document.createElement("style").sheet], [null, null]);
+}, function rules() {
+    const r = $("first").sheet.cssRules;
+    kit.is("kinds", Array.from(r).map(x => x.type), [1, 1, 4, 7, 5, 12, 1, 1]);
+    kit.is("classes", [r[0] instanceof CSSStyleRule, r[2] instanceof CSSMediaRule, r[2] instanceof CSSGroupingRule, r[3] instanceof CSSKeyframesRule, r[4] instanceof CSSFontFaceRule, r[0] instanceof CSSRule, r[0] instanceof CSSMediaRule],
+           [true, true, true, true, true, true, false]);
+    kit.is("selectors", [r[0].selectorText, r[1].selectorText, r[7].selectorText], ["div", "#a, #b", "#g"]);
+    kit.is("declarations", [r[1].style.width, r[1].style.color, r[1].style.length, r[1].style[0], r[1].style.item(1), r[1].style.getPropertyPriority("color"), r[1].style.getPropertyValue("color")],
+           ["10px", "red", 2, "width", "color", "important", "red"]);
+    kit.is("text", [r[0].cssText, r[1].cssText], ["div { width: 50px; }", "#a, #b { width: 10px; color: red !important; }"]);
+    kit.is("media", [r[2].conditionText, r[2].media.mediaText, r[2].cssRules.length, r[2].cssRules[1].selectorText, r[2].cssRules[0].parentRule === r[2], r[2].cssRules[0].parentStyleSheet === $("first").sheet],
+           ["(min-width: 1px)", "(min-width: 1px)", 2, "#d", true, true]);
+    kit.is("keyframes", [r[3].name, r[3].cssRules.length, r[3].cssRules[1].keyText, r[3].cssRules[1].style.left, r[3].findRule("50%, 60%") === r[3].cssRules[1]], ["k", 2, "50%, 60%", "1px", true]);
+    kit.is("supports", [r[5].conditionText, r[5].cssRules[0].style.width], ["(color: red)", "13px"]);
+    kit.is("before anything changes", ["a", "c", "d", "e", "g", "linked"].map(w), ["10px", "11px", "12px", "13px", "14px", "31px"]);
+}, function insert() {
+    const s = $("empty").sheet;
+    kit.is("places", [s.cssRules.length, s.insertRule("#x { width: 20px }"), s.insertRule("#x { width: 21px }"), s.insertRule("#x { width: 22px }", 2), s.cssRules.length], [0, 0, 0, 2, 3]);
+    kit.is("the last one counts", w("x"), "22px");
+    s.deleteRule(2);
+    kit.is("without it", [w("x"), s.cssRules.length], ["20px", 2]);
+    kit.is("the element's text stays", [$("empty").textContent, $("empty").sheet === s], ["", true]);
+    const group = s.cssRules[s.insertRule("@media{}", 2)];
+    kit.is("a group", [group.insertRule("#x { width: 23px }", 0), w("x"), group.cssRules.length], [0, "23px", 1]);
+    group.media.mediaText = "print";
+    kit.is("for paper", w("x"), "20px");
+    group.media.mediaText = "all"; group.deleteRule(0);
+    kit.is("empty again", [w("x"), group.cssRules.length], ["20px", 0]);
+    kit.throws("no place", () => s.insertRule("p {}", 9), "IndexSizeError");
+    kit.throws("no rule there", () => s.deleteRule(9), "IndexSizeError");
+    kit.throws("nothing", () => s.insertRule(""), "SyntaxError");
+    kit.throws("no block", () => s.insertRule("p"), "SyntaxError");
+    kit.is("the old names", [s.addRule("#y", "width: 24px"), w("y"), s.rules === s.cssRules], [-1, "24px", true]);
+}, function change() {
+    const r = $("first").sheet.cssRules;
+    r[1].style.width = "30px";
+    kit.is("a declaration", [w("a"), w("b"), r[1].style.width], ["30px", "30px", "30px"]);
+    r[1].style.setProperty("width", "32px"); r[1].style.setProperty("--Some-Name", "1");
+    kit.is("set", [w("a"), r[1].style.getPropertyValue("--Some-Name"), r[1].style.getPropertyValue("--some-name")], ["32px", "1", ""]);
+    r[1].selectorText = "#z";
+    kit.is("a selector", [w("a"), w("z")], ["50px", "32px"]);
+    r[2].cssRules[0].style.cssText = "width: 33px";
+    kit.is("in a group", [w("c"), w("d"), w("e"), w("g")], ["33px", "12px", "13px", "14px"]);
+    $("first").sheet.disabled = true;
+    kit.is("off", [w("z"), $("first").disabled], [w("nothing"), true]);
+    $("first").sheet.disabled = false;
+    kit.is("on", w("z"), "32px");
+    const old = $("first").sheet;
+    $("first").textContent = "div { width: 50px } #z { width: 34px }";
+    kit.is("another text, another sheet", [w("z"), $("first").sheet === old, $("first").sheet.cssRules.length], ["34px", false, 2]);
+}, async function files() {
+    const s = $("link").sheet;
+    kit.is("a file", [s.cssRules.length, s.cssRules[0].selectorText, s.cssRules[1].conditionText], [2, "#linked", "print"]);
+    s.insertRule("#linked { width: 35px }", 2);
+    kit.is("and one rule more", w("linked"), "35px");
+    const l = document.createElement("link");
+    l.rel = "stylesheet"; l.href = $("link").href.replace(location.hostname, "cross.test");
+    document.head.append(l);
+    await new Promise(r => { l.onload = l.onerror = r; });
+    if (l.sheet) kit.throws("one of another site", () => l.sheet.cssRules, "SecurityError"); else kit.ok("one of another site is not there", true);
+    l.remove();
+}, async function made() {
+    const s = new CSSStyleSheet();
+    s.replaceSync("#m { width: 40px } #n { width: 41px }");
+    kit.is("not used yet", [w("m"), s.cssRules.length, s.ownerNode, s.href && 1], ["50px", 2, null, null]);
+    document.adoptedStyleSheets = [s];
+    kit.is("adopted", [w("m"), w("n"), document.adoptedStyleSheets.length, document.adoptedStyleSheets[0] === s, document.styleSheets.length], ["40px", "41px", 1, true, 4]);
+    s.insertRule("#m { width: 42px }", 2);
+    kit.is("goes on", w("m"), "42px");
+    await s.replace("#m { width: 43px }");
+    kit.is("replaced", [w("m"), w("n")], ["43px", "50px"]);
+    const t = new CSSStyleSheet({media: "print"});
+    t.replaceSync("#m { width: 44px }");
+    document.adoptedStyleSheets.push(t);
+    kit.is("for paper", [w("m"), document.adoptedStyleSheets.length], ["43px", 2]);
+    document.adoptedStyleSheets = [];
+    kit.is("given back", w("m"), "50px");
+    kit.throws("one of an element", () => { document.adoptedStyleSheets = [$("empty").sheet]; }, "NotAllowedError");
+    kit.throws("replaced by a script", () => $("empty").sheet.replaceSync(""), "NotAllowedError");
+    kit.throws("no rules of one's own", () => new CSSStyleRule(), "TypeError");
+}, function gone() {
+    const s = document.createElement("style");
+    document.head.append(s);
+    for (let i = 0; i < 300; i++) s.sheet.insertRule(`.c${i}, #r${i} { width: ${100 + i}px }`, i);
+    kit.is("many", [w("r0"), w("r299"), s.sheet.cssRules.length], ["100px", "399px", 300]);
+    s.remove();
+    kit.is("goes with its element", [w("r0"), s.sheet, document.styleSheets.length], ["50px", null, 4]);
+});
+</script>

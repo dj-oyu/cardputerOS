@@ -1,0 +1,78 @@
+<!doctype html><html lang=en><meta charset=utf-8><title>Intl</title><script src="../kit.js"></script>
+<script>
+const day = new Date(Date.UTC(2026, 2, 5, 14, 7, 9, 45)), U = {timeZone: "UTC"};
+const plain = s => s.replace(/[\u202f\u00a0\u2009]/g, " ");
+const date = (l, o) => plain(new Intl.DateTimeFormat(l, {...U, ...o}).format(day)), num = (l, o, v = 1234567.891) => plain(new Intl.NumberFormat(l, o).format(v));
+kit.run(function dates() {
+    kit.is("en", [date("en-US"), date("en", {dateStyle: "full"}), date("en", {dateStyle: "long"}), date("en", {dateStyle: "medium"}), date("en", {dateStyle: "short"})],
+        ["3/5/2026", "Thursday, March 5, 2026", "March 5, 2026", "Mar 5, 2026", "3/5/26"]);
+    kit.is("ja", [date("ja-JP"), date("ja", {dateStyle: "full"}), date("ja", {dateStyle: "long"}), date("ja", {dateStyle: "medium"}), date("ja", {dateStyle: "short"})],
+        ["2026/3/5", "2026年3月5日木曜日", "2026年3月5日", "2026/03/05", "2026/03/05"]);
+    kit.is("times", [date("en", {timeStyle: "short"}), date("en", {timeStyle: "medium"}), date("ja", {timeStyle: "short"}), date("ja", {timeStyle: "medium"}), date("en", {timeStyle: "long"})],
+        ["2:07 PM", "2:07:09 PM", "14:07", "14:07:09", "2:07:09 PM UTC"]);
+    kit.is("date and time", [date("en", {dateStyle: "medium", timeStyle: "short"}), date("ja", {dateStyle: "medium", timeStyle: "short"}), date("en", {dateStyle: "long", timeStyle: "short"})],
+        ["Mar 5, 2026, 2:07 PM", "2026/03/05 14:07", "March 5, 2026 at 2:07 PM"]);
+    kit.is("parts en", [date("en", {month: "long", day: "numeric"}), date("en", {year: "numeric", month: "short"}), date("en", {weekday: "short"}), date("en", {weekday: "long", month: "short", day: "numeric"}),
+        date("en", {year: "numeric", month: "2-digit", day: "2-digit"}), date("en", {month: "long"}), date("en", {year: "numeric"})],
+        ["March 5", "Mar 2026", "Thu", "Thursday, Mar 5", "03/05/2026", "March", "2026"]);
+    kit.is("parts ja", [date("ja", {month: "long", day: "numeric"}), date("ja", {year: "numeric", month: "long"}), date("ja", {weekday: "short"}), date("ja", {year: "numeric", month: "2-digit", day: "2-digit"}), date("ja", {month: "short", day: "numeric", weekday: "short"}), date("ja", {year: "numeric"})],
+        ["3月5日", "2026年3月", "木", "2026/03/05", "3月5日(木)", "2026年"]);
+    kit.is("hours", [date("en", {hour: "numeric", minute: "2-digit"}), date("en", {hour: "2-digit", minute: "2-digit", hour12: false}), date("en", {hour: "numeric"}), date("ja", {hour: "numeric", minute: "numeric", second: "numeric"}), date("en", {hour: "numeric", minute: "numeric", hourCycle: "h23", second: "2-digit"})],
+        ["2:07 PM", "14:07", "2 PM", "14:07:09", "14:07:09"]);
+    kit.is("formatToParts", new Intl.DateTimeFormat("en", {...U, month: "short", day: "numeric"}).formatToParts(day), [{type: "month", value: "Mar"}, {type: "literal", value: " "}, {type: "day", value: "5"}]);
+    const r = new Intl.DateTimeFormat("ja-JP", {...U, dateStyle: "short"}).resolvedOptions();
+    kit.is("resolvedOptions", [r.locale, r.timeZone, r.calendar, r.numberingSystem, r.dateStyle], ["ja-JP", "UTC", "gregory", "latn", "short"]);
+    kit.throws("invalid date", () => new Intl.DateTimeFormat("en").format(NaN), "RangeError");
+    kit.throws("no such zone", () => new Intl.DateTimeFormat("en", {timeZone: "Mars/Base"}), "RangeError");
+    kit.throws("styles and parts", () => new Intl.DateTimeFormat("en", {dateStyle: "short", month: "long"}), "TypeError");
+    kit.throws("no such style", () => new Intl.DateTimeFormat("en", {dateStyle: "huge"}), "RangeError");
+    kit.is("Date methods", [day.toLocaleDateString("ja-JP", U), plain(day.toLocaleTimeString("en-US", U)), plain(day.toLocaleString("en-US", U)), day.toLocaleString("ja-JP", U), day.toLocaleDateString("en", {...U, month: "long"})],
+        ["2026/3/5", "2:07:09 PM", "3/5/2026, 2:07:09 PM", "2026/3/5 14:07:09", "March"]);
+    kit.is("invalid", new Date(NaN).toLocaleDateString(), "Invalid Date");
+    const here = new Date(2026, 0, 2, 3, 4); kit.is("the zone of the device", here.toLocaleString("ja"), "2026/1/2 3:04:00");
+    kit.is("formatRange", plain(new Intl.DateTimeFormat("en", {...U, dateStyle: "medium"}).formatRange(day, day)), "Mar 5, 2026");
+}, function numbers() {
+    kit.is("decimal", [num("en"), num("ja"), num("en", {maximumFractionDigits: 0}), num("en", {minimumFractionDigits: 2}, 5), num("en", {}, -0.5), num("en", {useGrouping: false})], ["1,234,567.891", "1,234,567.891", "1,234,568", "5.00", "-0.5", "1234567.891"]);
+    kit.is("currency", [num("en-US", {style: "currency", currency: "USD"}), num("ja-JP", {style: "currency", currency: "JPY"}), num("en", {style: "currency", currency: "EUR"}, -3), num("en", {style: "currency", currency: "JPY"}, 1200.6)],
+        ["$1,234,567.89", "￥1,234,568", "-€3.00", "¥1,201"]);
+    kit.is("percent", [num("en", {style: "percent"}, 0.256), num("en", {style: "percent", minimumFractionDigits: 1}, 0.256)], ["26%", "25.6%"]);
+    kit.is("compact", [num("en", {notation: "compact"}), num("en", {notation: "compact"}, 1530), num("en", {notation: "compact"}, 999), num("ja", {notation: "compact"}), num("ja", {notation: "compact"}, 15300), num("en", {notation: "compact", compactDisplay: "long"}, 2e6)],
+        ["1.2M", "1.5K", "999", "123万", "1.5万", "2 million"]);
+    kit.is("significant", [num("en", {maximumSignificantDigits: 3}), num("en", {minimumSignificantDigits: 5}, 1.5)], ["1,230,000", "1.5000"]);
+    kit.is("more", [num("en", {minimumIntegerDigits: 2}, 5), num("en", {signDisplay: "always"}, 5), num("en", {signDisplay: "exceptZero"}, 0), num("en", {}, NaN), num("en", {}, -Infinity), num("en", {}, 12345678901234567890n)], ["05", "+5", "0", "NaN", "-∞", "12,345,678,901,234,567,890"]);
+    kit.is("rounding", [num("en", {maximumFractionDigits: 2}, 1.005), num("en", {maximumFractionDigits: 0}, 2.5), num("en", {maximumFractionDigits: 0}, -2.5), num("en", {maximumFractionDigits: 1}, 0.25)], ["1.01", "3", "-3", "0.3"]);
+    kit.is("unit", [num("en", {style: "unit", unit: "kilometer"}, 5), num("en", {style: "unit", unit: "megabyte", unitDisplay: "narrow"}, 5)], ["5 km", "5MB"]);
+    kit.is("parts", new Intl.NumberFormat("en").formatToParts(-1234.5).map(p => p.type + p.value), ["minusSign-", "integer1", "group,", "integer234", "decimal.", "fraction5"]);
+    const r = new Intl.NumberFormat("en", {style: "currency", currency: "usd"}).resolvedOptions();
+    kit.is("resolvedOptions", [r.locale, r.style, r.currency, r.minimumFractionDigits, r.maximumFractionDigits], ["en", "currency", "USD", 2, 2]);
+    kit.throws("no currency", () => new Intl.NumberFormat("en", {style: "currency"}), "TypeError");
+    kit.throws("digits", () => new Intl.NumberFormat("en", {maximumFractionDigits: 101}), "RangeError");
+    kit.throws("locale", () => new Intl.NumberFormat("no_locale!"), "RangeError");
+    kit.is("toLocaleString", [(1234.5).toLocaleString("en"), (1e21).toLocaleString("en").length, 12345n.toLocaleString("ja"), [1234, 5].toLocaleString("en")], ["1,234.5", 29, "12,345", "1,234,5"]);
+}, function words() {
+    const c = new Intl.Collator("en");
+    kit.is("collator", ["b", "a", "B", "A", "é", "e", "z", "f"].sort(c.compare), ["a", "A", "b", "B", "e", "é", "f", "z"]);
+    kit.is("numeric", ["a10", "a9", "a1"].sort(new Intl.Collator("en", {numeric: true}).compare), ["a1", "a9", "a10"]);
+    kit.is("base", [new Intl.Collator("en", {sensitivity: "base"}).compare("a", "Á"), new Intl.Collator("en", {sensitivity: "accent"}).compare("a", "A")], [0, 0]);
+    kit.is("localeCompare", ["a".localeCompare("b"), "a".localeCompare("B"), "a".localeCompare("A") < 0, "x2".localeCompare("x10", "en", {numeric: true}), "résumé".localeCompare("resume", "en", {sensitivity: "base"}), "a".localeCompare("a")], [-1, -1, true, -1, 0, 0]);
+    kit.is("kana", ["う", "ア", "い"].sort(new Intl.Collator("ja").compare), ["ア", "い", "う"]);
+    const p = new Intl.PluralRules("en"), o = new Intl.PluralRules("en", {type: "ordinal"});
+    kit.is("plural", [p.select(1), p.select(0), p.select(1.5), [1, 2, 3, 4, 11, 12, 21, 22, 113].map(n => o.select(n)).join(" "), new Intl.PluralRules("ja").select(1)],
+        ["one", "other", "other", "one two few other other other one two other", "other"]);
+    const t = new Intl.RelativeTimeFormat("en"), a = new Intl.RelativeTimeFormat("en", {numeric: "auto"}), j = new Intl.RelativeTimeFormat("ja", {numeric: "auto"});
+    kit.is("relative", [t.format(-1, "day"), t.format(2, "hours"), a.format(-1, "day"), a.format(0, "day"), a.format(1, "week"), a.format(-3, "month"), j.format(-1, "day"), j.format(3, "minute"), j.format(-2, "year"), new Intl.RelativeTimeFormat("en", {style: "short"}).format(-5, "minute")],
+        ["1 day ago", "in 2 hours", "yesterday", "today", "next week", "3 months ago", "昨日", "3 分後", "2 年前", "5 min. ago"]);
+    kit.throws("no such unit", () => t.format(1, "eon"), "RangeError");
+    const list = (l, o, v = ["a", "b", "c"]) => new Intl.ListFormat(l, o).format(v);
+    kit.is("list", [list("en"), list("en", {type: "disjunction"}), list("en", {}, ["a", "b"]), list("en", {}, ["a"]), list("ja"), list("ja", {type: "disjunction"}), list("en", {type: "unit"})], ["a, b, and c", "a, b, or c", "a and b", "a", "a、b、c", "a、b、またはc", "a, b, c"]);
+}, function segments() {
+    const s = new Intl.Segmenter("en", {granularity: "grapheme"}), cut = t => [...s.segment(t)].map(x => x.segment);
+    kit.is("graphemes", [cut("aé"), cut("e\u0301x"), cut("👨‍👩‍👧!"), cut("🇯🇵🇺🇸"), cut("👍🏽"), cut("が\r\n"), cut("각")], [["a", "é"], ["e\u0301", "x"], ["👨‍👩‍👧", "!"], ["🇯🇵", "🇺🇸"], ["👍🏽"], ["が", "\r\n"], ["각"]]);
+    kit.is("places", [...s.segment("👍x")].map(x => x.index), [0, 2]);
+    kit.is("containing", s.segment("👍x").containing(1).index, 0);
+}, function locales() {
+    kit.is("canonical", [Intl.getCanonicalLocales("EN-us"), Intl.getCanonicalLocales(["ja-jp", "ja-JP"]), Intl.NumberFormat.supportedLocalesOf(["en-GB", "ja"])], [["en-US"], ["ja-JP"], ["en-GB", "ja"]]);
+    kit.is("tag", [Object.prototype.toString.call(Intl), new Intl.NumberFormat() instanceof Intl.NumberFormat, Intl.NumberFormat("en").format(1000), Intl.DateTimeFormat().resolvedOptions().timeZone.length > 2], ["[object Intl]", true, "1,000", true]);
+    const l = new Intl.Locale("ja-Jpan-JP"); kit.is("Locale", [l.language, l.script, l.region, l.baseName, String(l)], ["ja", "Jpan", "JP", "ja-Jpan-JP", "ja-Jpan-JP"]);
+});
+</script>

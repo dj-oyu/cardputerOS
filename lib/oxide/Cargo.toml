@@ -19,6 +19,7 @@ el0=["stock","oracle"]
 workers=["shell"]
 static-builtins=["quickjs-oxide-core/static-code"]
 zclaw=[]
+web=["oracle"]
 shell=["frontend/thread-stack"]
 pmu=['quickjs-oxide-core/pmu']
 stock=['quickjs-oxide-core/stock']
@@ -26,3 +27,5 @@ oracle=['quickjs-oxide-core/oracle']
 [profile.release]
 panic="abort"
 opt-level=2
+codegen-units=1
+lto="fat"

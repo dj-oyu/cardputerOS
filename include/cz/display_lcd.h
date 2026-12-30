@@ -22,7 +22,7 @@ typedef struct {
     const char *backend;     /* "st7789" / "pv-display" / NULL           */
     u32  flushes;            /* cz_display_flush calls                   */
     u32  flushes_skipped;    /* nothing changed -> nothing sent          */
-    u32  rects_sent;         /* windows (CASET/RASET/RAMWR) sent         */
+    u32  rects_sent;         /* changed areas sent (each may be many strips) */
     u64  pixels_sent;        /* pixels pushed to the panel               */
     u32  dma_chunks;         /* DMA transfers started                    */
     u32  errors;             /* DMA timeouts / SPI errors                */
@@ -50,3 +50,8 @@ void cz_st7789_raw_spi(cz_spi_cfg_t *data, u32 *cmd_hz);   /* its SPI settings *
 /* Limit of the pixel clock until the next boot, 10 to 62.5 MHz (ST7789V: 16 ns
  * per write); 0 only asks.  Returns the real clock.                     */
 u32  cz_st7789_set_hz(u32 hz);
+
+/* Width of the upright strips a tall change is sent in, until the next boot: > 0
+ * from the right (the way the panel refreshes), < 0 from the left, 0 row by row. */
+#define CZ_ST7789_STRIPS_ASK 0x7FFF
+int  cz_st7789_set_strips(int px);

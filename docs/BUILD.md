@@ -94,7 +94,7 @@ make emu                                   # CardputerZero emulator with the dev
 ```sh
 make test             # integration suite (QEMU): boot, shell, SD, settings, UI screenshots, audio, power, network
 make test-quick       # same without the slow tests (self test build, networking)
-make hosttest         # host unit tests of the portable modules (tests/host/*/run.sh)
+make hosttest         # host unit tests of the portable modules (tests/host/*/run.sh), several at once
 make selftest         # kernel self test in QEMU
 python3 tests/integration/run_all.py -k ui,audio -v     # a subset, verbose
 python3 tests/integration/run_all.py -j1     # one test at a time (default: up to 8 at once)
@@ -116,8 +116,13 @@ Test artifacts (screenshots of the launcher and every app, captured audio, guest
 4. `tools/mkimage.py --release`, then the image is compressed with xz;
 5. `tools/mksdk.py`, then `examples/hello` (compared with the kernel build's) and a new `czapp.py new`
    project are built with the unpacked SDK, as an app's author would;
-6. `.github/workflows/ci.yml` with that kernel (nothing is built twice): the host unit tests, a boot in QEMU and
-   the models of `formal/`. A release waits for them.
+6. `.github/workflows/ci.yml` with that kernel: the host unit tests on four machines (`tests/host/run_all.py --shard I/4`), and
+   on a fifth a boot in QEMU and the kernel self test (a build of its own), whose log is replayed on the Lean models.
+
+At the same time as the build, because it needs no kernel, `.github/workflows/formal.yml` checks the Lean proofs and the models
+of `formal/` (`formal/run.sh`, all parts at once) and runs the host tests that replay `side.c` and `runq.h` on the proofs. Lean is
+pinned like the toolchain (`.github/actions/lean/action.yml`; the version also in `formal/side/check.sh`). The checked proofs
+are cached between runs: only those that changed, or rest on one that did, are proved again. A release waits for all this.
 
 The artifact `cardputeros-<date>-<commit>` holds `cardputeros-<ver>-<date>-sdcard.zip`,
 `cardputeros-<ver>-<date>-sd.img.xz`, `cardputeros-<ver>-update.czu`,
@@ -125,8 +130,8 @@ The artifact `cardputeros-<date>-<commit>` holds `cardputeros-<ver>-<date>-sdcar
 also makes a GitHub release with these files and generated notes.
 
 To move to a newer toolchain, change `ARM_GNU` and `ARM_GNU_SHA256` (the `.sha256asc` file next to
-the tarball on developer.arm.com) and check that the build still has no warnings. CI does not run
-the integration tests (`run_all.py`): they stay local (see Tests).
+the tarball on developer.arm.com) and check that the build still has no warnings. Of the
+integration tests (`run_all.py`) CI runs `boot.selftest` only: the others stay local (see Tests).
 
 ## Clean
 

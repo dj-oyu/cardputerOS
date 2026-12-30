@@ -122,7 +122,11 @@ static void gov_rearm(void)
     }
 }
 
-static u64 gpu_time_us(void) { return PM_HAVE(cz_v3d_busy_us) ? cz_v3d_busy_us() : 0; }
+/* Work that core 0 waits for and does not see in its own load: the GPU's, and that of cores that were lent out. */
+static u64 gpu_time_us(void)
+{
+    return (PM_HAVE(cz_v3d_busy_us) ? cz_v3d_busy_us() : 0) + (PM_HAVE(cz_res_busy_us) ? cz_res_busy_us() : 0);
+}
 
 static void gov_timer_cb(cz_timer_t *t, void *arg)
 {

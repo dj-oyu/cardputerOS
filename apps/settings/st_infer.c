@@ -48,6 +48,23 @@ static bool store(const char *path, const infer_cfg_t *c)
     return !rc;
 }
 
+static const char *path_of(const char *id);
+
+bool cz_zclaw_server(char *host, size_t n)
+{
+    static infer_cfg_t c;
+    bool ok = load(POINTER, &c) == READY;
+    if (ok && c.server[0]) {
+        char id[sizeof(c.server)];
+        strlcpy(id, c.server, sizeof(id));
+        ok = infer_id_ok(id) && load(path_of(id), &c) == READY;
+    }
+    ok = ok && c.url[0];
+    if (ok) infer_host(c.url, host, n);
+    memset(&c, 0, sizeof(c));           /* it holds the key */
+    return ok;
+}
+
 static const char *path_of(const char *id)
 {
     static char path[96];

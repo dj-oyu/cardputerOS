@@ -292,8 +292,8 @@ static void setup_x509(cz_tls_t *t, const br_x509_trust_anchor *tas, size_t ntas
 {
     br_x509_minimal_context *xc = &t->xc;
     br_x509_minimal_init(xc, &br_sha256_vtable, tas, ntas);
-    br_x509_minimal_set_rsa(xc, br_rsa_pkcs1_vrfy_get_default());
-    br_x509_minimal_set_ecdsa(xc, tls_ec_impl(), br_ecdsa_vrfy_asn1_get_default());
+    br_x509_minimal_set_rsa(xc, tls_rsa_vrfy);
+    br_x509_minimal_set_ecdsa(xc, tls_ec_impl(), tls_ecdsa_vrfy);
     for (int id = br_md5_ID; id <= br_sha512_ID; id++)
         br_x509_minimal_set_hash(xc, id, hashes[id - 1]);
     /* the server certificate's CN and O, for cz_tls_info */
@@ -314,8 +314,8 @@ static void setup12(cz_tls_t *t)
     br_ssl_engine_set_versions(&cc->eng, BR_TLS12, BR_TLS12);
     br_ssl_engine_set_suites(&cc->eng, suites, CZ_ARRAY_SIZE(suites));
     br_ssl_client_set_default_rsapub(cc);
-    br_ssl_engine_set_default_rsavrfy(&cc->eng);
-    br_ssl_engine_set_default_ecdsa(&cc->eng);
+    br_ssl_engine_set_rsavrfy(&cc->eng, tls_rsa_vrfy);
+    br_ssl_engine_set_ecdsa(&cc->eng, tls_ecdsa_vrfy);
     br_ssl_engine_set_ec(&cc->eng, tls_ec_impl());
     for (int id = br_md5_ID; id <= br_sha512_ID; id++)
         br_ssl_engine_set_hash(&cc->eng, id, hashes[id - 1]);

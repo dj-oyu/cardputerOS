@@ -2,7 +2,7 @@
  * Every SPI transfer is recorded together with the DC (GPIO25) level.  DMA
  * transfers complete asynchronously on a "hardware" thread after the time
  * the bytes would need on the wire; the source buffer is snapshotted at
- * start and compared at the end, so a driver that touches its staging
+ * start and compared at the end, so a driver that touches its source
  * buffer while the DMA runs is caught.                                    */
 #define _DARWIN_C_SOURCE
 #include <pthread.h>
@@ -13,6 +13,7 @@
 #include <time.h>
 #include <cz/kernel.h>
 #include <cz/soc.h>
+#include <cz/mem.h>
 #include <cz/board.h>
 #include <cz/services.h>
 #include "mock.h"
@@ -27,7 +28,8 @@ int mock_dc_fsel = -1;
 int mock_dma_inflight;
 double mock_spi_mhz = 60.0;
 int mock_dma_enosys;
-int mock_dma_fail;      /* 1: DMA never completes, 2: completes 300 ms late, half sent */
+int mock_dma_fail;      /* 1: DMA never completes, 2: the soc's watchdog aborts it 300 ms late, half sent;
+                         * 3: completes in time, but the CPU was busy: told 300 ms late */
 int mock_spi_aborts;
 static struct { int active, idx; u8 *snap; size_t len; } hung;
 static int dc_level;
@@ -87,13 +89,43 @@ static pthread_mutex_t dma_mtx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t dma_cv = PTHREAD_COND_INITIALIZER;
 static struct {
     int pending;
-    const u8 *tx;
-    size_t len;
+    cz_spi_part_t part;
     void (*done)(void *);
     void *arg;
+    cz_spi_next_fn next;
     int idx;
     u8 *snap;
 } dreq;
+static struct { const u8 *p; size_t n; } cleaned[8];
+static unsigned ncleaned;
+
+void cz_dcache_clean(const void *p, size_t n)
+{
+    cleaned[ncleaned % 8].p = p;
+    cleaned[ncleaned++ % 8].n = n;
+}
+
+/* What DMA reads for a part, packed; the memory must be safe or cleaned. */
+static u8 *gather(const cz_spi_part_t *t, int check)
+{
+    const size_t len = (size_t)t->row * t->rows, span = (size_t)t->pitch * (t->rows - 1) + t->row;
+    if (check) {
+        int ok = mock_is_dma_mem(t->p, span);
+        for (int i = 0; i < 8; i++)
+            ok |= cleaned[i].p && (const u8 *)t->p >= cleaned[i].p && (const u8 *)t->p + span <= cleaned[i].p + cleaned[i].n;
+        if (!ok || !len)
+            mock_hw_error("DMA from memory that is neither DMA-safe nor cleaned (%p, %zu)", t->p, span);
+        if (t->rows > 1 && ((t->row | t->pitch | (uintptr_t)t->p) & 3))
+            mock_hw_error("2D DMA that is not aligned to 4 bytes");
+    }
+    u8 *d = malloc(len);
+    for (u32 y = 0; y < t->rows; y++)
+        memcpy(d + (size_t)y * t->row, (const u8 *)t->p + (size_t)y * t->pitch, t->row);
+    return d;
+}
+static int dma_result;
+int cz_spi_last_dma_result(void) { return dma_result; }
+static int in_next;     /* inside a next() of cz_spi_write_dma_parts */
 
 static void *dma_thread(void *unused)
 {
@@ -101,10 +133,11 @@ static void *dma_thread(void *unused)
         pthread_mutex_lock(&dma_mtx);
         while (!dreq.pending)
             pthread_cond_wait(&dma_cv, &dma_mtx);
-        const u8 *tx = dreq.tx;
-        size_t len = dreq.len;
+        cz_spi_part_t part = dreq.part;
+        size_t len = (size_t)part.row * part.rows;
         void (*done)(void *) = dreq.done;
         void *arg = dreq.arg;
+        cz_spi_next_fn next = dreq.next;
         int idx = dreq.idx;
         u8 *snap = dreq.snap;
         dreq.pending = 0;
@@ -119,6 +152,7 @@ static void *dma_thread(void *unused)
             mock_gkl_unlock();
             continue;
         }
+    part:;
         double us = (double)len * 8.0 / mock_spi_mhz;   /* wire time */
         if (mock_dma_fail == 2)
             us += 300000.0;              /* soc watchdog abort: done() comes late */
@@ -126,13 +160,34 @@ static void *dma_thread(void *unused)
         nanosleep(&t, NULL);
 
         mock_gkl_lock();
-        if (memcmp(snap, tx, len) != 0)
+        u8 *now = gather(&part, 0);
+        if (memcmp(snap, now, len) != 0)
             mock_hw_error("DMA source buffer modified while the transfer was running");
+        free(now);
         if (mock_dma_fail == 2)
             mock_xfers[idx].len = len / 2;   /* only part of it reached the panel */
         mock_xfers[idx].data = snap;
         mock_xfers[idx].t_end_ms = mock_now_ms();
         mock_dma_inflight = 0;
+        if (next && mock_dma_fail != 2) {
+            in_next = 1;
+            const bool more = next(arg, &part);
+            in_next = 0;
+            if (more) {
+                snap = gather(&part, 1);
+                len = (size_t)part.row * part.rows;
+                idx = record(1, CZ_LCD_SPI_HZ, NULL, len);
+                mock_dma_inflight = 1;
+                mock_gkl_unlock();
+                goto part;
+            }
+        }
+        if (mock_dma_fail == 3) {        /* the bus is free, but nobody has said so yet */
+            mock_gkl_unlock();
+            nanosleep(&(struct timespec){ 0, 300000000 }, NULL);
+            mock_gkl_lock();
+        }
+        dma_result = mock_dma_fail == 2 ? -CZ_ETIMEDOUT : 0;
         if (done)
             done(arg);   /* soc.h: completion callback runs in thread context */
         mock_gkl_unlock();
@@ -147,35 +202,52 @@ void mock_hw_init(void)
     pthread_detach(t);
 }
 
-int cz_spi_write_dma(const cz_spi_cfg_t *cfg, const void *tx, size_t len, void (*done)(void *arg), void *arg)
+void cz_spi_part_cmd(u32 hz, const u8 *tx, size_t len)
 {
+    if (!in_next)
+        mock_hw_error("cz_spi_part_cmd outside next()");
+    record(0, hz, tx, len);
+}
+
+static int start_dma(const cz_spi_cfg_t *cfg, const cz_spi_part_t *part, cz_spi_next_fn next,
+                     void (*done)(void *arg), void *arg)
+{
+    const size_t len = (size_t)part->row * part->rows;
     check_cfg(cfg);
     if (mock_dma_enosys)
         return -CZ_ENOSYS;
     if (mock_dma_inflight)
         mock_hw_error("DMA started while another DMA transfer is running");
-    if (!mock_is_dma_mem(tx, len))
-        mock_hw_error("DMA from a buffer that is not DMA-safe (%p, %zu)", tx, len);
-    if (len == 0)
-        mock_hw_error("empty DMA transfer");   /* soc.h: any length, split internally */
     if (!done)
         mock_hw_error("driver uses blocking DMA (no completion callback)");
+    u8 *snap = gather(part, 1);
     int idx = record(1, cfg->hz, NULL, len);
-    mock_xfers[idx].dma_source = tx;
-    u8 *snap = malloc(len);
-    memcpy(snap, tx, len);
     mock_dma_inflight = 1;
     pthread_mutex_lock(&dma_mtx);
     dreq.pending = 1;
-    dreq.tx = tx;
-    dreq.len = len;
+    dreq.part = *part;
     dreq.done = done;
     dreq.arg = arg;
+    dreq.next = next;
     dreq.idx = idx;
     dreq.snap = snap;
     pthread_cond_signal(&dma_cv);
     pthread_mutex_unlock(&dma_mtx);
     return 0;
+}
+
+int cz_spi_write_dma_parts(const cz_spi_cfg_t *cfg, const cz_spi_part_t *first, size_t total,
+                           cz_spi_next_fn next, void (*done)(void *arg), void *arg)
+{
+    if (total < (size_t)first->row * first->rows)
+        mock_hw_error("%zu bytes in all are less than the first part", total);
+    return start_dma(cfg, first, next, done, arg);
+}
+
+int cz_spi_write_dma(const cz_spi_cfg_t *cfg, const void *tx, size_t len, void (*done)(void *arg), void *arg)
+{
+    const cz_spi_part_t all = { tx, (u32)len, 1, 0 };
+    return start_dma(cfg, &all, NULL, done, arg);
 }
 
 bool cz_spi_busy(void) { return mock_dma_inflight; }

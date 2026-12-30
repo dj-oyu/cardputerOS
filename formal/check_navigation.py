@@ -14,6 +14,7 @@ import re
 def pages():
     src = Path(__file__).with_name("zclaw.qnt").read_text(encoding="utf8")
     data = src.split("pure val routes = Map(", 1)[1].split("\n  )", 1)[0]
+    data = re.sub(r"^\s*//.*$", "", data, flags=re.M)
     # Fail closed on non-literal edges or duplicate inputs.
     graph = {}
     for match in re.split(r',\s*(?="[^"]+"\s*->\s*Map\()', data.strip()):

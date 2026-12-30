@@ -29,7 +29,7 @@ unsafe extern "C" {
     fn native_poll() -> i32;
     fn oxide_write(p: *const u8, n: usize);
     fn cz_time_us() -> u64;
-    fn cz_wallclock() -> i64;
+    fn cz_wallclock_us() -> i64;
     fn cz_setting_get_int(key: *const core::ffi::c_char, fallback: i32) -> i32;
 }
 
@@ -39,7 +39,7 @@ impl Host for Terminal {
         unsafe { oxide_write(bytes.as_ptr(), bytes.len()) }
     }
     fn now_ms(&mut self) -> f64 {
-        unsafe { cz_wallclock() as f64 * 1000.0 }
+        unsafe { cz_wallclock_us() as f64 / 1000.0 }
     }
     // UTC minus local time; the same setting as libc's localtime().
     fn local_tz_offset_minutes(&mut self, _utc_ms: f64) -> i32 {
@@ -94,11 +94,27 @@ fn builtin(rt: &mut Runtime, (src, name): Builtin) -> Result<Value, i32> {
     eval(rt, src, name)
 }
 
+/// The built-in scripts of a page of the Web app as functions: page.js, web-url.js, and those that page.js
+/// runs itself.
+#[cfg(feature = "web")]
+pub(crate) fn page_scripts(rt: &mut Runtime) -> Result<alloc::vec::Vec<Handle>, alloc::string::String> {
+    let mut all = alloc::vec::Vec::new();
+    for image in [WEB_PAGE, URL, TEXT_CODECS, WEB_CRYPTO, WEB_EVENTS, WEB_FETCH, WEB_CANVAS, WEB_GL, WEB_FORMS, WEB_STATE, WEB_APIS, WEB_LOADS] {
+        #[cfg(feature = "static-builtins")]
+        let f = rt.load_static_image(image).map_err(|e| alloc::format!("{e}"))?;
+        #[cfg(not(feature = "static-builtins"))]
+        let f = publish_script(rt, image.0, image.1, DebugInfoMode::StripSource)?;
+        all.push(rt.hold(Value::object(f)));
+    }
+    Ok(all)
+}
+
 // Own exactly one JS timer registry. The OS parks this thread until its
 // deadline or an input/stop event; no worker or periodic polling loop.
 fn init_events(rt: &mut Runtime) -> Result<Handle, i32> {
     let setup = builtin(rt, EVENTS)?;
     let setup = rt.hold(setup);
+    builtin(rt, WEB_CRYPTO)?;
     let runtime = builtin(rt, RUNTIME)?;
     let runtime = rt.hold(runtime);
     let queues = builtin(rt, QUEUES)?;
@@ -151,6 +167,7 @@ fn init_events(rt: &mut Runtime) -> Result<Handle, i32> {
         rt.release(h);
     }
     let dispatch = rt.hold(dispatch);
+    builtin(rt, TEXT_CODECS)?;
     builtin(rt, BYTES)?;
     builtin(rt, URL)?;
     builtin(rt, WEB_EVENTS)?;

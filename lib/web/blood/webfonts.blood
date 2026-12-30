@@ -1,0 +1,200 @@
+/// Fonts of the page (`@font-face`). The packages read TrueType, OpenType, WOFF and WOFF2 and match family, weight and
+/// `unicode-range`; which rules count, and getting the files once text wants them, is here. Until then, and without them,
+/// text has the kernel's font.
+namespace czweb
+
+/// Setting web.fonts: "0" none, "1" icons, "2" all.
+const ABOUT_FONTS: u32 = 5
+const LOAD_WEBFONT: u32 = 7
+/// Files of a page, and rules: families of many languages have hundreds, each with its range.
+const MAX_WEBFONTS: u64 = 24
+const MAX_FACES: u64 = 400
+
+priv struct Face {
+    /// The rule as written, with the address of its sheet.
+    key: str
+    id: fonts.WebId
+    sources: Vec<str>
+    listed: bool = true
+}
+
+/// A family that is icons by its name: these also use letters, for ligatures or in their place.
+priv fn is_icons(family: str) -> bool {
+    let f = lower(family)
+    for x in ["icon", "symbol", "glyph", "awesome", "fontello", "icomoon"] { if f.contains(x) { return true } }
+    false
+}
+
+priv fn hex_of(s: str) -> Option<u32> {
+    if s.is_empty() || s.len() > 6 { return .None }
+    let x: u32 = 0
+    let b: [u8] = s
+    for c in b {
+        if hex(c) < 0 { return .None }
+        x = x * 16 + hex(c).to_u32()
+    }
+    .Some(x)
+}
+
+/// `unicode-range` as pairs; what is no range is left out.
+priv fn ranges_of(text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for part in text.split(",") {
+        let s = lower(base.own(part)).trim()
+        if !s.starts_with("u+") || out.len() >= 512 { continue }
+        let r = base.own(s[2..])
+        let dash = r.find("-") ?? r.len()
+        let first = base.own(r[..dash])
+        let last = if dash < r.len() { base.own(r[dash + 1..]) } else { first.replace("?", "f") }
+        if hex_of(first.replace("?", "0")) is .Some(a) && hex_of(last) is .Some(b) && a <= b && a <= 0x10FFFF {
+            out.push(a)
+            out.push(std.num.min(b, 0x10FFFF))
+        }
+    }
+    out
+}
+
+/// What of `ranges` (nothing: all) is private use: where icon fonts have their pictures.
+priv fn private_part(ranges: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let given = ranges.clone()
+    if given.is_empty() { given.push(0); given.push(0x10FFFF) }
+    let i: u64 = 0
+    while i + 1 < given.len() {
+        for p in [(0xE000u32, 0xF8FFu32), (0xF0000u32, 0x10FFFFu32)] {
+            let a = std.num.max(given[i], p.0)
+            let b = std.num.min(given[i + 1], p.1)
+            if a <= b { out.push(a); out.push(b) }
+        }
+        i += 2
+    }
+    out
+}
+
+/// Names and strings of a value, without what is between them.
+priv fn words_of(value: str) -> Vec<str> {
+    let s = css.tokenize(value)
+    let out: Vec<str> = []
+    for i in 0u32..(s.toks.len() - 1).to_u32() { if s.toks[i].kind is .Str | .Ident { out.push(css.tok_text(s, i)) } }
+    out
+}
+
+priv fn numbers_of(value: str) -> Vec<f32> {
+    let s = css.tokenize(value)
+    let out: Vec<f32> = []
+    for i in 0u32..(s.toks.len() - 1).to_u32() { if s.toks[i].kind is .Num | .Pct { out.push(s.toks[i].num.to_f32()) } }
+    out
+}
+
+/// The addresses in `src`, without formats that nobody reads.
+priv fn sources_of(value: str, from: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let s = css.tokenize(value)
+    let end = (s.toks.len() - 1).to_u32()
+    let i: u32 = 0
+    while i < end && out.len() < 8 {
+        let next = css.skip_one(s, i, end)
+        if s.toks[i].kind is .Url { add_source(mut out, css.tok_text(s, i), from) }
+        else if s.toks[i].kind is .Func {
+            let name = lower(css.tok_text(s, i))
+            let k = past_space(s, i + 1, next)
+            if k < next && s.toks[k].kind is .Str | .Ident {
+                if name == "url" { add_source(mut out, css.tok_text(s, k), from) }
+                if name == "format" && lower(css.tok_text(s, k)) is "svg" | "embedded-opentype" { let _ = out.try_pop() }
+            }
+        }
+        i = next
+    }
+    out
+}
+
+priv fn add_source(mut out: Vec<str>, path: str, from: str) {
+    if (try std.url.resolve(from, path)).ok() is .Some(u) { out.push(u.text.clone()) }
+}
+
+priv fn face_of(r: css.AtRule, from: str, icons: bool) -> Option<(fonts.WebFace, Vec<str>)> {
+    let family = std.text.join(words_of(r.descriptor("font-family")), " ")
+    let sources = sources_of(r.descriptor("src"), from)
+    if family.is_empty() || sources.is_empty() { return .None }
+    let f = fonts.WebFace { family: family.clone(), ranges: ranges_of(r.descriptor("unicode-range")) }
+    if icons && !is_icons(family) {
+        f.ranges = private_part(f.ranges)
+        if f.ranges.is_empty() { return .None }
+    }
+    let weight = lower(r.descriptor("font-weight")).trim()
+    let n = numbers_of(weight)
+    f.weight_auto = weight.is_empty() || weight == "auto"
+    if weight == "bold" { f.weight_min = 700.0; f.weight_max = 700.0 }
+    if n.len() > 0 && n[0] >= 1.0 && n[0] <= 1000.0 {
+        let m = if n.len() > 1 && n[1] >= 1.0 && n[1] <= 1000.0 { n[1] } else { n[0] }
+        f.weight_min = std.f32.min(n[0], m)
+        f.weight_max = std.f32.max(n[0], m)
+    }
+    f.stretch_auto = true
+    let style = lower(r.descriptor("font-style"))
+    if style.contains("italic") { f.slant = .Italic } else if style.contains("oblique") { f.slant = .Oblique }
+    let size = numbers_of(r.descriptor("size-adjust"))
+    if size.len() > 0 && size[0] >= 10.0 && size[0] <= 1000.0 { f.size_adjust = size[0] / 100.0 }
+    .Some((move f, move sources))
+}
+
+/// Tells the fonts which rules the sheets have now.
+priv fn declare_faces(mut db: fonts.FontDb, mut faces: Vec<Face>, sheets: Vec<css.Sheet>, m: css.Media) needs { Host } {
+    let mode = ""
+    let there: Set<str> = Set.new()
+    for s in sheets {
+        for r in s.at_rules {
+            if r.name != "font-face" || there.len() >= MAX_FACES { continue }
+            if mode.is_empty() { mode = about(ABOUT_FONTS) }
+            if mode != "1" && mode != "2" { return }
+            let holds = true
+            for c in r.conditions {
+                if c.0 == "media" && !media_ok(m, c.1) { holds = false }
+                if c.0 == "supports" && (too_deep(c.1) || !css.supports(c.1)) { holds = false }
+            }
+            if !holds { continue }
+            let from = s.base_url.clone()
+            let body = r.body.clone()
+            let key = "$from $body"
+            if !there.insert(key.clone()) { continue }
+            let known = false
+            for f in mut faces { if f.key == key { known = true; if !f.listed { f.listed = true; db.list_web(f.id, true) } } }
+            if known || faces.len() >= MAX_FACES { continue }
+            if face_of(r, from, mode == "1") is .Some(x) {
+                faces.push(Face { key: move key, id: db.declare_web(x.0.clone()), sources: x.1.clone() })
+            }
+        }
+    }
+    for f in mut faces { if f.listed && !there.contains(f.key) { f.listed = false; db.list_web(f.id, false) } }
+}
+
+/// How many fonts the text of the page waits for.
+priv fn count_faces(mut p: Page, mut db: fonts.FontDb) -> u32 {
+    if p.faces.is_empty() { return 0 }
+    for id in db.wanted_web() { if !p.wanted.contains(id) { p.wanted.push(id) } }
+    if p.loaded_faces >= MAX_WEBFONTS { return 0 }
+    p.wanted.len().to_u32()
+}
+
+/// Gets them, and lays the page out with them.
+priv fn load_faces(mut p: Page, mut db: fonts.FontDb, s: Screen) needs { Host } {
+    let any = false
+    let ids = std.mem.take(mut p.wanted)
+    let room = MAX_WEBFONTS - std.num.min(p.loaded_faces, MAX_WEBFONTS)
+    for i in 0..std.num.min(ids.len(), room) {
+        for f in p.faces { if f.id == ids[i] && !f.sources.is_empty() { let _ = Host.want(LOAD_WEBFONT, std.bytes.of_str(f.sources[0])) } }
+    }
+    for id in ids {
+        let sources: Vec<str> = []
+        for f in p.faces { if f.id == id { sources = f.sources.clone() } }
+        let done = false
+        for u in sources {
+            if done || p.loaded_faces >= MAX_WEBFONTS { break }
+            p.loaded_faces += 1
+            let bytes: Option<Vec<u8>> = if is_data(u) { data_bytes(u) } else { fetch(LOAD_WEBFONT, u) }
+            if move bytes is .Some(b) { done = db.load_web(id, move b) }
+        }
+        if done { any = true } else { db.fail_web(id) }
+    }
+    if any { laid_anew(mut p, mut db, s) }
+}

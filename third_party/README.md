@@ -3,7 +3,7 @@
 | Name | Version | URL | License | Added by |
 |---|---|---|---|---|
 | lwIP | 2.2.1 (STABLE-2_2_1_RELEASE) + small TCP patches (third_party/lwip/PATCHES.md) | https://github.com/lwip-tcpip/lwip | BSD-3-Clause (third_party/lwip/COPYING) | net |
-| QuickJS Oxide | d0bd0da | [quickjs-oxide](https://github.com/pocket-nexus/quickjs-oxide/tree/d0bd0da8af07c2dc9c6bb115c8a27ae335add65a) | MIT and Unicode-3.0 (see quickjs-oxide/NOTICE and LICENSES) | JavaScript runtime and Oxide diagnostics |
+| QuickJS Oxide | a8fa79c (v0.6.0) | [quickjs-oxide](https://github.com/pocket-nexus/quickjs-oxide/tree/a8fa79c178b045b4ce7434284bbf8126c5faf898) | MIT and Unicode-3.0 (see quickjs-oxide/NOTICE and LICENSES) | JavaScript runtime and Oxide diagnostics |
 | esbuild (SD probe) | 0.25.12 | [esbuild](https://github.com/evanw/esbuild/tree/v0.25.12) | MIT (esbuild.LICENSE.md copied alongside probe.bin) | TamaGo bundler |
 | Hono (optional SD fixture) | 4.12.15 | [Hono](https://www.npmjs.com/package/hono/v/4.12.15) | MIT (LICENSE copied by tests/integration/hono_stage.py) | Loopback server benchmark |
 | Rollup browser ES module (optional SD tool) | 2.80.0 | [Rollup](https://www.npmjs.com/package/rollup/v/2.80.0) | MIT and bundled notices (LICENSE.md next to rollup.mjs, packaged by tools/rollup.py) | G7 bundling test |
@@ -70,3 +70,4 @@
 | cJSON (cJSON.c/cJSON.h only) | v1.7.18 | https://github.com/DaveGamble/cJSON | MIT (third_party/cjson/LICENSE) | tailscale, libcz (bambuddy) |
 | MicroLink Tailscale stack (protocol files + wireguard-lwip only; ESP-IDF cellular/AT/NVS/OTA/httpd files excluded; patches recorded in third_party/microlink/PATCHES.md) | git master (CamM2325/microlink) | https://github.com/CamM2325/microlink | MIT (third_party/microlink/LICENSE); embedded wireguard-lwip is BSD-3-Clause (third_party/microlink/wireguard_lwip/LICENSE); X25519, ChaCha20 and Poly1305 come from lib/crypto instead | tailscale |
 | ShapoGFX 2D/3D software graphics and skeletal animation (RGB565-only config, freestanding C++17) | 1.27.0 (0a9fec6c, shapoco/shapo-gfx) | https://github.com/shapoco/shapo-gfx | MIT (third_party/shapo-gfx/LICENSE) | gui/shapo, apps/shaderlab (3D) |
+| blood-browser: the packages base, dom, html, css, fonts, layout, paint, raster, extract (not in the tree; fetched by tools/web_engine.py and linked with `build.py --web`), its image, color, brotli and regex dependencies and the runtime of the Blood compiler | 5be02c69; Blood 0.0.21 | https://github.com/context-dot-dev/blood-browser, https://github.com/anomalyco/blood | MIT; tables and code after others under BSD, MIT, Apache-2.0, Boost and Unicode licences (all texts in lib/web/licenses/); its fallback font (Liberation, SIL OFL) is left out | web |

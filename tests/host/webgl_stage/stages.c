@@ -397,7 +397,11 @@ typedef struct {
     struct { test_stage *stage; } vs;
     u32 values[2][SL_MAX_UNIFORMS];
 } sg_binary;
-typedef struct { bool bounded; int w, h, x, y, left, top, right, bottom; } test_target;
+typedef struct {
+    bool bounded, layer, batch_pixels;
+    int w, h, x, y, left, top, right, bottom, layer_top;
+    float layer_center[2], *layer_stream;
+} test_target;
 #define cz_gl_ctx_t test_target
 static void damage_full(test_target *c) { c->bounded = false; }
 static void damage_point(test_target *c, int x, int y)
@@ -435,9 +439,44 @@ static void bounds(void)
     sl_free(v.program);
 }
 
+/* A layer in pixels: x to the right, y down from `top`. */
+static void layer_matrix(void)
+{
+    test_stage v = {.layout.vertex = true};
+    sg_binary b = {.vs.stage = &v};
+    v.program = compile("attribute vec2 a; attribute vec4 k; uniform mat4 u; varying vec4 c;"
+                        "void main(){c=k; gl_Position=u*vec4(a,0.,1.);}", &v.layout);
+    test_target c = {.bounded=true,.layer=true,.w=320,.h=100};
+    const float top = 12;
+    float m[16] = {2.f/c.w,0,0,0, 0,-2.f/c.h,0,0, 0,0,1,0, -1,(2*top+c.h)/c.h,0,1};
+    memcpy(b.values[0], m, sizeof(m));
+    assert(layer_pixel_matrix(&c, &b));
+    assert(c.layer_top == 12 && c.layer_center[0] == 2560 && c.layer_center[1] == 992);
+    const struct { int at; float v; } other[] = {{0,1.f/c.w}, {1,.1f}, {5,2.f/c.h}, {12,0}, {13,1.105f}, {15,2}};
+    for (unsigned i = 0; i < sizeof(other)/sizeof(*other); ++i) {
+        memcpy(b.values[0], m, sizeof(m));
+        memcpy(b.values[0] + other[i].at, &other[i].v, sizeof(float));
+        assert(!layer_pixel_matrix(&c, &b));
+    }
+    memcpy(b.values[0], m, sizeof(m));
+    c.layer = false;
+    assert(!layer_pixel_matrix(&c, &b));
+    /* What the layer has snapped is in sixteenths of a pixel from its middle; other streams of this matrix are not known. */
+    float data[] = {800,200,0,0,0, -800,-200,0,0,0};
+    c.batch_pixels = true;
+    c.layer_stream = data;
+    damage_stream(&c, &b, data, 2, 20);
+    assert(c.bounded && c.x == 210 && c.y == 62);
+    c.layer_stream = NULL;
+    damage_stream(&c, &b, data, 2, 20);
+    assert(!c.bounded);
+    sl_free(v.program);
+}
+
 int main(void)
 {
     bounds();
+    layer_matrix();
     sl_cache_reset();
     cache_test();
     unsigned_words();

@@ -1,0 +1,127 @@
+/// Which style sheets count, and in what order: `@import`, `media`, layers. The packages know the rules of a sheet;
+/// getting the sheets it names is left to whoever uses them.
+namespace czweb
+
+/// A sheet can be imported any number of times, by sheets that are themselves imported many times.
+const MAX_IMPORT_DEPTH: u64 = 8
+const MAX_PARTS: u64 = 256
+const MAX_PARTS_TEXT: u64 = 8_388_608
+/// Files of sheets, linked and imported.
+const MAX_SHEET_FILES: u64 = 48
+
+priv struct Cascade {
+    out: Vec<css.Sheet> = []
+    media: css.Media
+    text: u64 = 0
+    /// For the names of layers without one.
+    unnamed: u64 = 0
+}
+
+/// Whether a list of media queries holds here; the window never changes its size.
+priv fn media_ok(m: css.Media, text: str) -> bool { text.is_empty() || (!too_deep(text) && css.media_matches(m, text)) }
+
+priv fn past_space(s: css.Src, from: u32, end: u32) -> u32 {
+    let i = from
+    while i < end && s.toks[i].kind is .Ws { i += 1 }
+    i
+}
+
+/// The text of the sheet at `url`, asked for once; "" when there is none.
+priv fn sheet_file(url: str, mut have: Map<str, str>) -> str needs { Host } {
+    if (try have.get(url)).ok() is .Some(known) { return known.clone() }
+    if have.len() >= MAX_SHEET_FILES { return "" }
+    let text = if fetch(LOAD_SHEET, url) is .Some(bytes) { html.decode(bytes, "utf-8") } else { "" }
+    have.insert(base.own(url), text.clone())
+    text
+}
+
+/// Imports stand before every rule but `@charset` and the names of layers: most sheets need no second look.
+priv fn may_import(text: str) -> bool {
+    let b: [u8] = text
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] is 9 | 10 | 12 | 13 | 32 { i += 1; continue }
+        if b[i] == '/' && i + 1 < b.len() && b[i + 1] == '*' {
+            i += 2
+            while i + 1 < b.len() && !(b[i] == '*' && b[i + 1] == '/') { i += 1 }
+            i += 2
+            continue
+        }
+        // `<!--` counts as nothing there, and a byte order mark may be left.
+        return b[i] is '@' | '<' | '-' || b[i] >= 128
+    }
+    false
+}
+
+/// The sheet `text` of the address `from`, after everything it imports. `within`: the addresses of the sheets that
+/// import it, outermost first, with its own.
+priv fn add_sheet(mut c: Cascade, mut have: Map<str, str>, text: str, from: str, within: Vec<str>, layer: str, scopes: Vec<str>) needs { Host } {
+    if c.out.len() >= MAX_PARTS || c.text + text.len() > MAX_PARTS_TEXT { return }
+    c.text += text.len()
+    if may_import(text) { add_imports(mut c, mut have, text, from, within, layer, scopes) }
+    if c.out.len() >= MAX_PARTS { return }
+    let sheet = css.parse_sheet(text, from)
+    if !layer.is_empty() || !scopes.is_empty() { sheet.include_in(scopes, layer) }
+    c.out.push(move sheet)
+}
+
+priv fn add_imports(mut c: Cascade, mut have: Map<str, str>, text: str, from: str, within: Vec<str>, layer: str, scopes: Vec<str>) needs { Host } {
+    let s = css.tokenize(text)
+    let end = (s.toks.len() - 1).to_u32()
+    let i: u32 = 0
+    while i < end {
+        if s.toks[i].kind is .Ws | .Cdo | .Cdc { i += 1; continue }
+        if !(s.toks[i].kind is .At) { return }
+        let name = lower(css.tok_text(s, i))
+        if !(name is "charset" | "import" | "layer") { return }
+        let at = i
+        let a = past_space(s, i + 1, end)
+        i += 1
+        while i < end && !(s.toks[i].kind is .Semi | .LBrace) { i = css.skip_one(s, i, end) }
+        // A block: these are rules already.
+        if i < end && s.toks[i].kind is .LBrace { return }
+        let z = i
+        i += 1
+        if name == "layer" {
+            // The order of layers is that of their first names, also between imports.
+            let names = css.parse_sheet("${s.text[s.toks[at].ufrom_start()..s.toks[z].ufrom_start()]};", from)
+            if !layer.is_empty() { names.include_in([], layer) }
+            if !names.layers.is_empty() && c.out.len() < MAX_PARTS { c.out.push(move names) }
+            continue
+        }
+        if name != "import" || a >= z { continue }
+        let path = a
+        if s.toks[a].kind is .Func {
+            if lower(css.tok_text(s, a)) != "url" { continue }
+            path = past_space(s, a + 1, z)
+        }
+        if path >= z || !(s.toks[path].kind is .Url | .Str) { continue }
+        let prelude = base.own(s.text[s.toks[a].ufrom_start()..s.toks[z].ufrom_start()])
+        if too_deep(prelude) { continue }
+        let p = css.import_parts(prelude)
+        if !media_ok(c.media, p.media) { continue }
+        if p.supports is .Some(cond) && !css.supports(cond) && !css.supports("($cond)") { continue }
+        let url = match try std.url.resolve(from, css.tok_text(s, path)) { .Ok(u) => u.text.clone(), .Err(_) => "" }
+        let hash = url.find("#") ?? url.len()
+        url = base.own(url[..hash])
+        if url.is_empty() || within.len() > MAX_IMPORT_DEPTH || within.contains(url) { continue }
+        let inner = base.own(layer)
+        if p.layer is .Some(l) {
+            c.unnamed += 1
+            let part = if l.is_empty() { "@import-${c.unnamed}" } else { base.own(l) }
+            inner = if inner.is_empty() { move part } else { "$inner.$part" }
+        }
+        let around = scopes.clone()
+        if p.scope is .Some(x) { around.push(base.own(x)) }
+        let chain = within.clone()
+        chain.push(url.clone())
+        let body = sheet_file(url, mut have)
+        if !body.is_empty() { add_sheet(mut c, mut have, body, url, chain, inner, around) }
+        else if !inner.is_empty() && c.out.len() < MAX_PARTS {
+            // The layer has its place all the same.
+            let none = css.parse_sheet("", from)
+            none.include_in([], inner)
+            c.out.push(move none)
+        }
+    }
+}

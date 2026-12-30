@@ -1,0 +1,136 @@
+<!doctype html><meta charset=utf-8><title>Small APIs</title><script src="../kit.js"></script>
+<style>#q { color: rgb(1, 2, 3) }</style><div id=q>x</div>
+<script>
+const q = document.getElementById("q"), once = (t, type) => new Promise(r => t.addEventListener(type, r, {once: true}));
+kit.run(function css() {
+    kit.is("escape", ["a b", "1a", "-1", "-", "a.b#c", "\0", "\x01", "日本", "--x", "_a-9"].map(CSS.escape), ["a\\ b", "\\31 a", "-\\31 ", "\\-", "a\\.b\\#c", "\ufffd", "\\1 ", "日本", "--x", "_a-9"]);
+    kit.is("supports", [CSS.supports("color", "red"), CSS.supports("color", "nonsense"), CSS.supports("no-such", "1px"), CSS.supports("(display: flex)"), CSS.supports("display: flex"), CSS.supports("(no-such: 1)"),
+        CSS.supports("not (no-such: 1)"), CSS.supports("(display: flex) and (color: red)"), CSS.supports("")], [true, false, false, true, true, false, true, true, false]);
+    kit.throws("escape nothing", () => CSS.escape(), "TypeError");
+}, function media() {
+    const w = innerWidth, h = innerHeight, m = s => matchMedia(s).matches;
+    kit.is("sizes", [m(`(min-width: ${w}px)`), m(`(min-width: ${w + 1}px)`), m(`(max-width: ${w}px)`), m(`(max-height: ${h - 1}px)`), m(`(width: ${w}px)`), m(`(min-width: 1px) and (max-width: 2px)`)], [true, false, true, false, true, false]);
+    kit.is("kinds", [m("screen"), m("print"), m("all"), m("not print"), m("(orientation: portrait)") !== m("(orientation: landscape)"), m("print, screen"), m("")], [true, false, true, true, true, true, true]);
+    kit.is("scheme", m("(prefers-color-scheme: light)") !== m("(prefers-color-scheme: dark)"), true);
+    kit.is("nonsense", [m("(no-such-thing: 1)"), m("&&&")], [false, false]);
+    const l = matchMedia("(min-width:1px)");
+    kit.is("list", [l.media, l.onchange, l instanceof EventTarget, l.addListener(() => {})], ["(min-width: 1px)", null, true, undefined]);
+}, function clock() {
+    const steps = [], start = performance.now(), first = Date.now();
+    let last = first, whole = Number.isInteger(first);
+    while (steps.length < 20 && performance.now() - start < 2500) {
+        const t = Date.now();
+        if (t !== last) { whole &&= Number.isInteger(t) && t > last; steps.push(t - last); last = t; }
+    }
+    kit.ok("Date.now() goes in milliseconds", steps.sort((a, b) => a - b)[10] <= 50);
+    kit.ok("Date.now() is a whole number", whole);
+    kit.near("Date.now() and performance.now()", last - first, performance.now() - start, 50);
+}, function times() {
+    performance.clearMarks(); performance.clearMeasures();
+    const a = performance.mark("a", {startTime: 10, detail: {x: 1}}); performance.mark("b", {startTime: 30});
+    const m = performance.measure("m", "a", "b");
+    kit.is("measure", [m.name, m.entryType, m.startTime, m.duration, m.detail], ["m", "measure", 10, 20, null]);
+    kit.is("mark", [a.entryType, a.duration, a.detail, a instanceof PerformanceMark, a instanceof PerformanceEntry], ["mark", 0, {x: 1}, true, true]);
+    kit.is("with options", [performance.measure("n", {start: 5, duration: 7}).duration, performance.measure("n", {end: 9, duration: 7}).startTime, performance.measure("n", {start: "a", end: 12, detail: 3}).detail], [7, 2, 3]);
+    kit.is("entries", [performance.getEntriesByType("mark").map(e => e.name), performance.getEntriesByName("n").map(e => e.startTime), performance.getEntriesByName("n", "mark").length], [["a", "b"], [2, 5, 10], 0]);
+    performance.clearMarks("a"); performance.clearMeasures();
+    kit.is("clear", [performance.getEntriesByType("mark").length, performance.getEntriesByType("measure").length], [1, 0]);
+    kit.throws("no such mark", () => performance.measure("x", "nothing"), "SyntaxError");
+    kit.throws("negative", () => performance.mark("x", {startTime: -1}), "TypeError");
+    kit.throws("too much", () => performance.measure("x", {start: 1, end: 2, duration: 1}), "TypeError");
+    kit.throws("observe nothing", () => new PerformanceObserver(() => {}).observe({}), "TypeError");
+}, async function tasks() {
+    const order = [], add = n => () => { order.push(n); return n; };
+    const all = [scheduler.postTask(add("low"), {priority: "background"}), scheduler.postTask(add("mid")), scheduler.postTask(add("high"), {priority: "user-blocking"})];
+    kit.is("results", await Promise.all(all), ["low", "mid", "high"]);
+    kit.is("order", order, ["high", "mid", "low"]);
+    await kit.rejects("an error", scheduler.postTask(() => { throw new RangeError("x"); }), "RangeError");
+    await kit.rejects("no priority", scheduler.postTask(() => {}, {priority: "no"}), "TypeError");
+    const stop = new AbortController(), late = scheduler.postTask(add("never"), {signal: stop.signal, delay: 30});
+    stop.abort(); await kit.rejects("aborted", late, "AbortError"); await kit.sleep(60);
+    kit.is("did not run", order.includes("never"), false);
+    await scheduler.yield();
+    const d = await new Promise(r => requestIdleCallback(d => r([typeof d.didTimeout, d.timeRemaining() >= 0 && d.timeRemaining() <= 50])));
+    kit.is("idle", d, ["boolean", true]);
+    let ran = false; cancelIdleCallback(requestIdleCallback(() => { ran = true; })); await kit.sleep(100); kit.is("cancelled", ran, false);
+}, async function channels() {
+    const a = new BroadcastChannel("x"), b = new BroadcastChannel("x"), c = new BroadcastChannel("y"), got = [];
+    a.onmessage = () => got.push("a"); c.onmessage = () => got.push("c");
+    const m = once(b, "message"); a.postMessage({v: [1]}); const e = await m;
+    kit.is("message", [e.data, e.origin === location.origin, got, a.name], [{v: [1]}, true, [], "x"]);
+    kit.throws("a function", () => a.postMessage(() => {}), "DataCloneError");
+    a.close(); kit.throws("closed", () => a.postMessage(1), "InvalidStateError"); b.close(); c.close();
+}, async function transfers() {
+    const b = new Uint8Array([1, 2, 3]).buffer, copy = structuredClone({b}, {transfer: [b]});
+    kit.is("moved", [copy.b.byteLength, b.byteLength, b.detached], [3, 0, true]);
+    kit.throws("again", () => structuredClone(b, {transfer: [b]}), "DataCloneError");
+    kit.throws("an object", () => structuredClone(1, {transfer: [{}]}), "DataCloneError");
+    const twice = new ArrayBuffer(1); kit.throws("twice", () => structuredClone(1, {transfer: [twice, twice]}), "DataCloneError");
+    kit.throws("a node", () => structuredClone(document.body), "DataCloneError");
+    const {port1, port2} = new MessageChannel(), other = new MessageChannel(), got = once(port2, "message"); port2.start();
+    port1.postMessage({port: other.port1}, [other.port1]); const e = await got;
+    kit.is("a port", [e.ports.length, e.data.port === e.ports[0], e.data.port instanceof MessagePort], [1, true, true]);
+    const back = once(other.port2, "message"); other.port2.start(); e.ports[0].postMessage("hi"); kit.is("works", (await back).data, "hi");
+    const w = once(globalThis, "message"); postMessage("w", "*"); kit.is("window", (await w).data, "w");
+}, function events() {
+    const t = new EventTarget(), got = [], stop = new AbortController();
+    const o = {handleEvent(e) { got.push(this === o, e.type); }};
+    t.addEventListener("x", o); t.dispatchEvent(new Event("x")); t.removeEventListener("x", o); t.dispatchEvent(new Event("x"));
+    kit.is("handleEvent", got, [true, "x"]);
+    let n = 0; const add = () => { n++; };
+    t.addEventListener("y", add, {once: true}); t.addEventListener("z", add, {signal: stop.signal});
+    for (const k of ["y", "y", "z"]) t.dispatchEvent(new Event(k));
+    stop.abort(); t.dispatchEvent(new Event("z")); kit.is("once, signal", n, 2);
+    t.addEventListener("p", e => e.preventDefault(), {passive: true});
+    kit.is("passive", t.dispatchEvent(new Event("p", {cancelable: true})), true);
+    t.addEventListener("p", e => e.preventDefault()); kit.is("not passive", t.dispatchEvent(new Event("p", {cancelable: true})), false);
+    kit.throws("a string", () => t.addEventListener("x", "alert()"), "TypeError");
+    const e = document.createEvent("Event"); e.initEvent("old", true, true); let phase = 0; document.addEventListener("old", e => { phase = e.eventPhase; }); q.dispatchEvent(e);
+    kit.is("initEvent", [e.type, e.bubbles, e.srcElement === q, phase, Event.BUBBLING_PHASE], ["old", true, true, 3, 3]);
+    kit.throws("createEvent", () => document.createEvent("nothing"), "NotSupportedError");
+}, async function animations() {
+    const css = k => getComputedStyle(q)[k];
+    let a = q.animate([{opacity: 1}, {opacity: 0.5}], {duration: 20, fill: "forwards", id: "me"}), done = false; a.onfinish = () => { done = true; };
+    kit.is("runs", [a.playState, a.id, a instanceof Animation, a.effect.target === q], ["running", "me", true, true]);
+    kit.is("finished", [await a.finished === a, a.playState, css("opacity")], [true, "finished", "0.5"]);
+    await kit.until("onfinish", () => done);
+    kit.is("getAnimations", q.getAnimations().length, 1);
+    a.cancel(); kit.is("cancel", [css("opacity"), a.playState, q.getAnimations().length], ["1", "idle", 0]);
+    a = q.animate({opacity: [0, 0.2]}, 10); await a.finished; kit.is("without fill", css("opacity"), "1");
+    a = q.animate({opacity: [0.3, 0.2]}, {duration: 10, fill: "both", direction: "reverse"}); await a.finished; kit.is("reverse", css("opacity"), "0.3"); a.cancel();
+    a = q.animate({opacity: [0, 1]}, {duration: 10, iterations: Infinity}); await kit.sleep(60); kit.is("without an end", a.playState, "running");
+    kit.throws("finish it", () => a.finish(), "InvalidStateError");
+    const end = a.finished; a.cancel(); await kit.rejects("cancelled", end, "AbortError");
+    kit.throws("duration", () => q.animate([], {duration: -1}), "TypeError");
+    kit.throws("frames", () => q.animate(5), "TypeError");
+    kit.throws("offsets", () => q.animate([{offset: 0.5}, {offset: 0.1}], 1), "TypeError");
+}, function internals() {
+    let i; customElements.define("x-in", class extends HTMLElement { static formAssociated = true; constructor() { super(); i = this.attachInternals(); } });
+    const f = document.createElement("form"), e = document.createElement("x-in"); f.append(e); document.body.append(f);
+    kit.is("form", [i.form === f, i.willValidate, i.validity.valid, i.checkValidity()], [true, true, true, true]);
+    i.setValidity({customError: true}, "wrong"); kit.is("not valid", [i.validity.customError, i.validity.valid, i.validationMessage, i.checkValidity()], [true, false, "wrong", false]);
+    i.setValidity({}); kit.is("valid again", [i.checkValidity(), i.validationMessage], [true, ""]);
+    i.states.add("on"); kit.is("states", [i.states.has("on"), i.states.size], [true, 1]);
+    kit.throws("twice", () => e.attachInternals(), "NotSupportedError"); kit.throws("not one's own", () => q.attachInternals(), "NotSupportedError");
+    kit.throws("no message", () => i.setValidity({badInput: true}), "TypeError");
+    let j; customElements.define("x-no", class extends HTMLElement { constructor() { super(); j = this.attachInternals(); } }); document.createElement("x-no");
+    kit.throws("not of a form", () => j.setFormValue("x"), "NotSupportedError");
+}, async function pictures() {
+    const o = new OffscreenCanvas(4, 3), c = o.getContext("2d"); c.fillStyle = "rgb(255, 0, 0)"; c.fillRect(0, 0, 4, 3); c.fillStyle = "rgb(0, 0, 255)"; c.fillRect(0, 0, 1, 1);
+    const at = (v, x, y) => { const k = document.createElement("canvas"); k.width = k.height = 8; const d = k.getContext("2d"); d.drawImage(v, 0, 0); return [...d.getImageData(x, y, 1, 1).data]; };
+    kit.is("OffscreenCanvas", [o.width, o.height, at(o, 0, 0), at(o, 2, 1)], [4, 3, [0, 0, 255, 255], [255, 0, 0, 255]]);
+    const blob = await o.convertToBlob(); kit.is("convertToBlob", [blob.type, blob.size > 20], ["image/png", true]);
+    const b = await createImageBitmap(blob); kit.is("from a blob", [b.width, b.height, b instanceof ImageBitmap, at(b, 3, 2)], [4, 3, true, [255, 0, 0, 255]]);
+    const part = await createImageBitmap(o, 1, 0, 2, 2); kit.is("a part", [part.width, part.height, at(part, 0, 0)], [2, 2, [255, 0, 0, 255]]);
+    const data = await createImageBitmap(new ImageData(new Uint8ClampedArray([9, 8, 7, 255]), 1, 1)); kit.is("ImageData", at(data, 0, 0), [9, 8, 7, 255]);
+    b.close(); kit.is("closed", b.width, 0);
+    const t = o.transferToImageBitmap(); kit.is("transferToImageBitmap", [at(t, 2, 1), at(o, 2, 1)], [[255, 0, 0, 255], [0, 0, 0, 0]]);
+    await kit.rejects("nothing", createImageBitmap({}), "TypeError"); await kit.rejects("no picture", createImageBitmap(new Blob(["x"], {type: "image/png"})), "InvalidStateError");
+    kit.throws("size", () => new OffscreenCanvas(-1, 2), "TypeError");
+});
+</script>
+<script type=module>
+globalThis.meta = [import.meta.resolve("./a.js") === new URL("a.js", location.href).href, import.meta.resolve("https://example.com/x")];
+try { import.meta.resolve("bare"); } catch (e) { meta.push(e.name); }
+</script>
+<script>addEventListener("load", () => kit.is("import.meta.resolve", globalThis.meta, [true, "https://example.com/x", "TypeError"]));</script>

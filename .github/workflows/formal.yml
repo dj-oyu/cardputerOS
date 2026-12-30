@@ -1,0 +1,33 @@
+name: formal
+
+# The proofs (Lean) and models (Quint, CBMC) of formal/, and the code that is replayed on them: the queue of a page's scripts
+# (lib/web/side.c) and the scheduler (kernel/core/runq.h), right and broken on purpose.  Needs no kernel, so build.yml starts
+# it at the same time as the build.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  formal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/lean
+
+      - name: CBMC and Quint
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends cbmc
+          npm install -g @informalsystems/quint@0.35.0
+
+      - name: Proofs and models (Lean, Quint, CBMC)
+        run: bash formal/run.sh
+
+      - name: What the code does, replayed on the proved models
+        run: python3 tests/host/run_all.py sched side

@@ -26,6 +26,7 @@
 #define URL_MAX      2048
 #define MAX_REDIRS   5
 #define LINE_MAX_    2048
+#define LONG_LINE    8192             /* with CZ_HTTP_STEP: a cookie may have 4 KiB */
 #define HEAD_MAX     (64 * 1024)      /* response headers in total */
 #define POOL_MAX     4
 #define IDLE_MAX_MS  30000            /* servers usually drop an idle connection after 5 s to 2 min */
@@ -150,6 +151,15 @@ static int url_resolve(const char *base, const char *loc, char *out, size_t n)
     return strlen(out) + 1 < n ? 0 : -CZ_EINVAL;
 }
 
+int cz_http_resolve(const char *base, const char *location, char *out, size_t n)
+{
+    url_t *u = malloc(sizeof(*u));           /* 270 bytes of a small stack */
+    int r = !u ? -CZ_ENOMEM : url_resolve(base, location, out, n);
+    r = r < 0 ? r : url_parse(out, u);
+    free(u);
+    return r;
+}
+
 /* ---- connection -------------------------------------------------------------------- */
 typedef struct {
     cz_tls_t *t;
@@ -167,6 +177,50 @@ typedef struct {
     u32 net_ip;                /* our address then */
     u64 idle_since;
 } conn_t;
+
+/* ---- stopped by another thread: cz_http_cancel() ---- */
+#ifndef CZ_USER_LIB
+typedef struct going {
+    struct going *next;
+    cz_thread_t *thread;
+    conn_t *c;                 /* while it is used */
+    bool stop;
+} going_t;
+static going_t *going;
+
+static void going_on(going_t *g) { *g = (going_t){ .next = going, .thread = cz_thread_self() }, going = g; }
+static void going_off(going_t *g)
+{
+    for (going_t **p = &going; *p; p = &(*p)->next)
+        if (*p == g) {
+            *p = g->next;
+            break;
+        }
+}
+static bool going_with(going_t *g, conn_t *c) { g->c = g->stop ? NULL : c; return !g->stop; }
+static void going_without(const conn_t *c)
+{
+    for (going_t *g = going; g; g = g->next)
+        if (g->c == c)
+            g->c = NULL;
+}
+
+void cz_http_cancel(cz_thread_t *t)
+{
+    for (going_t *g = going; g; g = g->next)
+        if (g->thread == t) {
+            g->stop = true;
+            if (g->c)
+                cz_sock_cancel(g->c->t ? tls_sock(g->c->t) : g->c->s);
+        }
+}
+#else
+typedef struct { bool stop; } going_t;
+static void going_on(going_t *g) { g->stop = false; }
+static void going_off(going_t *g) { (void)g; }
+static bool going_with(going_t *g, conn_t *c) { (void)g; (void)c; return true; }
+static void going_without(const conn_t *c) { (void)c; }
+#endif
 
 static int c_fill(conn_t *c)
 {
@@ -249,6 +303,7 @@ static void c_free(conn_t *c)
 {
     if (!c)
         return;
+    going_without(c);
     if (c->t)
         cz_tls_close(c->t);
     else if (c->s)
@@ -364,6 +419,7 @@ static conn_t *pool_take(const url_t *u, int flags)
 
 static void pool_put(conn_t *c)
 {
+    going_without(c);
     if (c->eof || c->pos != c->len || !c_quiet(c)) {
         c_free(c);
         return;
@@ -401,6 +457,7 @@ static conn_t *pool_take(const url_t *u, int flags) { return NULL; }
 static void pool_put(conn_t *c) { c_free(c); }
 void http_pool_flush(void) {}
 #endif
+void cz_http_close_idle(void) { http_pool_flush(); }
 
 /* ---- response head --------------------------------------------------------------------- */
 typedef struct {
@@ -468,9 +525,9 @@ static int parse_header(resp_t *rs, const char *name, const char *v, bool cut)
     return 0;
 }
 
-static int read_head(conn_t *c, resp_t *rs, bool want_raw)
+static int read_head(conn_t *c, resp_t *rs, bool want_raw, size_t line_max)
 {
-    char *line = malloc(LINE_MAX_);
+    char *line = malloc(line_max);
     int r = -CZ_ENOMEM;
     if (!line)
         goto out;
@@ -478,7 +535,7 @@ static int read_head(conn_t *c, resp_t *rs, bool want_raw)
         free(rs->raw);
         memset(rs, 0, sizeof(*rs));
         rs->length = -1;
-        r = c_line(c, line, LINE_MAX_);
+        r = c_line(c, line, line_max);
         if (r < 0)
             goto out;
         if (strncmp(line, "HTTP/1.", 7) || !isdigit((u8)line[7]) || line[8] != ' ' || !isdigit((u8)line[9]) ||
@@ -490,7 +547,7 @@ static int read_head(conn_t *c, resp_t *rs, bool want_raw)
         rs->keep = line[7] != '0';
         size_t total = 0;
         for (;;) {
-            r = c_line(c, line, LINE_MAX_);
+            r = c_line(c, line, line_max);
             if (r < 0)
                 goto out;
             if (!r)
@@ -846,9 +903,9 @@ static int build_head(text_t *h, const url_t *u, const cz_http_req_t *req, const
     if (w->body) {
         if (!user_has(req, "Content-Type")) {
             const char *ty = o->body_type ? o->body_type : "application/octet-stream";
-            puts_(h, "Content-Type: ");
+            puts_(h, *ty ? "Content-Type: " : "");
             put(h, ty, strcspn(ty, "\r\n"));
-            puts_(h, "\r\n");
+            puts_(h, *ty ? "\r\n" : "");
         }
         if (bodylen < 0) {
             puts_(h, "Transfer-Encoding: chunked\r\n");
@@ -949,7 +1006,7 @@ static int exchange(conn_t *c, const text_t *h, const cz_http_opts_t *o, const w
     if (wr < 0)                          /* a server that refuses a body answers and closes */
         c->timeout = 2000;
     if (wr == 0 || (w->body && !c->reused))
-        r = read_head(c, rs, o->opts & CZ_HTTP_HEADERS);
+        r = read_head(c, rs, o->opts & CZ_HTTP_HEADERS, o->opts & CZ_HTTP_STEP ? LONG_LINE : LINE_MAX_);
     if (r == 0) {
         rs->keep &= wr == 0;
         return 0;
@@ -1005,7 +1062,7 @@ i64 cz_http_request(const char *url, cz_http_req_t *req, cz_http_opts_t *opt)
     req->length = -1;
     req->content_type[0] = 0;
     o->resp_headers = NULL;
-    o->reused = false;
+    o->reused = o->as_get = false;
     if (!req->timeout_ms)
         req->timeout_ms = 15000;
     what_t w = { .body = o->body || o->body_file || o->body_read };
@@ -1019,6 +1076,8 @@ i64 cz_http_request(const char *url, cz_http_req_t *req, cz_http_opts_t *opt)
     text_t h = { 0 };
     conn_t *c = NULL;
     i64 r = -CZ_ENOMEM;
+    going_t self;
+    going_on(&self);
     if (!cur || !next || !rs || !u || !nu) {
         fail(0, "out of memory");
         goto out;
@@ -1045,11 +1104,11 @@ i64 cz_http_request(const char *url, cz_http_req_t *req, cz_http_opts_t *opt)
             o->reused = c->reused;
             body_sent |= w.body;
             http_err[0] = 0;
-            r = exchange(c, &h, o, &w, bodylen, rs, &again);
+            r = going_with(&self, c) ? exchange(c, &h, o, &w, bodylen, rs, &again) : fail(-CZ_ECANCELED, "cancelled");
             if (r < 0) {
                 c_free(c);
                 c = NULL;
-                again = again && !fresh && idempotent(w.method);
+                again = again && !fresh && !self.stop && idempotent(w.method);
                 if (!again)
                     goto out;
                 CZ_LOGD(TAG, "%s: the kept connection was dead", u->host);
@@ -1061,8 +1120,8 @@ i64 cz_http_request(const char *url, cz_http_req_t *req, cz_http_opts_t *opt)
         body_t b;
         body_init(&b, c, rs, head);
         bool keep = rs->keep && !(o->opts & CZ_HTTP_NO_KEEPALIVE);
-        if ((st == 301 || st == 302 || st == 303 || st == 307 || st == 308) && rs->location[0] &&
-            !(o->opts & CZ_HTTP_NO_REDIRECT)) {
+        bool leads_on = (st == 301 || st == 302 || st == 303 || st == 307 || st == 308) && rs->location[0];
+        if (leads_on && !(o->opts & (CZ_HTTP_NO_REDIRECT | CZ_HTTP_STEP))) {
             finish(c, &b, keep);
             c = NULL;
             if (hop >= MAX_REDIRS) {
@@ -1076,6 +1135,7 @@ i64 cz_http_request(const char *url, cz_http_req_t *req, cz_http_opts_t *opt)
             CZ_LOGD(TAG, "%d -> %.120s", st, next);
             if (!head && (st == 303 || (st <= 302 && !strcmp(w.method, "POST")))) {
                 strcpy(w.method, "GET");
+                o->as_get = true;
                 w.body = false;
             }
             w.foreign |= !same_origin(u, nu);
@@ -1093,6 +1153,12 @@ i64 cz_http_request(const char *url, cz_http_req_t *req, cz_http_opts_t *opt)
         if (o->opts & CZ_HTTP_HEADERS) {
             o->resp_headers = rs->raw ? rs->raw : calloc(1, 1);
             rs->raw = NULL;
+        }
+        if (leads_on && (o->opts & CZ_HTTP_STEP)) {
+            finish(c, &b, keep);
+            c = NULL;
+            r = 0;
+            goto out;
         }
         if ((st < 200 || st > 299) && !(o->opts & CZ_HTTP_ERROR_BODY)) {
             finish(c, &b, keep);
@@ -1112,6 +1178,7 @@ i64 cz_http_request(const char *url, cz_http_req_t *req, cz_http_opts_t *opt)
     }
 out:
     c_free(c);
+    going_off(&self);
     free(cur);
     free(next);
     if (h.p)

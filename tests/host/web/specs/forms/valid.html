@@ -1,0 +1,46 @@
+<!doctype html><meta charset=utf-8><title>Valid</title><script src=../kit.js></script>
+<style>body { margin: 4px; font: 11px sans-serif } input, select, button { font-size: 11px }</style>
+<form id=f action="echo/_search.js"><input id=req required size=6><input id=mail type=email size=6><input id=url type=url size=6><input id=num type=number min=2 max=9 step=2 size=4>
+<input id=pat pattern="[a-c]+" title="a to c" size=5><input id=len minlength=3 maxlength=5 size=5><input type=radio name=r required id=r1><input type=radio name=r id=r2>
+<select id=s required><option value="">-<option>x</select><input id=box type=checkbox required><input id=day type=date min=2024-05-01 max=2024-06-01><input id=off disabled required><input id=ro readonly required><button id=go>Go</button></form>
+<script>
+for (const e of document.querySelectorAll("[id]")) globalThis["$" + e.id] = e;
+const bad = e => { const v = e.validity, out = []; for (const k in v) if (v[k] === true) out.push(k); return out.join(); };
+const got = [];
+$f.addEventListener("invalid", e => got.push(e.target.id), true);
+const check = (e, v, want) => { e.value = v; kit.is(`${e.id} "${v}"`, bad(e), want); };
+kit.run(function kinds() {
+    check($req, "", "valueMissing"); check($req, "x", "valid");
+    check($mail, "x", "typeMismatch"); check($mail, "a@b.c", "valid"); check($mail, "", "valid");
+    check($url, "example.com", "typeMismatch"); check($url, "https://example.com", "valid");
+    check($num, "1", "rangeUnderflow,stepMismatch"); check($num, "10", "rangeOverflow"); check($num, "3", "stepMismatch"); check($num, "4", "valid");
+    check($pat, "abd", "patternMismatch"); check($pat, "abc", "valid");
+    check($len, "1", "valid");
+    check($day, "2024-04-30", "rangeUnderflow"); check($day, "2024-06-02", "rangeOverflow"); check($day, "2024-05-31", "valid");
+    kit.is("the others", [$r1, $r2, $s, $box].map(bad), ["valueMissing", "valueMissing", "valueMissing", "valueMissing"]);
+    kit.is("not asked", [$off.willValidate, $ro.willValidate, $go.willValidate, $off.checkValidity()], [false, false, true, true]);
+}, function all() {
+    kit.is("checkValidity", [$f.checkValidity(), got.splice(0)], [false, ["r1", "r2", "s", "box"]]);
+    $r2.checked = $box.checked = true; $s.value = "x";
+    kit.is("now", [$f.checkValidity(), got.splice(0)], [true, []]);
+    $req.setCustomValidity("Not this"); kit.is("custom", [bad($req), $req.validationMessage, $f.checkValidity()], ["customError", "Not this", false]);
+    $req.setCustomValidity(""); kit.ok("no longer", $req.checkValidity() && $req.validationMessage === "");
+    got.splice(0);
+}, async function sending() {
+    let submits = 0;
+    $f.addEventListener("submit", e => { submits++; e.preventDefault(); });
+    $req.value = "";
+    await kit.click($go, () => document.activeElement === $req);
+    kit.is("not sent", [submits, got.splice(0)], [0, ["req"]]);
+    await kit.act("type ok", () => $req.value === "ok");
+    await kit.click($len, () => document.activeElement === $len);
+    $len.value = "";
+    await kit.act("type ab", () => $len.value === "ab");
+    kit.is("too short", bad($len), "tooShort");
+    $f.requestSubmit();
+    kit.is("not sent", [submits, got.splice(0)], [0, ["len"]]);
+    $f.noValidate = true;
+    $f.requestSubmit();
+    kit.is("novalidate", submits, 1);
+});
+</script>

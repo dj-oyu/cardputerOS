@@ -1,0 +1,149 @@
+<!doctype html>
+<title>WebGL 2</title>
+<canvas id="view" width="64" height="64"></canvas><p id="status">running</p>
+<script>
+try {
+    const canvas = document.getElementById("view");
+    const gl = canvas.getContext("webgl2", {preserveDrawingBuffer:true});
+    function check(v, label) {
+        if (!v) throw new Error(label);
+        const err = gl.getError();
+        if (err) throw new Error(label + " error " + err);
+    }
+    check(gl && gl instanceof WebGL2RenderingContext && !canvas.getContext("webgl"), "context");
+    const program = gl.createProgram();
+    function shader(type, code) {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, "#version 300 es\n" + code);
+        gl.compileShader(s);
+        check(gl.getShaderParameter(s, gl.COMPILE_STATUS), "compile " + gl.getShaderInfoLog(s));
+        gl.attachShader(program, s);
+    }
+    shader(gl.VERTEX_SHADER, "layout(location=0) in vec2 p;out vec2 uv;void main(){uv=p;gl_Position=vec4(p,0.,1.);}");
+    shader(gl.FRAGMENT_SHADER, "precision highp float; precision highp int;uniform uint word;layout(std140) uniform Palette{vec4 tint;};layout(location=0) out vec4 red;layout(location=1) out vec4 green;void main(){red=tint;green=vec4(0.,float((word+1u)==0u),0.,1.);}");
+    gl.transformFeedbackVaryings(program, ["uv"], gl.INTERLEAVED_ATTRIBS);
+    gl.linkProgram(program);
+    check(gl.getProgramParameter(program,gl.LINK_STATUS), "link " + gl.getProgramInfoLog(program));
+    gl.useProgram(program);
+    gl.uniform1ui(gl.getUniformLocation(program,"word"),4294967295);
+    const block = gl.getUniformBlockIndex(program,"Palette");
+    check(block === 0, "block " + block);
+    gl.uniformBlockBinding(program,block,0);
+    check(gl.getActiveUniformBlockName(program,block) === "Palette", "block name");
+    check(gl.getActiveUniformBlockParameter(program,block,gl.UNIFORM_BLOCK_DATA_SIZE) === 16,"block bytes");
+    const members = gl.getUniformIndices(program, ["Palette.tint"]);
+    check(gl.getActiveUniforms(program,members,gl.UNIFORM_OFFSET)[0] === 0,"offset");
+    function buffer(target, data) {
+        const b = gl.createBuffer();
+        gl.bindBuffer(target,b);
+        gl.bufferData(target,data,gl.STATIC_DRAW);
+        return b;
+    }
+    gl.bindBufferBase(gl.UNIFORM_BUFFER,0,buffer(gl.UNIFORM_BUFFER,new Float32Array([1,0,0,1])));
+    gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER,0,buffer(gl.TRANSFORM_FEEDBACK_BUFFER,24));
+    check(true,"buffers");
+    gl.bindVertexArray(gl.createVertexArray());
+    buffer(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1]));
+    gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
+    gl.enableVertexAttribArray(0);
+    check(true,"vao");
+    gl.bindTexture(gl.TEXTURE_3D,gl.createTexture());
+    gl.texStorage3D(gl.TEXTURE_3D,1,gl.RGBA8,2,2,2);
+    gl.texSubImage3D(gl.TEXTURE_3D,0,0,0,0,2,2,2,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(32));
+    gl.bindSampler(0,gl.createSampler());
+    check(true,"volume");
+    gl.bindFramebuffer(gl.FRAMEBUFFER,gl.createFramebuffer());
+    for (let i=0;i<2;i++) {
+        const tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D,tex);
+        gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,64,64);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0+i,gl.TEXTURE_2D,tex,0);
+    }
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0,gl.COLOR_ATTACHMENT1]);
+    check(gl.checkFramebufferStatus(gl.FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE,"framebuffer");
+    gl.beginTransformFeedback(gl.TRIANGLES);
+    gl.drawArrays(gl.TRIANGLES,0,3);
+    gl.endTransformFeedback();
+    check(true,"draw");
+    const capture = new Float32Array(6);
+    gl.getBufferSubData(gl.TRANSFORM_FEEDBACK_BUFFER,0,capture);
+    check(String(capture) === "-1,-1,1,-1,-1,1","capture " + capture);
+    for (let i=0;i<2;i++) {
+        gl.readBuffer(gl.COLOR_ATTACHMENT0+i);
+        const rgba = new Uint8Array(4);
+        gl.readPixels(8,8,1,1,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+        check(rgba[i]===255 && rgba[1-i]===0,"output " + i + " " + rgba);
+    }
+    // from the first output to a texture of half the size, with a depth buffer of 24 bits
+    const source = gl.getParameter(gl.FRAMEBUFFER_BINDING), small = gl.createFramebuffer(), half = gl.createTexture(), depth = gl.createRenderbuffer();
+    gl.readBuffer(gl.COLOR_ATTACHMENT0);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,small);
+    check(gl.getParameter(gl.READ_FRAMEBUFFER_BINDING)===source && gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING)===small,"two framebuffers");
+    gl.bindTexture(gl.TEXTURE_2D,half);
+    gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,32,32);
+    gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,half,0);
+    gl.bindRenderbuffer(gl.RENDERBUFFER,depth);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER,gl.getParameter(gl.MAX_SAMPLES),gl.DEPTH_COMPONENT24,32,32);
+    gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,depth);
+    check(gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE,"second framebuffer");
+    gl.blitFramebuffer(0,0,64,64,0,0,32,32,gl.COLOR_BUFFER_BIT,gl.NEAREST);
+    check(true,"blit");
+    const dot = (x,y) => { const p = new Uint8Array(4); gl.readPixels(x,y,1,1,gl.RGBA,gl.UNSIGNED_BYTE,p); return String(p); };
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER,small);
+    check(dot(4,4)==="255,0,0,255" && dot(30,30)==="0,0,0,0","blitted " + dot(4,4) + " " + dot(30,30));
+    // the middle of a larger picture, and a canvas with sizes before it
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH,4); gl.pixelStorei(gl.UNPACK_SKIP_ROWS,1); gl.pixelStorei(gl.UNPACK_SKIP_PIXELS,1);
+    const picture = new Uint8Array(64).fill(9);
+    picture.set([1,2,3,255],20); picture.set([4,5,6,255],40);
+    gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,2,2,gl.RGBA,gl.UNSIGNED_BYTE,picture);
+    for (const k of [gl.UNPACK_ROW_LENGTH,gl.UNPACK_SKIP_ROWS,gl.UNPACK_SKIP_PIXELS]) gl.pixelStorei(k,0);
+    check(dot(0,0)==="1,2,3,255" && dot(1,1)==="4,5,6,255" && dot(1,0)==="9,9,9,9","row length " + dot(0,0) + " " + dot(1,1));
+    const flat = document.createElement("canvas"), pen = flat.getContext("2d");
+    flat.width = flat.height = 2; pen.fillStyle = "#00f"; pen.fillRect(0,0,2,2);
+    gl.texSubImage2D(gl.TEXTURE_2D,0,8,8,2,2,gl.RGBA,gl.UNSIGNED_BYTE,flat);
+    check(dot(8,8)==="0,0,255,255","picture " + dot(8,8));
+    const done = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);
+    check(gl.isSync(done) && gl.clientWaitSync(done,0,0)===gl.ALREADY_SIGNALED && gl.getSyncParameter(done,gl.SYNC_STATUS)===gl.SIGNALED,"sync");
+    check(gl.getSupportedExtensions().includes("OES_texture_float_linear") && !gl.getExtension("OES_vertex_array_object"),"extensions");
+    // what the materials of three.js are made of: comparisons, lights in structures, sRGB pictures
+    const lit = gl.createProgram();
+    for (const [type,code] of [[gl.VERTEX_SHADER,"layout(location=0) in vec2 p;void main(){gl_Position=vec4(p,0.,1.);}"],
+        [gl.FRAGMENT_SHADER,"precision highp float;struct Light{vec3 color;float power;};uniform Light lights[2];uniform sampler2D map;uniform bvec2 on;out vec4 o;"+
+         "void main(){vec3 c=texture(map,vec2(.5)).rgb;c=mix(c,vec3(0.),vec3(lessThanEqual(c,vec3(.1))));o=vec4(on.y&&!on.x?c+lights[1].color*lights[1].power:vec3(1.),1.);}"]]) {
+        const s = gl.createShader(type);
+        gl.shaderSource(s,"#version 300 es\n"+code); gl.compileShader(s);
+        check(gl.getShaderParameter(s,gl.COMPILE_STATUS),"material " + gl.getShaderInfoLog(s));
+        gl.attachShader(lit,s);
+    }
+    gl.linkProgram(lit);
+    check(gl.getProgramParameter(lit,gl.LINK_STATUS),"material link " + gl.getProgramInfoLog(lit));
+    gl.useProgram(lit);
+    const at = name => gl.getUniformLocation(lit,name);
+    gl.uniform3f(at("lights[1].color"),0,0,1); gl.uniform1f(at("lights[1].power"),0.5); gl.uniform2i(at("on"),0,1);
+    check(String(gl.getUniform(lit,at("on")))==="false,true","bvec2 " + gl.getUniform(lit,at("on")));
+    const texel = new Uint8Array([188,60,0,255]);
+    for (const how of ["bytes","storage","canvas"]) {
+        gl.bindTexture(gl.TEXTURE_2D,gl.createTexture()); gl.bindSampler(0,null);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+        if (how==="bytes") gl.texImage2D(gl.TEXTURE_2D,0,gl.SRGB8_ALPHA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,texel);
+        else if (how==="storage") { gl.texStorage2D(gl.TEXTURE_2D,1,gl.SRGB8_ALPHA8,1,1); gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,texel); }
+        else { flat.width=flat.height=1; pen.fillStyle="rgb(188,60,0)"; pen.fillRect(0,0,1,1); gl.texImage2D(gl.TEXTURE_2D,0,gl.SRGB8_ALPHA8,gl.RGBA,gl.UNSIGNED_BYTE,flat); }
+        check(true,"sRGB " + how);
+        gl.viewport(0,0,32,32); gl.drawArrays(gl.TRIANGLES,0,3);
+        const p = dot(4,4).split(",").map(Number);           // 188 is half of the light, 60 less than the tenth that is dropped
+        check(Math.abs(p[0]-128)<4 && p[1]===0 && Math.abs(p[2]-128)<4,"sRGB " + how + " gives " + p);
+    }
+    // more than the 8 MiB that a context has at first
+    for (let i=0;i<4;i++) {
+        gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1024,1024,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        check(true,"large texture " + i);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+    gl.clearColor(0,0.6,0.3,1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    document.getElementById("status").textContent="WebGL 2 OK";
+    console.log("webgl2: PASS");
+} catch(e) { console.log("webgl2: FAIL " + e); }
+</script>

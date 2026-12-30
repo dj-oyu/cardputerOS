@@ -1,0 +1,5 @@
+html { background: #102030; color: #e0e8f0 }
+body { margin: 8px; font: 13px/1.4 sans-serif }
+a { color: #6cf }
+.menu { display: flex; gap: 6px; padding: 0; list-style: none }
+.menu li { padding: 2px 8px; border-radius: 6px; background: #246 }

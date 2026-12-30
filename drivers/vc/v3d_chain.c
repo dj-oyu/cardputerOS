@@ -306,7 +306,8 @@ static void build(cz_v3d_chain_t *c, const cz_v3d_replay_t *rp, const cz_spi_lea
         const u16 cp = cb_add(r, CZ_DMA_TI_SRC_INC | CZ_DMA_TI_DEST_INC, bus(c->now), bus(c->log), V3D_T_COUNT * 4u);
         r->cb[sel].dest_ad = bus(&r->cb[cp].dest_ad) + 1u;
     }
-    const u16 end = cb_side(r, CZ_DMA_TI_INTEN, konst(r, 0x600DF00Du), konst(r, 0), 4, NULL);
+    const u32 to = konst(r, 0), from = konst(r, 0x600DF00Du);
+    const u16 end = cb_side(r, CZ_DMA_TI_INTEN, from, to, 4, NULL);
     if (c->stream) {
         r->br[ready_br].end = end;
         r->br[c->px_wait].yes = (u16)frame0;       /* round again              */

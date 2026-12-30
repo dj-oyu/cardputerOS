@@ -1,0 +1,67 @@
+<!doctype html><meta charset=utf-8><title>Several requests of scripts</title>
+<script src="../kit.js"></script><script src="_kit.js"></script>
+<script>
+kit.run(async function several() {
+    const said = [];
+    let ticks = 0;
+    const t = setInterval(() => { ticks++; }, 20);
+    const all = [600, 300, 0].map((wait, i) => text(f("several", {gate: 3, wait, body: "x" + i})).then(v => { said.push(v); return v; }));
+    said.push("sent");
+    kit.is("answers", await Promise.all(all), ["x0", "x1", "x2"]);
+    clearInterval(t);
+    kit.is("as they come", said, ["sent", "x2", "x1", "x0"]);
+    kit.ok(`the scripts go on: ${ticks}`, ticks >= 4);
+    const seen = await log("several");
+    kit.is("three at once", [seen.length, together(seen)], [3, 3]);
+}, async function promises() {
+    const said = [];
+    const p = fetch(f("order", {body: "x"})).then(r => { said.push("answer"); Promise.resolve().then(() => said.push("after it")); setTimeout(() => said.push("timer"), 0); return r.text(); }).then(() => said.push("text"));
+    queueMicrotask(() => said.push("microtask"));
+    said.push("now");
+    await p;
+    await kit.sleep(50);
+    kit.is("order", [said.slice(0, 3), said.indexOf("after it") < said.indexOf("timer")], [["now", "microtask", "answer"], true]);
+}, async function abort() {
+    const c = new AbortController(), begun = Date.now(), p = fetch("/loading/drip?key=drip", {signal: c.signal}).then(r => r.text());
+    setTimeout(() => c.abort(), 500);
+    await kit.rejects("aborted", p, "AbortError");
+    kit.ok(`at once: ${Date.now() - begun}`, Date.now() - begun < 3000);
+    for (let i = 0; i < 60 && !(await log("drip"))[0].end; i++) await kit.sleep(50);
+    kit.is("the connection was closed", (await log("drip")).map(e => e.closed), [true]);
+    const why = new Error("mine"), d = new AbortController(), q = fetch(f("never", {wait: 3000}), {signal: d.signal});
+    d.abort(why);
+    kit.is("the reason", await q.catch(e => e === why), true);
+    kit.is("those after it work", await text(f("after", {body: "fine"})), "fine");
+    const e = new AbortController(), r = await fetch(f("over", {body: "all"}), {signal: e.signal});
+    kit.is("status", r.status, 200);
+}, async function timeout() {
+    const x = new XMLHttpRequest(), said = [];
+    for (const k of ["load", "timeout", "abort", "error", "loadend"]) x["on" + k] = () => said.push(k);
+    x.open("GET", "/loading/drip?key=xhr");
+    x.timeout = 400;
+    x.send();
+    await kit.until("the end", () => said.includes("loadend"));
+    kit.is("XMLHttpRequest", said, ["timeout", "loadend"]);
+    for (let i = 0; i < 60 && !(await log("xhr"))[0].end; i++) await kit.sleep(50);
+    kit.is("closed too", (await log("xhr")).map(e => e.closed), [true]);
+}, async function many() {
+    const got = await Promise.all(Array.from({length: 100}, (_, i) => text(f("many", {body: i}))));
+    kit.is("a hundred", got.map(Number), Array.from({length: 100}, (_, i) => i));
+    const conns = new Set((await log("many")).map(e => e.conn)).size;
+    kit.ok(`few connections: ${conns}`, conns <= 12);
+    // bodies do not get mixed up
+    const back = await Promise.all(Array.from({length: 12}, async (_, i) => (await (await fetch("/state/echo", {method: "POST", body: "body " + i})).json()).body));
+    kit.is("bodies", back, Array.from({length: 12}, (_, i) => "body " + i));
+}, async function failing() {
+    const all = await Promise.allSettled([fetch("http://127.0.0.1:1/x"), text(f("ok", {body: "ok"})), fetch("nowhere:x"), text(f("bad", {status: 500, body: "bad"}))]);
+    kit.is("each has its own end", all.map(r => r.value ?? r.reason.name), ["TypeError", "ok", "TypeError", "bad"]);
+}, async function sheet() {
+    const add = href => new Promise(done => { const l = document.createElement("link"); l.rel = "stylesheet"; l.href = href; l.onload = () => done("load"); l.onerror = () => done("error"); document.head.append(l); });
+    const d = document.body.appendChild(document.createElement("div"));
+    d.id = "late";
+    kit.is("a sheet of a script", await add(f("sheet", {type: "text/css", wait: 400, body: "#late{width:33px}"})), "load");
+    kit.is("it is there then", d.offsetWidth, 33);
+    kit.is("asked for once", (await log("sheet")).length, 1);
+    kit.is("one that is not there", await add(f("no-sheet", {status: 404})), "error");
+});
+</script>

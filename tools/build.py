@@ -300,11 +300,17 @@ def main():
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("-D", action="append", default=[], help="extra -D for all modules")
     ap.add_argument("--oxide", action="store_true", help="enable tsgo + esbuild + Oxide")
+    ap.add_argument("--web", metavar="LIB", help="with the Web app (lib/web); LIB from tools/web_engine.py")
     ap.add_argument("--oxide-el0", action="store_true",
                     help="link the isolated JavaScript evaluator into libcz for ELF apps")
     args = ap.parse_args()
     if args.oxide_el0:
         args.strict = True
+    if args.web:
+        args.web = os.path.abspath(args.web)
+        if os.path.basename(args.web) != "czweb.a":
+            ap.error("--web: the library must be called czweb.a (linker.ld finds its sections by that name)")
+        args.D.append("CZ_WEB")
     js = {"CZ_NODE", "CZ_TYPESCRIPT"}
     if "CZ_RIG_JS" in args.D:
         if "CZ_ZCLAW" not in args.D or "CZ_RIG_AUTO" in args.D:
@@ -317,9 +323,11 @@ def main():
         args.D = [d for d in args.D if d.split("=")[0] not in js]
     if "CZ_ZCLAW" in args.D and not {"CZ_ZCODE","CZ_CZGITFS"}.issubset(args.D):
         ap.error("CZ_ZCLAW requires CZ_ZCODE and CZ_CZGITFS")
+    if "CZ_POOL_RESIDENT" not in args.D:
+        args.D.append("CZ_POOL_RESIDENT")      # long computations on the other cores (kernel/core/resident.c, away.c)
     if args.oxide:
         args.strict = True
-        args.D.extend(["CZ_SELFTEST_TAMAGO", "CZ_POOL_RESIDENT", "CZ_SELFTEST_ESBUILD",
+        args.D.extend(["CZ_SELFTEST_TAMAGO", "CZ_SELFTEST_ESBUILD",
                        "CZ_SELFTEST_TSGO", "CZ_SELFTEST_TSGO_CHECK", "CZ_OXIDE_CZC", "CZ_OXIDE_SHELL"])
 
     os.chdir(ROOT)
@@ -501,7 +509,7 @@ def main():
         # Tolerate symbols of modules that are not written yet: they resolve to
         # 0 and fault loudly at runtime (page 0 is unmapped by the MMU setup).
         ld += ["-Wl,--unresolved-symbols=ignore-all"]
-    runtime = []
+    runtime = [args.web] if args.web else []
     if args.oxide:
         if "CZ_OXIDE_METRICS" in args.D:
             ld.append("-Wl,--wrap=tcp_rexmit_rto_commit,--wrap=tcp_rexmit_fast")
@@ -515,6 +523,8 @@ def main():
             features.append("zclaw")
         if "CZ_OXIDE_SOURCE_BUILTINS" not in args.D:
             features.append("static-builtins")
+        if args.web:
+            features.append("web")
         subprocess.run(["cargo", "rustc", "--release", "--locked", "--offline",
                         "--features", ",".join(features), "--manifest-path", "lib/oxide/Cargo.toml",
                         "--target-dir", dest, "--target", target, "--", "--extern", f"memchr={search}"], check=True,

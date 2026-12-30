@@ -73,7 +73,8 @@ def _open_app_by_keys(g, first):
 @test("apps", "ui")
 def ui_apps(ctx):
     """Every app (CZ_APP) opens and draws something different from the launcher (app-<id>.png)."""
-    apps = [a for a in ctx.info.apps if a not in ("launcher",)]
+    # jsview shows the script that `jsapp` names, and ends at once without one
+    apps = [a for a in ctx.info.apps if a not in ("launcher", "jsview")]
     if not apps:
         raise Skip("no apps registered yet")
     launch = ctx.info.first_cmd(*LAUNCH_CMDS)
@@ -879,6 +880,11 @@ def _reflow_grid(g, name):
     return int(m.group(2)), int(m.group(1))
 
 
+def _reflow_cells(ctx, w, h):
+    """The grid of a terminal of w x h pixels: 6x8 cells, or 7x16 in kernels with Japanese input (CZ_IME_SKK)."""
+    return (w // 7, h // 16) if ctx.info.has("cz_term_create_text") else (w // 6, h // 8)
+
+
 def _reflow_shot(ctx, g, name, lcd=False):
     path = ctx.artifact(f"desktop-reflow-{name}.png")
     (g.shot if lcd else g.hshot)(path)
@@ -895,10 +901,12 @@ def ui_desktop_reflow(ctx):
     def win(app):
         return _windows(g)[2][app]
 
+    lcd = _reflow_cells(ctx, 320, 170 - 12)                # below the status bar
     try:
         g.cmd("app terminal")
         time.sleep(1.2)
-        check(_reflow_grid(g, "g0") == (53, 19), "a new Terminal window is not 53x19")
+        got = _reflow_grid(g, "g0")
+        check(got == lcd, f"a new Terminal window is {got}, not {lcd}")
         g.type("ls -l /sd/system\n")
         time.sleep(0.8)
         g.type("echo " + "0123456789" * 9 + "\n")
@@ -920,11 +928,12 @@ def ui_desktop_reflow(ctx):
         check(w["k"] == 2 and w["view"] is None and abs(w["app"][0] - 520) <= 1, f"after the drag: {w}")
         _reflow_shot(ctx, g, "corner")
         got = _reflow_grid(g, "g1")
-        check(got == (w["app"][0] // 6, (w["app"][1] - 12) // 8) and got[0] >= 86, f"{got} in {w}")
+        check(got == _reflow_cells(ctx, w["app"][0], w["app"][1] - 12) and w["app"][0] >= 519, f"{got} in {w}")
         # maximised, full screen
         g.key("ENTER", "alt")
         time.sleep(1.2)
-        check(_reflow_grid(g, "g2") == (160, 61), f"maximised: {win('terminal')}")
+        full = _reflow_cells(ctx, 960, 61 * 8)
+        check(_reflow_grid(g, "g2") == full, f"maximised, not {full}: {win('terminal')}")
         g.type("ps\n")
         time.sleep(1.0)
         _reflow_shot(ctx, g, "max")
@@ -935,10 +944,10 @@ def ui_desktop_reflow(ctx):
         g.type("\n")
         g.key("ENTER", "alt+shift")
         time.sleep(1.2)
-        check(_reflow_grid(g, "g3") == (160, 67), f"full screen: {win('terminal')}")
+        check(_reflow_grid(g, "g3") == _reflow_cells(ctx, 960, 540), f"full screen: {win('terminal')}")
         g.key("ENTER", "alt+shift")
         time.sleep(1.0)
-        # smaller than 53x19 at 2x: smaller text, never fewer columns
+        # smaller than the LCD's grid at 2x: smaller text, never fewer columns
         g.key("ENTER", "alt")
         time.sleep(0.8)
         g.cmd("wm size 200 150")
@@ -946,9 +955,9 @@ def ui_desktop_reflow(ctx):
         w = win("terminal")
         check(w["app"][0] >= 320 and w["app"][1] >= 170, f"small: {w}")
         got = _reflow_grid(g, "g4")
-        check(got[0] >= 53 and got[1] >= 19, f"small: {got}")
+        check(got[0] >= lcd[0] and got[1] >= lcd[1], f"small: {got}")
         _reflow_shot(ctx, g, "small")
-        # unplugged: the Terminal is on the LCD with its 53 columns
+        # unplugged: the Terminal is on the LCD with the grid it began with
         g.cmd("app terminal")
         time.sleep(0.8)
         g.key("ENTER", "alt")
@@ -957,7 +966,7 @@ def ui_desktop_reflow(ctx):
         g.hdmi_plug(False)
         check(g.wait(r"wm: desktop stopped", 5, start=m0), "unplugging did not stop the desktop")
         time.sleep(1.0)
-        check(_reflow_grid(g, "g5") == (53, 19), "on the LCD it should be 53x19 again")
+        check(_reflow_grid(g, "g5") == lcd, f"on the LCD it should be {lcd} again")
         _reflow_shot(ctx, g, "unplugged-lcd", lcd=True)
         m0 = g.mark()
         g.hdmi_plug(True)
@@ -965,7 +974,7 @@ def ui_desktop_reflow(ctx):
         time.sleep(1.0)
         g.key("ENTER", "alt")
         time.sleep(1.2)
-        check(_reflow_grid(g, "g6") == (160, 61), "maximised after plugging in again")
+        check(_reflow_grid(g, "g6") == full, "maximised after plugging in again")
         # the old way
         g.type("exit\n")
         time.sleep(1.0)
@@ -975,11 +984,11 @@ def ui_desktop_reflow(ctx):
         g.key("ENTER", "alt")
         time.sleep(1.2)
         w = win("terminal")
-        check(w["k"] == 6 and _reflow_grid(g, "g7") == (53, 19), f"term.reflow=0: {w}")
+        check(w["k"] == 6 and _reflow_grid(g, "g7") == lcd, f"term.reflow=0: {w}")
         check(not g.faulted(), f"fault: {g.faulted()}")
     finally:
         g.stop()
-    return "53x19 -> corner -> 160x61 (max) -> 160x67 (full); unplug / replug; term.reflow=0"
+    return "{}x{} -> corner -> {}x{} (max) -> full screen; unplug / replug; term.reflow=0".format(*lcd, *full)
 
 
 @test("desktop-reflow-ssh", "ui")
@@ -1002,10 +1011,11 @@ def ui_desktop_reflow_ssh(ctx):
         time.sleep(3.0)
         g.type("cardputer\n")
         time.sleep(4.0)
-        check(_reflow_grid(g, "s0") == (53, 21), f"SSH: {_windows(g)[2]['ssh']}")
+        first, larger = _reflow_cells(ctx, 320, 170), _reflow_cells(ctx, 700, 400)
+        check(_reflow_grid(g, "s0") == first, f"SSH: {_windows(g)[2]['ssh']}")
         g.cmd("wm size 700 400")
         time.sleep(1.5)
-        check(_reflow_grid(g, "s1") == (116, 50), f"SSH at 700x400: {_windows(g)[2]['ssh']}")
+        check(_reflow_grid(g, "s1") == larger, f"SSH at 700x400: {_windows(g)[2]['ssh']}")
         _reflow_shot(ctx, g, "ssh")
         g.type("exit\n")
         time.sleep(3.0)
@@ -1015,7 +1025,7 @@ def ui_desktop_reflow_ssh(ctx):
         check(not g.faulted(), f"fault: {g.faulted()}")
     finally:
         g.stop()
-    return "the host saw 53x21 -> 116x50; list 320x170"
+    return "the host saw {}x{} -> {}x{}; list 320x170".format(*first, *larger)
 
 
 @test("desktop-reflow-dialog", "ui")
@@ -1042,8 +1052,8 @@ def ui_desktop_reflow_dialog(ctx):
         g.key("ESC")
         time.sleep(0.8)
         _reflow_shot(ctx, g, "dialog-closed")
-        check(_reflow_grid(g, "d0") == (141, 56), f"after the dialog: {_windows(g)[2]['terminal']}")
-        # typed at 141 columns, then narrower: the line editor scrolls within the new width
+        check(_reflow_grid(g, "d0") == _reflow_cells(ctx, 850, 450), f"after the dialog: {_windows(g)[2]['terminal']}")
+        # typed in a wide window, then narrower: the line editor scrolls within the new width
         g.type("echo " + "abcdefghij" * 9)
         time.sleep(0.5)
         g.cmd("wm size 330 200")
@@ -1062,7 +1072,7 @@ def ui_desktop_reflow_dialog(ctx):
         _reflow_shot(ctx, g, "edit")
         g.key("q", "ctrl")
         time.sleep(0.8)
-        check(_reflow_grid(g, "d1") == (100, 37), f"after edit: {_windows(g)[2]['terminal']}")
+        check(_reflow_grid(g, "d1") == _reflow_cells(ctx, 600, 300), f"after edit: {_windows(g)[2]['terminal']}")
         check(not g.faulted(), f"fault: {g.faulted()}")
     finally:
         g.stop()

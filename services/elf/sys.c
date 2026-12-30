@@ -1150,6 +1150,7 @@ void sys_call(uthr_t *t)
     u64 nr = t->u.x[8];
     i64 r = -CZ_ENOSYS;
     if (nr < USYS_COUNT) {
+        cz_user_call(&t->trip, table[nr].blocks, table[nr].blocks && nr != USYS_yield);
         u64 a[6];
         memcpy(a, t->u.x, sizeof(a));
         if (table[nr].blocks)

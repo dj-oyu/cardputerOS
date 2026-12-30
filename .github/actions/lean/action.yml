@@ -1,0 +1,40 @@
+name: Lean
+description: >
+  Installs the pinned Lean, sets LEAN (so nothing of formal/side is skipped) and brings back the proofs of earlier runs:
+  check.sh proves again only what has changed since.  The version is also in formal/side/check.sh.
+runs:
+  using: composite
+  steps:
+    - name: Pinned version
+      shell: bash
+      run: |
+        echo "LEAN_VERSION=4.37.1" >> "$GITHUB_ENV"
+        echo "LEAN_SHA256=dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1" >> "$GITHUB_ENV"
+
+    - name: Lean download cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ~/lean-dl
+        key: lean-${{ env.LEAN_VERSION }}-linux-x86_64
+
+    - name: Lean
+      shell: bash
+      run: |
+        set -eu
+        f="lean-$LEAN_VERSION-linux.tar.zst"
+        dl="$HOME/lean-dl"
+        mkdir -p "$dl" "$RUNNER_TEMP/lean"
+        if [ ! -f "$dl/$f" ]; then
+          curl -fsSL --retry 3 -o "$dl/$f" "https://github.com/leanprover/lean4/releases/download/v$LEAN_VERSION/$f"
+        fi
+        echo "$LEAN_SHA256  $dl/$f" | sha256sum -c -
+        tar --zstd -xf "$dl/$f" -C "$RUNNER_TEMP/lean" --strip-components=1
+        "$RUNNER_TEMP/lean/bin/lean" --version
+        echo "LEAN=$RUNNER_TEMP/lean/bin/lean" >> "$GITHUB_ENV"
+
+    - name: Proofs of earlier runs
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: build/formal-side
+        key: proofs-${{ env.LEAN_VERSION }}-${{ hashFiles('formal/side/*.lean') }}
+        restore-keys: proofs-${{ env.LEAN_VERSION }}-

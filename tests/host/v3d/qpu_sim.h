@@ -307,7 +307,7 @@ static inline int qsim_run_perf(qsim_t *s, uint64_t max_instructions, qperf_t *p
             for (int k = 0; k < 4; k++) {
                 for (int l = 0; l < 16; l++) {
                     const uint32_t m = mux[k];
-                    const int lane = k >= 2 && rotate ? (l + 64 - raddr_b) & 15 : l;
+                    const int lane = k >= 2 && rotate ? (int)((l + 64 - raddr_b) & 15) : l;
                     in[k][l] = m < 6u ? acc[m][lane] : (m == 6u ? va[l] : vb[l]);
                     if (unpack && m == 4u) {        /* a byte of r4 as 0..1 */
                         if (k < 2 ? op_add < 1u || op_add > 7u : op_mul != 1u)

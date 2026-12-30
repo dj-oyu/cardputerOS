@@ -255,10 +255,21 @@ a name (8.3 aliases, trailing dots and spaces, letters that fold to ASCII); thos
 cooperative threads, so only one thread of an app is at EL0 at a time (`uproc_t.run`); it changes over in the calls marked `B` in
 `usys.h`, which may block. Timer callbacks run on a thread of libcz.
 
+### Cores
+An app has nothing to do for this. A thread that has computed for 300 us without a system call goes on on a worker core (`cz_user_go()`, `kernel/core/away.c`); its kernel
+thread waits on core 0, with `p->run`, so the threads of one app still take turns at EL0. A system call, a fault or the end of the app bring it home: the kernel's
+side is always on core 0. After two stretches of less than 100 us it stays there until it computes again. All apps together have two cores at most, and none if the power manager allows
+none or somebody else waits for one: then it is on core 0 as before. The log says at the end how often (`cores was on a worker core 129 times`).
+* **While one thread computes, core 0 may serve another one of the same app.** So a call that may block can no longer count on the app's memory to stay as it is, not even between two lines:
+  check a copy, use the copy.
+* A stop (`elf kill`, HOME) reaches it by a message to its core. An app that has been away for 100 ms without a call that may block counts as one that hangs when it is told to quit.
+* Rules and proofs: `formal/side/Trip.lean`. Tests: `elf_cores`, `elf_attack_far` (the break-outs from a worker), `elf_misbehave`.
+* On the device (docs/HW_BRINGUP.md, 2026-12-30): a call costs 0.79 us (0.71 us before), a yield 1.13 us (1.04 us).
+
 ### Adding a call
 
 1. Add it to `USYS_LIST` in `usys.h` (`B` if it can block) and write `SYS(name)` in `sys.c`. Copy structures in once and use
-   only the copy; clear structures that go out. Never keep a user address after the call. Ask `NEED(CZ_PERM_…)`.
+   only the copy (another thread of the app may change the original meanwhile, on another core); clear structures that go out. Never keep a user address after the call. Ask `NEED(CZ_PERM_…)`.
 2. Add the function to `lib/libcz/ucz_*.c` with the signature of the public header.
 3. Try to misuse it in `tests/integration/elf_attack.c`, use it in `elf_api.c`, and run `-k elf`.
 

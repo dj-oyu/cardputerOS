@@ -1,0 +1,26 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Button</title>
+<style>body { margin: 8px; font: 14px sans-serif } button { font-size: 14px } .on { color: #fff; background: #283 } li { margin: 0 }</style>
+<script src="js/count.js"></script></head>
+<body><p id="text">Not pressed yet</p>
+<p><button id="more">Press me</button> <button id="off" disabled>Disabled</button> <a href="second.html" id="link">A link</a> <span id="clock">-</span></p>
+<ul id="list"></ul>
+<script>
+  let presses = 0;
+  document.getElementById("more").addEventListener("click", e => {
+    presses++;
+    document.getElementById("text").textContent = `Pressed ${presses} time${presses > 1 ? "s" : ""}`;
+    e.currentTarget.classList.toggle("on");
+    const li = document.createElement("li");
+    li.innerHTML = `entry <b>${presses}</b>`;
+    list.append(li);
+    console.log("pressed", presses, list.children.length);
+  });
+  const list = document.getElementById("list");
+  document.getElementById("link").onclick = e => { if (presses < 2) { e.preventDefault(); console.log("link held back"); } };
+</script>
+<script>
+  let ticks = 0;
+  const timer = setInterval(() => { document.querySelector("#clock").textContent = `${++ticks} ticks`; if (ticks === 3) { clearInterval(timer); console.log("timer done"); } }, 200);
+</script>
+</body></html>

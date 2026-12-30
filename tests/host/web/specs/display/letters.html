@@ -1,0 +1,12 @@
+<!doctype html><meta charset=utf-8><title>Letters</title>
+<meta name=kit content="only-app: by default the app takes fonts for icons only (setting web.fonts)">
+<style>@font-face { font-family: Text; src: url(font/a.ttf?text) } span { font: 20px Text } i { font: 20px serif }</style>
+<body><span id=a>A</span> <i id=b>A</i> <span id=c>&#xe000;</span>
+<script src="../kit.js"></script>
+<script>
+const wide = id => Math.round(document.getElementById(id).getBoundingClientRect().width);
+kit.run(async function letters() {
+    await kit.until("a sign of private use", () => wide("c") === 60);
+    kit.is("letters keep the font of the display", wide("a"), wide("b"));
+});
+</script>

@@ -1,0 +1,48 @@
+<!doctype html><meta charset=utf-8><title>Icon fonts</title>
+<style>
+@font-face { font-family: ttf; src: url(font/a.ttf) }
+@font-face { font-family: woff; src: url(font/a.woff) format("woff") }
+@font-face { font-family: woff2; src: url(font/a.woff2) format("woff2") }
+@font-face { font-family: next; src: url(font/none.eot) format("embedded-opentype"), url(server.py), url(font/a.ttf?next) format("truetype") }
+@font-face { font-family: ranges; src: url(font/a.ttf?ranges); unicode-range: U+E000 }
+@font-face { font-family: ranges; src: url(font/b.ttf?ranges); unicode-range: U+E001-E0FF, U+F0?? }
+@font-face { font-family: ranges; src: url(font/b.ttf?unused); unicode-range: U+E200-E2FF }
+@font-face { font-family: weights; src: url(font/a.ttf?normal); font-weight: normal }
+@font-face { font-family: weights; src: url(font/b.ttf?bold); font-weight: 600 900 }
+@font-face { font-family: "My Icons"; src: url(font/a.ttf?letters) }
+@font-face { font-family: nobody; src: url(font/a.ttf?nobody) }
+@media print { @font-face { font-family: printed; src: url(font/a.ttf?printed) } }
+@supports (display: grid) { @layer x { @font-face { font-family: nested; src: url(font/a.ttf?nested) } } }
+span { font-size: 20px }
+</style>
+<body>
+<script src="../kit.js"></script>
+<script>
+const span = (family, text = "\ue000", style = "") => { const s = document.createElement("span"); s.style.cssText = `font-family: "${family}"; ${style}`; s.textContent = text; document.body.append(s, " "); return s; };
+const wide = s => Math.round(s.getBoundingClientRect().width);
+const asked = async s => (await fetch("asked?" + s)).json();
+const all = {ttf: span("ttf"), woff: span("woff"), woff2: span("woff2"), next: span("next"), nested: span("nested"), letters: span("my icons", "A")};
+const two = span("ranges", "\ue000\ue001"), bold = span("weights", "\ue000", "font-weight: bold"), normal = span("weights"), printed = span("printed");
+kit.run(async function kinds() {
+    for (const [name, s] of Object.entries(all)) { await kit.until(name, () => wide(s) === 60); kit.is(`${name}: 3 em`, wide(s), 60); }
+}, async function matching() {
+    await kit.until("each range has its file", () => wide(two) === 100);
+    await kit.until("bold", () => wide(bold) === 40);
+    await kit.until("normal", () => wide(normal) === 60);
+    kit.ok("not for print", wide(printed) !== 60);
+}, async function requests() {
+    for (const [what, n] of [["none.eot", 0], ["unused", 0], ["nobody", 0], ["printed", 0], ["ttf?next", 1], ["ttf?bold", 1]]) kit.is(`asked for ${what}`, await asked(what), n);
+}, async function scripts() {
+    const other = await (await fetch("other?/font/a.ttf")).text();
+    const add = text => { const s = document.createElement("style"); s.textContent = text; document.head.append(s); return s; };
+    add(`@font-face { font-family: closed; src: url(${other}) } @font-face { font-family: free; src: url(${other}?free) }`);
+    const closed = span("closed"), free = span("free");
+    await kit.until("another site that allows it", () => wide(free) === 60);
+    await kit.sleep(300);
+    kit.ok("one that does not", wide(closed) !== 60);
+    const late = add(`@font-face { font-family: late; src: url(font/a.ttf?late) }`), s = span("late");
+    await kit.until("a rule of a script", () => wide(s) === 60);
+    late.remove();
+    await kit.until("it goes again", () => wide(s) !== 60);
+});
+</script>

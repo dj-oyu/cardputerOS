@@ -1,0 +1,68 @@
+<!doctype html><meta charset=utf-8><title>Storage</title>
+<p>localStorage and sessionStorage</p>
+<script src="../kit.js"></script>
+<script type=module>
+const step = new URLSearchParams(location.search).get("step"), odd = "ä \u{1F600} \" \\ \n \0 \ud800 \x01";
+if (!step) {
+    localStorage.clear();
+    sessionStorage.clear();
+    await kit.group(function basics() {
+        for (const [name, s] of [["local", localStorage], ["session", sessionStorage]]) {
+            s.setItem("a", 1);
+            s.b = {};
+            s["c d"] = null;
+            kit.is(name, [s.length, s.getItem("a"), s.b, s["c d"], s.getItem("none"), s.none], [3, "1", "[object Object]", "null", null, undefined]);
+            kit.is("keys", [Object.keys(s).sort(), [s.key(0), s.key(1), s.key(2)].sort(), s.key(3), s.key(-1)], [["a", "b", "c d"], ["a", "b", "c d"], null, null]);
+            kit.is("in", ["a" in s, "x" in s, Object.hasOwn(s, "a"), "getItem" in s], [true, false, true, true]);
+            delete s.b;
+            s.removeItem("c d");
+            s.removeItem("none");
+            kit.is("removed", [s.length, JSON.stringify(s)], [1, '{"a":"1"}']);
+            s.setItem("length", "x");
+            s.setItem("getItem", "y");
+            kit.is("names of its own", [s.length, typeof s.getItem, s.getItem("length"), s.getItem("getItem")], [3, "function", "x", "y"]);
+            s.clear();
+            kit.is("clear", [s.length, Object.keys(s)], [0, []]);
+        }
+        kit.ok("class", localStorage instanceof Storage && localStorage !== sessionStorage);
+        kit.throws("new", () => new Storage(), "TypeError");
+        kit.throws("one argument", () => localStorage.setItem("a"), "TypeError");
+        kit.is("text", String(localStorage), "[object Storage]");
+    }, function oddText() {
+        localStorage.setItem(odd, odd);
+        localStorage.setItem("", "empty");
+        localStorage.setItem("__proto__", "p");
+        kit.is("kept", [localStorage.getItem(odd) === odd, localStorage.getItem(""), localStorage.getItem("__proto__"), localStorage.length], [true, "empty", "p", 3]);
+        kit.is("no prototype", {}.polluted, undefined);
+    }, function full() {
+        const s = localStorage, big = "x".repeat(11 << 20);
+        kit.throws("too much", () => s.setItem("big", big), "QuotaExceededError");
+        kit.throws("as a property", () => { s.big = big; }, "QuotaExceededError");
+        kit.is("nothing of it", s.getItem("big"), null);
+        s.setItem("half", "y".repeat(100000));
+        s.setItem("half", "z".repeat(100000));
+        kit.is("the rest works", [s.getItem("half").length, s.getItem("half")[0]], [100000, "z"]);
+        s.removeItem("half");
+    });
+    localStorage.kept = "local";
+    sessionStorage.kept = "session";
+    kit.page();
+    const {other} = await (await fetch("where")).json();
+    location.href = `${other}/state/storage.html?step=2&home=${encodeURIComponent(location.origin)}`;
+} else if (step === "2") {
+    await kit.group(function anotherOrigin() {
+        kit.is("sees nothing", [localStorage.kept, sessionStorage.kept, localStorage.getItem(odd)], [undefined, undefined, null]);
+        localStorage.kept = "theirs";
+        sessionStorage.kept = "theirs";
+    });
+    kit.page();
+    location.href = new URLSearchParams(location.search).get("home") + "/state/storage.html?step=3";
+} else {
+    await kit.group(function again() {
+        kit.is("still there", [localStorage.kept, sessionStorage.kept, localStorage.getItem(odd) === odd, localStorage.length], ["local", "session", true, 4]);
+    });
+    localStorage.clear();
+    sessionStorage.clear();
+    kit.done();
+}
+</script>

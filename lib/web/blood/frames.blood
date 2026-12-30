@@ -1,0 +1,108 @@
+/// An <iframe> as a box with the name of its site, and a link to what is in it. There is one document and one set of scripts
+/// (docs/modules/web.md), so the page in it is not loaded; Enter or a click opens it like any other page.
+namespace czweb
+
+/// Beside the K_* of forms.blood; shared with lib/web/forms.c.
+priv const K_FRAME: u32 = 15
+
+/// Smaller ones only count visitors or wait for something.
+const MIN_FRAME_W: f32 = 24.0
+const MIN_FRAME_H: f32 = 12.0
+
+/// The address of what is in it, or "": what stands in the page itself (`srcdoc`, `data:`, `javascript:`) is no page to open.
+priv fn frame_url(p: Page, n: base.NodeId) -> str {
+    if !p.doc.is_element(n, base.atom.IFRAME) || p.doc.has_attr(n, base.atom.SRCDOC) { return "" }
+    let src = attr(p.doc, n, base.atom.SRC)
+    if src.is_empty() { return "" }
+    let url = resolve(p.doc, src) ?? ""
+    if !is_http(url) { return "" }
+    let about = frame_subject(p.doc, n)
+    if about.is_empty() { url } else { about }
+}
+
+priv fn is_http(url: str) -> bool { url.starts_with("https://") || url.starts_with("http://") }
+
+/// What a card is about, or "". Its own page is empty without the scripts around it, but some sites (Zenn) leave the address
+/// in `data-content`, escaped. The same in press() of page.js.
+priv fn frame_subject(d: dom.Document, n: base.NodeId) -> str {
+    let name = d.atoms.find("data-content") ?? return ""
+    let plain = ""
+    std.url.decode_component(attr(d, n, name), mut plain) catch { std.Malformed { .. } => { return "" } }
+    if !is_http(plain) { return "" }
+    resolve(d, plain) ?? ""
+}
+
+/// Is box `b` a frame that one can see and open?
+priv fn frame_shown(p: Page, b: u64) -> bool {
+    let bx = p.tree.boxes[b]
+    if bx.node == base.NO_NODE || !(bx.kind is .Replaced) || !p.doc.is_element(bx.node, base.atom.IFRAME) { return false }
+    if bx.w < MIN_FRAME_W || bx.h < MIN_FRAME_H { return false }
+    let st: view css.ComputedStyle = p.styles.pool[bx.style]
+    p.styles.texts[st.text].visibility is .Visible && !frame_url(p, bx.node).is_empty()
+}
+
+/// The host in an address, as far as it can stand in an SVG file.
+priv fn frame_host(url: str) -> str {
+    let b: [u8] = url
+    let out: Vec<u8> = []
+    let i = (url.find("://") ?? 0) + 3
+    while i < b.len() && b[i] != '/' && b[i] != '?' && b[i] != '#' {
+        let c = b[i]
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c is '.' | '-' | ':' { out.push(c) }
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// A box of this size, light on any page as an empty document would be; the name at 16 px, where the fonts are sharp.
+priv fn frame_picture(w: f32, h: f32, url: str) -> paint.Picture {
+    let host = frame_host(url)
+    let most = std.num.max((w - 8.0) / 7.0, 0.0).to_u64()
+    if host.len() > most { host = base.own(host[host.len() - most..]) }
+    let y = std.num.min(h / 2.0, 60.0).round()
+    let x = (w / 2.0).round()
+    let left = std.num.max(((w - host.len().to_f32() * 7.0) / 2.0).round(), 2.0)
+    let words = ""
+    if h >= 18.0 && !host.is_empty() {
+        let line = if h >= 40.0 && w >= 100.0 { y - 2.0 } else { y + 5.0 }
+        words = "<text x=\"$left\" y=\"$line\" font-size=\"16\" fill=\"#606060\">$host</text>"
+        if h >= 40.0 && w >= 100.0 { words = "$words<path d=\"M${x - 4.0} ${y + 6.0}v12l9 -6z\" fill=\"#606060\"/>" }
+    }
+    let inner_w = w - 1.0
+    let inner_h = h - 1.0
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"$w\" height=\"$h\"><rect x=\".5\" y=\".5\" width=\"$inner_w\" height=\"$inner_h\" fill=\"#eeeeee\" stroke=\"#a0a0a0\"/>$words</svg>"
+    let bytes: Vec<u8> = []
+    for c in std.bytes.of_str(svg) { bytes.push(c) }
+    picture_from(move bytes)
+}
+
+/// Before a picture of the page is painted: the boxes that are in it, once for each size and address.
+priv fn show_frames(mut p: Page, clip: base.Rect) {
+    if p.frames_of != p.doc.elements {
+        p.frames_of = p.doc.elements
+        p.frames.clear()
+        let n = p.doc.root
+        while n != base.NO_NODE {
+            if p.doc.is_element(n, base.atom.IFRAME) { p.frames.push(n) }
+            n = p.doc.next_in(n, p.doc.root)
+        }
+    }
+    for i in 0..p.frames.len() {
+        let n = p.frames[i]
+        if n.ix >= p.tree.of_node.len() || p.tree.of_node[n.ix] == layout.NONE { continue }
+        let b = p.tree.of_node[n.ix]
+        let r = p.tree.page_rect(b)
+        if r.y >= clip.y + clip.h || r.y + r.h <= clip.y || !frame_shown(p, b.to_u64()) { continue }
+        let e = p.tree.boxes[b].border
+        let q = p.tree.boxes[b].padding
+        let w = (r.w - e.l - e.r - q.l - q.r).round()
+        let h = (r.h - e.t - e.b - q.t - q.b).round()
+        if w < 1.0 || h < 1.0 { continue }
+        let url = frame_url(p, n)
+        let look = "$w $h $url"
+        if p.frame_looks.lookup(n.ix) is .Some(old) { if old == look { continue } }
+        else if p.images.items.len() >= MAX_PICTURES { continue }
+        put_picture(mut p, n, frame_picture(w, h, url))
+        p.frame_looks.insert(n.ix, move look)
+    }
+}

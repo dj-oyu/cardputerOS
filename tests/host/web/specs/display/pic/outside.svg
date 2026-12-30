@@ -1,0 +1,2 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="30" height="10"><rect width="30" height="10" fill="#fff"/>
+<image href="four.png" width="10" height="10"/><image xlink:href="four.png" x="10" width="10" height="10"/><use href="shapes.svg#p" x="20"/><script>document.documentElement.remove()</script></svg>

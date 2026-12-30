@@ -1,0 +1,44 @@
+<!doctype html><meta charset=utf-8><title>Documents</title><script src="../kit.js"></script>
+<p id=p>here</p>
+<script>
+kit.run(function parser() {
+    const d = new DOMParser().parseFromString('<!DOCTYPE html><html lang=ja class="x y"><head><title> T </title></head><body id=b><p id=p>there<script>globalThis.bad = 1<\/script></p><noscript><i>no</i></noscript></body></html>', "text/html");
+    kit.is("document", [d.nodeType, d instanceof Document, d.title, d.documentElement.lang, d.documentElement.className, d.body.id, d.doctype.name], [9, true, "T", "ja", "x y", "b", "html"]);
+    kit.is("find", [d.getElementById("p").textContent.slice(0, 5), d.querySelectorAll("p").length, d.querySelector("noscript i")?.textContent], ["there", 1, "no"]);
+    kit.is("the page has its own", document.getElementById("p").textContent, "here");
+    kit.is("its nodes", [d.getElementById("p").ownerDocument === d, d.createElement("b").ownerDocument === d, d.getElementById("p").getRootNode() === d, d.body.parentNode.parentNode === d], [true, true, true, true]);
+    kit.is("without a window", [d.defaultView, d.location, d.currentScript, d.readyState], [null, null, null, "complete"]);
+    const e = new DOMParser().parseFromString("just text", "text/html");
+    kit.is("little", [e.documentElement.outerHTML, e.doctype], ["<html><head></head><body>just text</body></html>", null]);
+    kit.throws("type", () => new DOMParser().parseFromString("", "text/plain"), "TypeError");
+    kit.ok("broken XML says so", new DOMParser().parseFromString("<a><b></a>", "application/xml").querySelector("parsererror"));
+    kit.is("scripts do not run", globalThis.bad, undefined);
+}, function moves() {
+    const d = document.implementation.createHTMLDocument("A <title>");
+    kit.is("createHTMLDocument", d.documentElement.outerHTML, "<html><head><title>A &lt;title&gt;</title></head><body></body></html>");
+    kit.is("without a title", [document.implementation.createHTMLDocument().title, d.doctype.name, d.childNodes.length], ["", "html", 2]);
+    d.body.innerHTML = "<form></form><form></form>";
+    kit.is("forms", d.body.childNodes.length, 2);
+    const n = document.importNode(d.querySelector("form"), true);
+    kit.is("importNode", [n.ownerDocument === document, d.body.childNodes.length], [true, 2]);
+    const m = document.adoptNode(d.querySelector("form"));
+    kit.is("adoptNode", [m.ownerDocument === document, m.parentNode, d.body.childNodes.length], [true, null, 1]);
+    kit.throws("adopt a document", () => document.adoptNode(d), "NotSupportedError");
+    const base = d.createElement("base"); base.href = "http://example.com/x/"; d.head.append(base);
+    const a = d.createElement("a"); a.href = "y"; d.body.append(a);
+    kit.is("base", [d.baseURI, document.baseURI === location.href], ["http://example.com/x/", true]);
+    const r = d.createRange(); r.selectNodeContents(d.head);
+    kit.is("range", r.cloneContents().ownerDocument === d, true);
+    const w = d.createTreeWalker(d.body, 1); kit.is("walker", w.nextNode().localName, "form");
+    kit.is("hasFeature", document.implementation.hasFeature("x"), true);
+}, function serializer() {
+    const e = document.createElement("div"); e.innerHTML = '<br><p title="a&quot;&lt;b">x &amp; y&nbsp;</p><!--c-->';
+    const s = v => new XMLSerializer().serializeToString(v);
+    kit.is("html", s(e), '<div xmlns="http://www.w3.org/1999/xhtml"><br /><p title="a&quot;&lt;b">x &amp; y\u00a0</p><!--c--></div>');
+    e.innerHTML = '<svg viewBox="0 0 1 2"><path d="M0 0"/></svg>';
+    kit.is("svg", s(e.firstChild), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 2"><path d="M0 0"/></svg>');
+    const f = document.createDocumentFragment(); f.append("a<", document.createElement("p"));
+    kit.is("fragment", s(f), 'a&lt;<p xmlns="http://www.w3.org/1999/xhtml"></p>');
+    kit.throws("nothing", () => s(null), "TypeError");
+});
+</script>

@@ -1,0 +1,52 @@
+<!doctype html><meta charset=utf-8><title>Navigation</title>
+<p>SameSite cookies and the referrer on the way to another site and back</p>
+<script src="../kit.js"></script>
+<script type=module>
+const query = new URLSearchParams(location.search), step = +(query.get("step") ?? 0), got = JSON.parse(query.get("got") ?? "null");
+const {other, cross} = await (await fetch("where")).json();
+const me = location.origin + "/state/navigate.html", only = c => (c ?? "").split("; ").filter(x => /^n_/.test(x)).sort().join("; ");
+const lines = l => l.map(x => "&line=" + encodeURIComponent(x)).join("");
+if (document.readyState !== "complete") await new Promise(r => addEventListener("load", r));
+const go = (site, n, set = []) => location.href = `${site}/state/page?back=${encodeURIComponent(`${me}?step=${n}`)}${lines(set)}`;
+// Another site sends us to our /page, which says what it got: through its own /page, so that it is the one that leads there.
+const through = n => `${cross}/state/page?back=` + encodeURIComponent(`${location.origin}/state/page?back=${encodeURIComponent(`${me}?step=${n}`)}`);
+if (step === 0) {
+    for (const c of ["n_strict=1; SameSite=Strict", "n_lax=1; SameSite=Lax", "n_none=1", "n_bad=1; SameSite=None"]) document.cookie = c + "; path=/";
+    await kit.group(function here() { kit.is("SameSite=None needs Secure", only(document.cookie), "n_lax=1; n_none=1; n_strict=1"); });
+    kit.page();
+    go(location.origin, 1);
+} else if (step === 1) {
+    await kit.group(function sameOrigin() {
+        kit.is("all of them", only(got.cookie), "n_lax=1; n_none=1; n_strict=1");
+        kit.is("referrer", [got.referer, got.referrer], [me, me]);
+    });
+    kit.page();
+    go(other, 2);
+} else if (step === 2) {
+    await kit.group(function anotherPort() {
+        kit.is("the same site", only(got.cookie), "n_lax=1; n_none=1; n_strict=1");
+        kit.is("only the origin", [got.referer, got.referrer], [location.origin + "/", location.origin + "/"]);
+    });
+    kit.page();
+    go(cross, 3, ["n_theirs=1; Path=/"]);
+} else if (step === 3) {
+    await kit.group(function anotherSite() {
+        kit.is("none of ours", [only(got.cookie), got.referer], ["", location.origin + "/"]);
+        kit.is("nor theirs here", /theirs/.test(document.cookie), false);
+        kit.is("who sent us", document.referrer, cross + "/");
+    });
+    kit.page();
+    go(cross, 4);
+} else if (step === 4) {
+    await kit.group(function again() { kit.is("theirs, there", only(got.cookie), "n_theirs=1"); });
+    kit.page();
+    location.href = through(5);
+} else if (step === 5) {
+    await kit.group(function ledHere() {
+        kit.is("no Strict from elsewhere", only(got.cookie), "n_lax=1; n_none=1");
+        kit.is("nor its path", got.referer, cross + "/");
+    });
+    for (const n of ["strict", "lax", "none"]) document.cookie = `n_${n}=; path=/; max-age=0`;
+    kit.done();
+}
+</script>

@@ -1,0 +1,57 @@
+<!doctype html><meta charset=utf-8><title>Observers</title><script src="../kit.js"></script>
+<style>body { margin: 0 } #a { width: 100px; height: 40px; padding: 5px; border: 2px solid } #gap { height: 2000px } #far { height: 50px } #none { display: none }</style>
+<div id=a></div><div id=gap></div><div id=far></div><div id=none></div><div id=end style="height:1000px"></div>
+<script>
+const $ = s => document.querySelector(s), a = $("#a"), far = $("#far"), frame = () => kit.sleep(80);
+kit.run(async function resize() {
+    const got = [], o = new ResizeObserver((l, me) => got.push(...l.map(e => [e.target.id, e.contentRect.width, e.contentRect.height, e.contentRect.left, e.borderBoxSize[0].inlineSize, e.contentBoxSize[0].blockSize, me === o])));
+    o.observe(a); await kit.until("the first", () => got.length);
+    kit.is("sizes", got.splice(0), [["a", 100, 40, 5, 114, 40, true]]);
+    await frame(); kit.is("nothing new", got.length, 0);
+    a.style.width = "120px"; await kit.until("wider", () => got.length); kit.is("the new one", got.splice(0)[0]?.slice(0, 3), ["a", 120, 40]);
+    a.style.color = "red"; a.style.marginLeft = "3px"; await frame(); kit.is("only moved", got.length, 0);
+    a.innerHTML = "x"; await frame(); kit.is("other content, same size", got.length, 0);
+    a.style.display = "none"; await kit.until("hidden", () => got.length); kit.is("hidden is 0", got.splice(0)[0]?.slice(1, 3), [0, 0]);
+    a.style.display = ""; await kit.until("shown", () => got.length); got.length = 0;
+    o.unobserve(a); a.style.width = "90px"; await frame(); kit.is("unobserved", got.length, 0);
+    a.style.width = ""; const b = new ResizeObserver(l => got.push(l[0].borderBoxSize[0].inlineSize)); b.observe(a, {box: "border-box"}); await kit.until("border-box", () => got.length); got.length = 0;
+    a.style.paddingLeft = "15px"; await kit.until("padding counts", () => got.length); kit.is("border-box size", got.splice(0), [124]);
+    b.disconnect(); a.style.width = "10px"; await frame(); kit.is("disconnected", got.length, 0); a.removeAttribute("style");
+    kit.throws("no element", () => o.observe("x"), "TypeError"); kit.throws("no box", () => o.observe(a, {box: "x"}), "TypeError"); kit.throws("no function", () => new ResizeObserver(), "TypeError");
+}, async function intersection() {
+    const got = [], o = new IntersectionObserver(l => got.push(...l.map(e => [e.target.id, e.isIntersecting, e.intersectionRatio]))); let scrolls = 0;
+    const count = () => { scrolls++; }; addEventListener("scroll", count);
+    o.observe(a); o.observe(far); await kit.until("both", () => got.length === 2);
+    kit.is("at the top", got.splice(0), [["a", true, 1], ["far", false, 0]]);
+    scrollTo(0, 2054 - 10); await kit.until("scrolled", () => got.length === 2);
+    kit.is("scrolled", got.splice(0).sort().map(x => x.slice(0, 2)), [["a", false], ["far", true]]);
+    await kit.until("scroll event", () => scrolls > 0); removeEventListener("scroll", count);
+    await frame(); kit.is("nothing new", got.length, 0);
+    scrollTo(0, 0); await kit.until("back", () => got.length === 2); got.length = 0; await frame(); 
+    $("#gap").style.height = "10px"; await kit.until("the layout has changed", () => got.length); kit.is("comes in", got.splice(0).map(x => x.slice(0, 2)), [["far", true]]);
+    $("#gap").style.height = ""; await kit.until("goes out", () => got.length); o.disconnect(); got.length = 0; scrollTo(0, 2044); await frame(); kit.is("disconnected", got.length, 0);
+    scrollTo(0, 0); await frame();
+}, async function thresholds() {
+    const got = [], o = new IntersectionObserver(l => got.push(...l.map(e => Math.round(e.intersectionRatio * 100))), {threshold: [1, 0, 0.5]}), y = far.getBoundingClientRect().top + scrollY;
+    kit.is("options", [o.thresholds, o.rootMargin, o.root], [[0, 0.5, 1], "0px 0px 0px 0px", null]);
+    o.observe(far); await kit.until("out", () => got.length); kit.is("out of view", got.splice(0), [0]);
+    for (const [n, want] of [[10, 20], [30, 60], [50, 100]]) { scrollTo(0, Math.round(y - innerHeight + n)); await kit.until(`${n} px`, () => got.length); kit.near("ratio", got.splice(0)[0], want, 2); }
+    scrollTo(0, Math.round(y - innerHeight + 60)); await frame(); kit.is("no threshold passed", got.length, 0); o.disconnect(); scrollTo(0, 0); await frame();
+}, async function margins() {
+    const one = options => new Promise(r => { const o = new IntersectionObserver(l => { o.disconnect(); r(l[0]); }, options); o.observe(options.at ?? far); });
+    const y = far.getBoundingClientRect().top - innerHeight;
+    kit.is("too small", (await one({rootMargin: `0px 0px ${Math.floor(y) - 5}px`})).isIntersecting, false);
+    const e = await one({rootMargin: `0px 0px ${Math.ceil(y) + 5}px`}); kit.is("large enough", [e.isIntersecting, Math.round(e.rootBounds.height - innerHeight) === Math.ceil(y) + 5], [true, true]);
+    kit.is("negative", (await one({rootMargin: "-100% 0px 0px 0px", at: a})).isIntersecting, false);
+    kit.is("another root", (await one({root: $("#gap"), at: a})).isIntersecting, false);
+    kit.is("no box", (await one({at: $("#none")})).isIntersecting, false);
+    kit.throws("margin", () => new IntersectionObserver(() => {}, {rootMargin: "1em"}), "SyntaxError");
+    kit.throws("threshold", () => new IntersectionObserver(() => {}, {threshold: 2}), "RangeError");
+    kit.throws("no element", () => new IntersectionObserver(() => {}).observe(null), "TypeError");
+}, async function user() {
+    const got = [], o = new IntersectionObserver(l => got.push(l[0].isIntersecting)); o.observe(a); await kit.until("first", () => got.length);
+    await kit.act("key Space", () => scrollY > 0);
+    for (let i = 0; i < 4 && got.at(-1); i++) await kit.act("key Space", () => true);
+    await kit.until("the user's scrolling tells", () => got.at(-1) === false); o.disconnect();
+});
+</script>

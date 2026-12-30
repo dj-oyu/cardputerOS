@@ -16,26 +16,29 @@
 # Usage:
 #   sudo tools/mkmultiboot.sh \
 #       --linux-img <existing-linux.img> \
-#       --cz-kernel <build/default/kernel8.img> \
-#       --fw-dir    <dir-with-start_x.elf-and-fixup_x.dat> \
+#       --cz-files  <release folder of examples/zclaw/image.py or tools/mkimage.py> \
 #       --out       <multiboot.img>
 set -euo pipefail
 
 LINUX_IMG=""
 CZ_KERNEL=""
+CZ_FILES=""
 FW_DIR=""
 OUT_IMG=""
 CONFIG_SRC=""
 
 usage() {
     cat <<'EOF'
-Usage: mkmultiboot.sh --linux-img PATH --cz-kernel PATH --out PATH [--fw-dir DIR] [--config PATH]
+Usage: mkmultiboot.sh --linux-img PATH (--cz-files DIR | --cz-kernel PATH) --out PATH [--fw-dir DIR] [--config PATH]
 
 Options:
   --linux-img PATH   Existing 2-partition Raspberry Pi OS / slim Linux raw image
-  --cz-kernel PATH   Built CardputerOS kernel8.img
+  --cz-files DIR     Release folder with all files of the card: kernel, settings, apps,
+                     compiler, avatars (examples/zclaw/image.py --release)
+  --cz-kernel PATH   Built CardputerOS kernel8.img alone: no apps, no avatars. With
+                     --cz-files: used in place of the folder's kernel
   --fw-dir DIR       Directory containing bootcode.bin, start_x.elf, fixup_x.dat
-                     (defaults to tools/cache/firmware relative to repo root)
+                     (default: the --cz-files folder, else tools/cache/firmware)
   --config PATH      CardputerOS config.txt template (optional; default generated)
   --out PATH         Destination raw image path (must not already exist)
 EOF
@@ -46,6 +49,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --linux-img) LINUX_IMG="$2"; shift 2 ;;
         --cz-kernel) CZ_KERNEL="$2"; shift 2 ;;
+        --cz-files)  CZ_FILES="$2";  shift 2 ;;
         --fw-dir)    FW_DIR="$2";    shift 2 ;;
         --config)    CONFIG_SRC="$2"; shift 2 ;;
         --out)       OUT_IMG="$2";   shift 2 ;;
@@ -57,10 +61,18 @@ done
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 if [[ -z "${FW_DIR}" ]]; then
-    FW_DIR="${REPO_ROOT}/tools/cache/firmware"
+    FW_DIR="${CZ_FILES:-${REPO_ROOT}/tools/cache/firmware}"
 fi
 
 [[ -n "${LINUX_IMG}" && -f "${LINUX_IMG}" ]] || { echo "Error: --linux-img not found: ${LINUX_IMG}" >&2; exit 1; }
+if [[ -n "${CZ_FILES}" ]]; then
+    for req in kernel8.img config.txt os.txt; do
+        [[ -f "${CZ_FILES}/${req}" ]] || { echo "Error: --cz-files has no ${req}: ${CZ_FILES}" >&2; exit 1; }
+    done
+    [[ ! -e "${CZ_FILES}/linux" && ! -e "${CZ_FILES}/linux.txt" ]] || { echo "Error: --cz-files already holds Linux files" >&2; exit 1; }
+    [[ -f "${CZ_FILES}/zclaw/home.bin" && -d "${CZ_FILES}/layers" ]] || echo "Warning: no avatar files in --cz-files (made without examples/zclaw/image.py)" >&2
+    [[ -n "${CZ_KERNEL}" ]] || CZ_KERNEL="${CZ_FILES}/kernel8.img"
+fi
 [[ -n "${CZ_KERNEL}" && -f "${CZ_KERNEL}" ]] || { echo "Error: --cz-kernel not found: ${CZ_KERNEL}" >&2; exit 1; }
 [[ -n "${OUT_IMG}" ]] || { echo "Error: --out is required" >&2; exit 1; }
 [[ ! -e "${OUT_IMG}" ]] || { echo "Error: --out already exists (refusing to overwrite): ${OUT_IMG}" >&2; exit 1; }
@@ -122,9 +134,16 @@ echo "==> Generating /linux.txt (os_prefix=linux/ + original Linux config.txt)"
 
 echo "==> Installing CardputerOS firmware (start_x.elf + fixup_x.dat) and kernel8.img"
 cp "${FW_DIR}/bootcode.bin" "${FW_DIR}/start_x.elf" "${FW_DIR}/fixup_x.dat" "${MNT_BOOT}/"
+if [[ -n "${CZ_FILES}" ]]; then
+    echo "==> Installing the other CardputerOS files from ${CZ_FILES}"
+    # The GPU firmware is the one of --fw-dir, copied above.
+    rsync -r --exclude='/start*.elf' --exclude='/fixup*.dat' --exclude=/bootcode.bin --exclude=/kernel8.img "${CZ_FILES}/" "${MNT_BOOT}/"
+fi
 cp "${CZ_KERNEL}" "${MNT_BOOT}/kernel8.img"
 
-if [[ -n "${CONFIG_SRC}" && -f "${CONFIG_SRC}" ]]; then
+if [[ -n "${CZ_FILES}" && -z "${CONFIG_SRC}" ]]; then
+    :   # config.txt came with the folder
+elif [[ -n "${CONFIG_SRC}" && -f "${CONFIG_SRC}" ]]; then
     cp "${CONFIG_SRC}" "${MNT_BOOT}/config.txt"
 else
     cat > "${MNT_BOOT}/config.txt" <<'EOF'

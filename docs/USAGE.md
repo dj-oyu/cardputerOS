@@ -69,6 +69,8 @@ tool call), and すべて許可 (allow all tools for this request). Read-only
 allows the model to see source and diffs but prevents edits and test runs.
 Approval prompts use y to proceed and n to stop the remaining work.
 The next request defaults to read-only.
+In kernels with the [Web](#web) app Sora can read public web pages for a request, in every mode. Sites that the request does not name
+are asked about each time, also with すべて許可, because an address tells its site something.
 In chat or Home, **Ctrl+O** opens the linked file and **Ctrl+K** shows its czgit
 actions. With no linked file these keys open the corresponding app.
 **Enter** with nothing typed plays the TinyGL sketch Sora has just finished, moving and full screen; Esc returns. **F5** (Fn+5) does the same, on Home too.
@@ -192,6 +194,56 @@ cat /sd/apps/data/v3dbench/result.txt
 ```
 
 Files `*.app` in `/sd/apps` belong to an older app format that is gone; delete them.
+
+### Web
+
+In kernels built with `--web` ([how](modules/web.md)). Shows web pages and pages on the card (`/sd/...`).
+Scripts and modules run if the kernel also has the JavaScript engine (`--oxide`). They can draw on a canvas, in 2D, with WebGL 1 and with a part of WebGL 2 (at most 512x512 pixels, scaled to the canvas).
+Many large sites use more of a browser than there is: they are shown, but their buttons may do nothing.
+
+| Key | Does |
+|---|---|
+| **G** | type an address (`example.com` is taken as https, an address by number as http) |
+| **Left / Right** | choose the previous / next link (its address is on the bottom line), field or button |
+| **Enter** | open the link, press the button, type in the field; in a one-line field: send the form |
+| **Tab / Shift + Tab** | next / previous field |
+| **Up / Down**, **Space**, PgUp / PgDn, Home / End | scroll |
+| **J / L** | move left / right what is wider than the screen: a table or code in a box first, then the page |
+| **I** | load all pictures of the page (40 at a time); those in sight and on the next screen come by themselves, icon fonts too |
+| **S** | save the page: as Markdown (the main text or all of it) or as JPEG (the whole page or what is shown) |
+| **A** | ask ZClaw about the page (kernels with ZClaw): type a question, or nothing for a summary |
+| **H** | hide the boxes that float over the page (headers, dialogs), or show them again |
+| **R** | load the page again, asking the server whether what is kept still holds |
+| **Esc** | in a field: leave it; stop loading; else the page before, and from the first page out of the app |
+
+A blue bar under a box or at the lower edge of the screen shows that there is more beside it. **L** moves the box of which most is in sight (or that with the chosen link) until its end, and then the page;
+**J** goes the same way back. The horizontal wheel of a mouse does the same. A link or field you choose comes into sight by itself. Where a page itself hides what is beside the screen, there is nothing to move to.
+
+Pages embedded in a page (videos, maps, cards) are shown as a box with the name of their site. Choose it like a link; Enter opens what is in it as a page of its own, and Esc comes back.
+Notices and bars that a page fixes to the lower edge of the screen are at the end of the page instead, where they cover nothing.
+
+While you type, all letters go to the field. Ctrl+J turns the Japanese input method on, if the kernel has it. A list opens with Enter; Up/Down change it directly.
+Before a password goes out unencrypted, and before a form is sent a second time (R, Esc), the app asks. Files cannot be sent.
+
+Saved pages go to `/sd/web`, named after the title; nothing is written over. For a JPEG of the whole page its pictures are loaded first (40 at most); it is 320 pixels wide, from the left edge of the page, and at most 65,500 high.
+In the shell, `web markdown [main] [FILE]` and `web jpeg [view] [FILE]` save the page that is open in the app.
+`web read ADDRESS [links]` prints the main text of a page without opening the app, with its scripts run but without your cookies; `links` keeps the addresses of links. It does not work while the app is open.
+
+**A** sends the main text of the page, without pictures and addresses of links, together with your question to the inference server you have chosen in Settings. It first shows which server that is and how much text goes there;
+of a long page only the first 48 KB (`web.ask_kb`). Think of that on pages that only you can see. The answer comes in ZClaw's chat, and the questions after it can go on about the page until `/clear`. The page itself is not written to the history.
+
+Files of pages are kept in memory and in `/sd/system/web/cache` (24 MB at most) as long as their servers allow, separately for each site.
+Cookies and what pages store are kept in `/sd/system/web`, as plain text. `web cookies` lists the sites, `web forget [SITE]` deletes the cookies, storage and kept files of a site, or of all.
+Setting `web.cookies`: 0 none, 1 until the app is closed, 2 (default) also on the card. It counts from the next start of the app.
+Dates and numbers on pages follow the time zone of Settings and are written in English or Japanese. Pages cannot use the clipboard, notifications or the camera.
+
+Where a site forbids code made from text (`Content-Security-Policy` without `'unsafe-eval'`), `eval()` and the like fail as in other browsers. The rest of such a policy is not obeyed yet.
+A script that computes for 10 s without a pause is stopped; the page stays. If its scripts fail and leave an empty page, it is shown without them. Settings: `web.scripts=0` (none), `web.script_seconds` (1-60),
+`web.script_mb` (their memory, default 64).
+
+With a mouse: click a link or button, turn the wheel, back and forward buttons. `web ADDRESS` in the shell opens a page. Pages are shown in the built-in bitmap font,
+or in a font that you put on the card: copy a `.ttf` or `.otf` with Japanese (for example BIZ UDGothic from Google Fonts) to `/sd/system/fonts/` and open the app again. It is used for
+letters too; less text fits on the screen, but all kanji can be read. With several fonts there, `font.cjk` names the one to use.
 
 ### Shader Lab
 
@@ -1749,7 +1801,7 @@ Most useful commands (all of them: `help`):
 | Settings | `set KEY VALUE`, `get KEY`, `cfg list` / `cfg get` / `cfg set` / `cfg unset` |
 | USB & updates | `usb` / `usb drive` (SD card as a USB drive, Ctrl+C stops) / `usb stop`, `update status`, `update check`, `update apply [FILE]`, `update rollback`; online: `update online`, `update fetch [--apply]`, `pkg [list\|install ID\|remove ID\|upgrade]` |
 | USB host, wired LAN, mouse, keyboard | `lsusb [-v]`, `usbhost` (status) / `usbhost check` / `usbhost start` / `usbhost stop`, `ifconfig` (`eth0`), `hid [-v]` (USB keyboards and mice; `-v`: the report layout and the last report), `mouse` (cursor and the last movement; `mouse click`, `mouse move DX DY [STEPS MS]`... drive it without one), `kbd` (keyboards: USB layout, lock keys; `kbd log on` logs every key) |
-| System | `version`, `uname -a`, `uptime`, `free`, `ps` (`ps -p`: processes), `top`, `dmesg`, `hwinfo`, `vchiq [status|init|peek|open FOURCC]` (VideoCore channel), `mmal [version|probe|try NAME|pair A B FLAGS|post NAME DIR IDX|act NAME DIR IDX VERB|dbgact|dbgtun|svc HEX|req VER MIN|status|close]` (MMAL control plane over VCHIQ - the isp is not registered in the current firmware build and GPU tunnels are not answered there, so `probe` reports exactly what happened and exits non-zero until they work), `sdinfo`, `battery`, `power`, `cores`, `date`, `lcd`, `kbd`, `app list` / `app <id>` / `app quit <id>`, `elf` (apps from `/sd/apps`: `elf info FILE`, `elf scan`, `elf run ID`, `elf kill ID`), `panic` (the last crash; `panic reboot S`), `reboot`, `poweroff` |
+| System | `version`, `uname -a`, `uptime`, `free`, `ps` (`ps -p`: processes), `top`, `dmesg`, `hwinfo`, `vchiq [status|init|peek|open FOURCC]` (VideoCore channel), `mmal [version|probe|try NAME|pair A B FLAGS|post NAME DIR IDX|act NAME DIR IDX VERB|dbgact|dbgtun|svc HEX|req VER MIN|status|close]` (MMAL control plane over VCHIQ - the isp is not registered in the current firmware build and GPU tunnels are not answered there, so `probe` reports exactly what happened and exits non-zero until they work), `sdinfo`, `battery`, `power`, `cores`, `sched bench` (what switching and locks cost), `date`, `lcd`, `kbd`, `app list` / `app <id>` / `app quit <id>`, `elf` (apps from `/sd/apps`: `elf info FILE`, `elf scan`, `elf run ID`, `elf kill ID`), `panic` (the last crash; `panic reboot S`), `reboot`, `poweroff` |
 | Camera, motion sensor | `camera` (info), `camera snap [FILE] [WxH] [gray] [Nfps]`, `camera stream [N] [WxH] [gray] [Nfps]`; `imu` (info), `imu read`, `imu watch [ms]` (Ctrl+C stops) |
 | Infrared | `ir` (state), `ir recv [-r] [SECONDS]` (show what a remote control sends; `-r`: the durations), `ir send PROTOCOL ADDR CMD [N]`, `ir send FILE.ir [BUTTON [N]]` (no button: list them), `ir ac BRAND on\|off MODE TEMP FAN` (air conditioner, `ir ac daikin on cool 26 auto`), `ir test` (send and receive the reflection) |
 | Jobs | `cmd &`, `jobs [-l]`, `fg [%n]`, `bg [%n]`, `kill %n`, `wait [%n]`, `disown [%n]`, `nohup cmd &`, `logs %n\|PID` (what a background job printed, last 16 KiB) |
@@ -1894,7 +1946,7 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `display.brightness` | 60 | backlight 0–100 |
 | `power.dim_s` | 20 | seconds without input before the display dims |
 | `power.sleep_s` | 60 | seconds before the display turns off (any key wakes it and is not typed). While ZClaw works on a request, this holds for the dimmed display too |
-| `power.cores` | 4 | cores that heavy computations (camera pictures, shrinking the HDMI desktop) may use, 1 to 4. One with the `powersave` policy or at 10 % battery and below, two when the chip is at 75 °C or hotter. A change takes effect within a minute; `cores` shows the state, `cores bench` the speed |
+| `power.cores` | 4 | cores that heavy computations (Web pages, apps from the card, camera pictures, shrinking the HDMI desktop) may use, 1 to 4. One with the `powersave` policy or at 10 % battery and below, two when the chip is at 75 °C or hotter. A change takes effect within a minute; `cores` shows the state, `cores bench` the speed. With 1, `Worker`s of scripts wait until there are more again; compiling TypeScript takes a core all the same |
 | `audio.volume` | 50 | speaker / headphone volume 0–100 |
 | `wifi.enabled` | 1 | WiFi radio on at boot (powers down after 120 s idle without a saved network) |
 | `wifi.autoconnect` | 1 | join known networks automatically |
@@ -1924,6 +1976,19 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `ui.status_rssi` | 0 | show the WiFi signal in dBm next to the bars in the status bar (Settings > Display > *WiFi signal in dBm*) |
 | `ui.status_volts` | 0 | show the battery voltage next to the percentage in the status bar (Settings > Display > *Battery voltage*) |
 | `usb.console` | 0 | USB serial console for a PC on at boot (USB switch on Slave, right USB-C port) |
+| `web.memory_mb` | 256 | memory the [Web](#web) app's renderer may use, 8-320 MB |
+| `web.card_font` | 1 | 0: the [Web](#web) app draws with the built-in font even if there is a Japanese font on the card |
+| `web.scripts` | 1 | 0: the [Web](#web) app runs no scripts of pages |
+| `web.script_seconds` | 10 | how long such a script may compute without a pause, 1-60 |
+| `web.script_mb` | 64 | memory for them, 4-128 MB |
+| `web.script_core` | 1 | they compute on a processor core of their own while one is free; 0: always on the one of the system |
+| `web.render_core` | 1 | the same for laying out and drawing the page |
+| `web.images` | 1 | pictures near what the [Web](#web) app shows: 1 come by themselves, 0 only with the key I (less data) |
+| `web.ask_kb` | 48 | how much text of a page the key A of the [Web](#web) app sends, 4-192 KB |
+| `web.fonts` | 1 | fonts of pages in the [Web](#web) app: 0 none, 1 icons only, 2 all (slower, wider text) |
+| `web.profile` | 0 | 1: the log says where the time of a page's scripts goes |
+| `web.cache` | 2 | what the [Web](#web) app keeps of pages: 0 nothing, 1 while it is open, 2 also on the card |
+| `web.cookies` | 2 | cookies of the [Web](#web) app: 0 none, 1 until it closes, 2 also on the card |
 | `yomi.model` | (empty) | path of the reading model for `yomi` and the kernel's users; empty: `/sd/system/models/chibi-yomi-int4.gguf`, then `/sd/apps/data/chimera/chibi-yomi-int4.gguf` |
 | `tts.model` | (empty) | path of the voice model for `say`; empty: `/sd/system/models/chibi-tts-int4.gguf` |
 | `tts.voice` | (empty) | the voice of `say`: `yamato` or `mio`; empty: the model's first |
@@ -1950,7 +2015,7 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `font.vector` | 1 | smooth TrueType text on HDMI (DejaVu fonts in `/sd/system/fonts`); 0 = enlarged pixel fonts |
 | `mouse.speed` | 5 | how fast the mouse arrow moves, 1 (slow) to 10 (fast) |
 | `input.ext_layout` | 0 | layout of USB keyboards: 0 = automatic (Japanese when the keyboard says so or one of its Japanese keys is pressed, else US), 1 = US, 2 = Japanese (JIS); Settings > Keyboard > *USB keyboard layout* |
-| `font.cjk` | (empty) | a Japanese/Chinese/Korean `.ttf`/`.otf` you copied to `/sd/system/fonts` (by default the first non-DejaVu font there) |
+| `font.cjk` | (empty) | a Japanese/Chinese/Korean `.ttf`/`.otf` you copied to `/sd/system/fonts` (by default the first non-DejaVu font there); for the HDMI desktop, and for all text in the [Web](#web) app |
 | `font.cache_kb` | 2048 | memory for rendered glyphs |
 | `mmal.fourcc` | unset | hex VCHIQ service name for the MMAL client; leave it unset for the standard lowercase `'mmal'`. Set it only if a firmware build registers a differently-named MMAL service |
 | `mmal.version` / `mmal.min_version` | unset | ask for another MMAL protocol revision on OPEN (diagnostics; measured here: versions 15, 14 and 12 all answer the same way). Leave them unset unless investigating a firmware variant |

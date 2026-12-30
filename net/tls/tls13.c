@@ -316,10 +316,10 @@ static int hs_append(tls13_t *t, const u8 *p, size_t n)
  * bytes stay valid until the next hs_append. */
 static int hs_get(tls13_t *t, msg_t *m)
 {
-    const u8 *p = t->hs + t->hspos;
     size_t have = t->hslen - t->hspos;
     if (have < 4)
         return 0;
+    const u8 *p = t->hs + t->hspos;
     size_t len = (size_t)p[1] << 16 | (size_t)p[2] << 8 | p[3];
     if (len > (p[0] == T13_CERTIFICATE && !t->established ? MAX_CERT_MESSAGE : MAX_MESSAGE))
         return fail(t, T13_AL_ILLEGAL_PARAMETER, "a handshake message is too large");

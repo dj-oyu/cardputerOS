@@ -1,0 +1,24 @@
+<!doctype html><meta charset=utf-8><title>Animation frames</title><script src=../kit.js></script><body><p id=p>0</p>
+<script>
+kit.run(async () => {
+    const p = document.querySelector("#p"), busy = ms => { const end = performance.now() + ms; while (performance.now() < end); };
+    const frames = (n, work) => new Promise(done => {
+        const at = [];
+        const turn = t => { at.push(t); busy(work); p.textContent = at.length; at.length < n ? requestAnimationFrame(turn) : done(at); };
+        requestAnimationFrame(turn);
+    });
+    // A screen shows at most 60 to 240 pictures a second; this one 60.
+    for (const work of [0, 8]) {
+        const at = await frames(20, work), ms = (at.at(-1) - at[0]) / 19;
+        console.log(`frames with ${work} ms of work: one in ${ms.toFixed(1)} ms`);
+        kit.ok(`in order, ${work} ms`, at.every((t, i) => !i || t > at[i - 1]));
+        kit.ok(`not without a pause, ${work} ms`, ms >= 4 && ms >= work);
+    }
+    let ran = "";
+    cancelAnimationFrame(requestAnimationFrame(() => { ran += "x"; }));
+    requestAnimationFrame(() => { ran += "a"; requestAnimationFrame(() => { ran += "c"; }); });
+    requestAnimationFrame(() => { ran += "b"; });
+    await kit.until("all ran", () => ran.length >= 3);
+    kit.is("those of one frame before the next, none that was cancelled", ran, "abc");
+});
+</script>

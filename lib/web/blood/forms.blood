@@ -1,0 +1,1485 @@
+/// Form controls: what is in them, where the caret is, what a form sends. Painting them is blood-browser's work: it
+/// shows `Images.editors` in place of the attribute `value`, and the state bits of a node. The app (lib/web/forms.c) and
+/// the scripts of a page (lib/web/forms.js) ask for the same operations, so a form works without scripts too.
+namespace czweb
+
+// Numbers shared with lib/web/web.h and forms.js. `a` is a control unless it says otherwise.
+const FORM_INFO: u32 = 32      // the K_* of a with the I_* bits; its type
+const FORM_VALUE: u32 = 33     // 1: changed since the page came; the value
+const FORM_PUT: u32 = 34       // s becomes the value; b: 1 as if typed, 2 a (a form: all in it) as the page had it
+const FORM_CHECK: u32 = 35     // a box or a radio button: b 1 on, 0 off
+const FORM_PICK: u32 = 36      // a <select>: option b (-1 none); c: 0 only this one, 1 it too, 2 not it
+const FORM_OPTIONS: u32 = 37   // a <select>: "NODE CHOSEN DISABLED LABEL", one a line
+const FORM_FOCUS: u32 = 38     // on a (-1: nowhere); b: 1 by a pointer. Who lost it; bits: 1 its text was changed meanwhile, 2 the page's styles look at it
+const FORM_STATE: u32 = 39     // who has it (-1); "INFO X Y H", the caret on the page
+const FORM_SELECT: u32 = 40    // selects from b to c (UTF-16)
+const FORM_SELECTED: u32 = 41  // "FROM TO"
+const FORM_EDIT: u32 = 42      // b: E_*, + 256 to select on the way; s: what E_INSERT puts there. 1 changed, 2 only the caret moved
+const FORM_POINT: u32 = 43     // the caret, or the knob of a slider, to b, c on the page
+const FORM_RELATED: u32 = 44   // b: R_*
+const FORM_ELEMENTS: u32 = 45  // of the form a
+const FORM_DATA: u32 = 46      // of the form a, sent by b; c: D_*
+const FORM_VALID: u32 = 47     // V_* of a and what to say, b = 2: both in the text; b = 1: s is a message of the page
+
+priv const K_NONE: u32 = 0
+priv const K_TEXT: u32 = 1
+priv const K_AREA: u32 = 2
+priv const K_BOX: u32 = 3
+priv const K_RADIO: u32 = 4
+priv const K_SELECT: u32 = 5
+priv const K_SUBMIT: u32 = 6
+priv const K_RESET: u32 = 7
+priv const K_BUTTON: u32 = 8
+priv const K_HIDDEN: u32 = 9
+priv const K_FILE: u32 = 10
+priv const K_RANGE: u32 = 11
+priv const K_DATE: u32 = 12    // and times and colours: no text to edit in place
+priv const K_FORM: u32 = 13
+priv const K_LINK: u32 = 14    // and everything else that takes the focus
+
+priv const I_CHECKED: u32 = 0x100
+priv const I_DISABLED: u32 = 0x200
+priv const I_READONLY: u32 = 0x400
+priv const I_MULTIPLE: u32 = 0x800
+priv const I_FOCUS: u32 = 0x1000
+priv const I_PASSWORD: u32 = 0x2000
+
+priv const E_INSERT: u32 = 0
+priv const E_BACK: u32 = 1
+priv const E_DELETE: u32 = 2
+priv const E_LEFT: u32 = 3
+priv const E_RIGHT: u32 = 4
+priv const E_HOME: u32 = 5
+priv const E_END: u32 = 6
+priv const E_UP: u32 = 7
+priv const E_DOWN: u32 = 8
+priv const E_ALL: u32 = 9
+priv const E_STEP_UP: u32 = 10   // the next option, radio button or number
+priv const E_STEP_DOWN: u32 = 11
+
+priv const R_FORM: u32 = 0       // its form
+priv const R_CONTROL: u32 = 1    // what a press on a does something to: itself, or what the label around it is for
+priv const R_DEFAULT: u32 = 2    // the button that Enter in a field of the form a presses; -1 none is needed, -2 nothing happens
+priv const R_NEXT: u32 = 3       // the next one for Tab after a (-1: from the start)
+priv const R_BEFORE: u32 = 4
+priv const R_LABELLED: u32 = 5   // what the label a is for
+
+priv const D_REQUEST: u32 = 1    // "GET|POST", the address, the type, then the body; else name=value&..., escaped
+priv const D_GIVEN: u32 = 2      // s has name=value&... to send
+priv const D_CHECKED: u32 = 4    // not if something in it is wrong: -5, and "NODE MESSAGE"
+
+priv const V_MISSING: u32 = 1
+priv const V_TYPE: u32 = 2
+priv const V_PATTERN: u32 = 4    // only forms.js can tell
+priv const V_LONG: u32 = 8
+priv const V_SHORT: u32 = 16
+priv const V_LOW: u32 = 32
+priv const V_HIGH: u32 = 64
+priv const V_STEP: u32 = 128
+priv const V_BAD: u32 = 256
+priv const V_CUSTOM: u32 = 512
+priv const V_NEVER: u32 = 1024   // it is not checked at all
+
+const TOO_LONG: i32 = -4
+const INVALID: i32 = -5
+/// Of one control, and of what a form sends.
+priv const MAX_VALUE: u64 = 1_048_576
+/// A line of a text longer than this is broken here, so that no key takes long.
+priv const MAX_LINE: u64 = 8_000
+
+priv struct Fields {
+    /// What scripts or the user put into text fields; without an entry the page's own text counts.
+    values: Map<u32, str> = Map.new()
+    /// Changed by the user: only then is a text too short or too long.
+    typed: Set<u32> = Set.new()
+    messages: Map<u32, str> = Map.new()
+    /// From where to where a text is selected, in bytes; the caret is at the second.
+    marks: Map<u32, (u64, u64)> = Map.new()
+    /// The first byte shown of a text longer than its field.
+    from: Map<u32, u64> = Map.new()
+    focus: base.NodeId = base.NO_NODE
+    /// Its text when it got the focus.
+    before: str = ""
+    caret: base.Rect = base.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    /// What is selected, on the page.
+    lit: Vec<base.Rect> = []
+    /// The page's style sheets have ":focus" or ":checked": 0 unknown, 1 no, 2 yes.
+    looks: u32 = 0
+}
+
+// ---- what a node is ----
+priv fn named(d: dom.Document, n: base.NodeId, name: str) -> str {
+    if d.atoms.find(name) is .Some(a) { if d.attr(n, a) is .Some(v) { return base.own(v) } }
+    ""
+}
+priv fn has_named(d: dom.Document, n: base.NodeId, name: str) -> bool {
+    if d.atoms.find(name) is .Some(a) { return d.has_attr(n, a) }
+    false
+}
+
+/// The type of an <input>, one that is known.
+priv fn input_type(d: dom.Document, n: base.NodeId) -> str {
+    let t = lower(attr(d, n, base.atom.TYPE))
+    match t {
+        "search" | "email" | "url" | "tel" | "number" | "password" | "checkbox" | "radio" | "submit" | "reset" | "button" | "hidden" | "file" |
+            "image" | "range" | "color" | "date" | "time" | "month" | "week" | "datetime-local" => t
+        _ => "text"
+    }
+}
+
+priv fn type_name(d: dom.Document, n: base.NodeId) -> str {
+    if d.is_element(n, base.atom.INPUT) { return input_type(d, n) }
+    if d.is_element(n, base.atom.BUTTON) {
+        let t = lower(attr(d, n, base.atom.TYPE))
+        return if t == "reset" || t == "button" { t } else { "submit" }
+    }
+    if d.is_element(n, base.atom.TEXTAREA) { return "textarea" }
+    if d.is_element(n, base.atom.SELECT) { return if d.has_attr(n, base.atom.MULTIPLE) { "select-multiple" } else { "select-one" } }
+    ""
+}
+
+priv fn kind_of(d: dom.Document, n: base.NodeId) -> u32 {
+    if n.is_none() || !(d.at(n).kind is .Element) { return K_NONE }
+    if d.is_element(n, base.atom.TEXTAREA) { return K_AREA }
+    if d.is_element(n, base.atom.SELECT) { return K_SELECT }
+    if d.is_element(n, base.atom.FORM) { return K_FORM }
+    if d.is_element(n, base.atom.BUTTON) || d.is_element(n, base.atom.INPUT) {
+        return match type_name(d, n) {
+            "checkbox" => K_BOX
+            "radio" => K_RADIO
+            "submit" | "image" => K_SUBMIT
+            "reset" => K_RESET
+            "button" => K_BUTTON
+            "hidden" => K_HIDDEN
+            "file" => K_FILE
+            "range" => K_RANGE
+            "color" | "date" | "time" | "month" | "week" | "datetime-local" => K_DATE
+            _ => K_TEXT
+        }
+    }
+    K_NONE
+}
+
+/// A control that a user can do something with.
+priv fn is_control(d: dom.Document, n: base.NodeId) -> bool {
+    let k = kind_of(d, n)
+    k != K_NONE && k != K_FORM && k != K_HIDDEN && !css.disabled(d, n)
+}
+
+priv fn is_text(k: u32) -> bool { k == K_TEXT || k == K_AREA }
+
+priv fn tab_index(d: dom.Document, n: base.NodeId) -> i64 {
+    if d.attr(n, base.atom.TABINDEX) is .Some(v) { return std.num.parse_i64(v.trim()) ?? 0 }
+    0
+}
+
+priv fn takes_focus(p: Page, n: base.NodeId) -> bool {
+    if n.is_none() || !(p.doc.at(n).kind is .Element) { return false }
+    if n.ix >= p.tree.of_node.len() || p.tree.of_node[n.ix] == layout.NONE { return false }
+    if !p.doc.is_inclusive_ancestor(p.doc.root, n) { return false }
+    let k = kind_of(p.doc, n)
+    if k != K_NONE && k != K_FORM { return k != K_HIDDEN && !css.disabled(p.doc, n) }
+    is_link(p.doc, n) || p.doc.has_attr(n, base.atom.TABINDEX) || p.doc.is_element(n, base.atom.SUMMARY)
+}
+
+priv fn info_of(p: Page, n: base.NodeId) -> u32 {
+    let k = kind_of(p.doc, n)
+    let out = k
+    if p.doc.is_element(n, base.atom.OPTION) && chosen_flag(p.doc, n) { out |= I_CHECKED }
+    if takes_focus(p, n) { out |= I_FOCUS; if k == K_NONE { out |= K_LINK } }
+    if k == K_NONE || k == K_FORM { return out }
+    if (k == K_BOX || k == K_RADIO) && is_on(p.doc, n) { out |= I_CHECKED }
+    if css.disabled(p.doc, n) { out |= I_DISABLED }
+    if p.doc.has_attr(n, base.atom.READONLY) { out |= I_READONLY }
+    if p.doc.has_attr(n, base.atom.MULTIPLE) { out |= I_MULTIPLE }
+    if k == K_TEXT && input_type(p.doc, n) == "password" { out |= I_PASSWORD }
+    out
+}
+
+/// Scripts can make documents of any size: others get the CPU now and then.
+priv fn breathe(mut k: u64) needs { Host } {
+    k += 1
+    if k % 128 == 0 { let _ = Host.rest() }
+}
+
+priv fn owner_of(d: dom.Document, n: base.NodeId) -> base.NodeId {
+    let root = d.root_of(n)
+    if d.atoms.find("form") is .Some(a) {
+        if d.attr(n, a) is .Some(id) {
+            if d.atoms.find(id) is .Some(x) {
+                let f = d.by_id(root, x)
+                if f.is_some() && d.is_element(f, base.atom.FORM) { return f }
+            }
+            return base.NO_NODE
+        }
+    }
+    if d.parser_forms.lookup(n.ix) is .Some(f) { return f }
+    let at = d.at(n).parent
+    while at.is_some() {
+        if d.is_element(at, base.atom.FORM) { return at }
+        at = d.at(at).parent
+    }
+    base.NO_NODE
+}
+
+/// The controls of a form in the order of the page; `listed`: and what else its `elements` have.
+priv fn controls_of(d: dom.Document, form: base.NodeId, listed: bool = false) -> Vec<base.NodeId> needs { Host } {
+    let out: Vec<base.NodeId> = []
+    let top = d.root_of(form)
+    let output = d.atoms.find("output") ?? base.atom.FIELDSET
+    let k: u64 = 0
+    let n = top
+    while n.is_some() {
+        let kind = kind_of(d, n)
+        if kind != K_NONE && kind != K_FORM || listed && (d.is_element(n, base.atom.FIELDSET) || d.is_element(n, output)) {
+            breathe(mut k)
+            if owner_of(d, n) == form { out.push(n) }
+        }
+        n = d.next_in(n, top)
+    }
+    out
+}
+
+/// What the label is for.
+priv fn labelled(d: dom.Document, label: base.NodeId) -> base.NodeId {
+    if d.attr(label, base.atom.FOR) is .Some(id) {
+        if d.atoms.find(id) is .Some(x) {
+            let n = d.by_id(d.root_of(label), x)
+            if n.is_some() { let k = kind_of(d, n); if k != K_NONE && k != K_FORM && k != K_HIDDEN { return n } }
+        }
+        return base.NO_NODE
+    }
+    let n = d.next_in(label, label)
+    while n.is_some() {
+        let k = kind_of(d, n)
+        if k != K_NONE && k != K_FORM && k != K_HIDDEN { return n }
+        n = d.next_in(n, label)
+    }
+    base.NO_NODE
+}
+
+/// A control, or the one of the label around n; a link on the way is none of ours.
+priv fn pressed_at(d: dom.Document, n: base.NodeId) -> base.NodeId {
+    let at = n
+    while at.is_some() {
+        if is_link(d, at) { return base.NO_NODE }
+        let k = kind_of(d, at)
+        if k != K_NONE && k != K_FORM { return if css.disabled(d, at) { base.NO_NODE } else { at } }
+        if d.is_element(at, base.atom.LABEL) {
+            let to = labelled(d, at)
+            return if to.is_some() && !css.disabled(d, to) { to } else { base.NO_NODE }
+        }
+        at = d.at(at).parent
+    }
+    base.NO_NODE
+}
+
+// ---- values ----
+priv fn one_line(s: str) -> str { if s.contains("\n") || s.contains("\r") { s.replace("\r", "").replace("\n", "") } else { s.clone() } }
+priv fn unix(s: str) -> str { if s.contains("\r") { s.replace("\r\n", "\n").replace("\r", "\n") } else { s.clone() } }
+
+priv fn number_of(s: str) -> Option<f64> {
+    // As HTML writes numbers: no "+1", "1.", " 1", "inf" or "0x1".
+    let b: [u8] = s
+    if b.len() == 0 || b.len() > 100 { return .None }
+    let digits = false
+    for i in 0..b.len() {
+        let c = b[i]
+        if c >= '0' && c <= '9' { digits = true; continue }
+        let e = i > 0 && (b[i - 1] == 'e' || b[i - 1] == 'E')
+        let more = i + 1 < b.len()
+        let ok = c == '-' && (i == 0 || e) && more || c == '+' && e && more || (c == 'e' || c == 'E') && digits && more ||
+            c == '.' && more && b[i + 1] >= '0' && b[i + 1] <= '9'
+        if !ok { return .None }
+    }
+    if !digits { return .None }
+    let v = std.num.parse_f64(s) catch { _ => return .None }
+    if v.is_finite() { .Some(v) } else { .None }
+}
+
+priv fn number_in(d: dom.Document, n: base.NodeId, name: str) -> Option<f64> { number_of(named(d, n, name)) }
+
+priv fn two(s: str, at: u64, lo: u64, hi: u64) -> bool {
+    if s.len() < at + 2 || !s.is_char_boundary(at) || !s.is_char_boundary(at + 2) { return false }
+    let v = std.num.parse_u64(s[at..at + 2]) ?? 99
+    v >= lo && v <= hi
+}
+priv fn is_month(s: str) -> bool {
+    s.len() == 7 && std.bytes.is_ascii(std.bytes.of_str(s)) && (std.num.parse_u64(s[..4]) ?? 0) > 0 && s.byte(4) == '-' && two(s, 5, 1, 12)
+}
+priv fn is_day(s: str) -> bool {
+    if s.len() != 10 || !std.bytes.is_ascii(std.bytes.of_str(s)) || !is_month(s[..7]) || s.byte(7) != '-' || !two(s, 8, 1, 31) { return false }
+    let y = std.num.parse_u64(s[..4]) ?? 0
+    let m = std.num.parse_u64(s[5..7]) ?? 0
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+    (std.num.parse_u64(s[8..10]) ?? 99) <= (match m { 2 => if leap { 29 } else { 28 }, 4 | 6 | 9 | 11 => 30, _ => 31 })
+}
+priv fn is_time(s: str) -> bool {
+    if !std.bytes.is_ascii(std.bytes.of_str(s)) || !(s.len() == 5 || s.len() == 8) { return false }
+    two(s, 0, 0, 23) && s.byte(2) == ':' && two(s, 3, 0, 59) && (s.len() == 5 || s.byte(5) == ':' && two(s, 6, 0, 59))
+}
+priv fn is_colour(s: str) -> bool {
+    if s.len() != 7 || s.byte(0) != '#' { return false }
+    for c in std.bytes.of_str(s)[1..] { if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return false } }
+    true
+}
+
+/// "Value sanitization": what a type makes of a text.
+priv fn clean(d: dom.Document, n: base.NodeId, t: str, v: str) -> str {
+    match t {
+        "number" => { let s = v.trim(); if number_of(s).is_some() { s } else { "" } }
+        "range" => {
+            let lo = number_in(d, n, "min") ?? 0.0
+            let hi = number_in(d, n, "max") ?? 100.0
+            let x = number_of(v) ?? (if hi < lo { lo } else { lo + (hi - lo) / 2.0 })
+            if x > hi { x = hi }
+            if x < lo { x = lo }
+            let step = number_in(d, n, "step") ?? 1.0
+            if step > 0.0 && lower(named(d, n, "step")) != "any" {
+                x = lo + ((x - lo) / step + 0.5).floor() * step
+                if x > hi { x -= step }
+                if x < lo { x = lo }
+            }
+            plain_number(x)
+        }
+        "color" => { let s = lower(v.trim()); if is_colour(s) { s } else { "#000000" } }
+        "date" => if is_day(v) { v.clone() } else { "" }
+        "month" => if is_month(v) { v.clone() } else { "" }
+        "time" => if is_time(v) { v.clone() } else { "" }
+        "week" => if v.len() == 8 && v.is_char_boundary(4) && v.is_char_boundary(6) && v[4..6] == "-W" && two(v, 6, 1, 53) && (std.num.parse_u64(v[..4]) ?? 0) > 0 { v.clone() } else { "" }
+        "datetime-local" => {
+            let ok = v.len() >= 16 && v.is_char_boundary(10) && v.is_char_boundary(11) && is_day(v[..10]) && (v.byte(10) == 'T' || v.byte(10) == ' ') && is_time(v[11..])
+            if ok { "${v[..10]}T${v[11..]}" } else { "" }
+        }
+        "email" | "url" => one_line(v).trim()
+        "text" | "search" | "tel" | "password" => one_line(v)
+        _ => v.clone()
+    }
+}
+
+priv fn plain_number(x: f64) -> str {
+    let whole = x.floor()
+    if whole == x && x > -1.0e15 && x < 1.0e15 { let i = x.to_i64(); return "$i" }
+    // Steps like 0.1 leave 0.30000000000000004.
+    let r = (x * 1.0e10 + 0.5).floor() / 1.0e10
+    "$r"
+}
+
+/// The text in a field as the user sees it: a number can be half typed.
+priv fn raw_value(p: Page, n: base.NodeId) -> str {
+    if p.fields.values.get_view(n.ix) is .Some(v) { return base.own(v) }
+    let k = kind_of(p.doc, n)
+    if k == K_AREA { return unix(p.doc.text_content(n)) }
+    let own: str = if p.doc.attr(n, base.atom.VALUE) is .Some(v) { base.own(v) } else { "" }
+    if k == K_TEXT || k == K_DATE || k == K_RANGE { return clean(p.doc, n, input_type(p.doc, n), own) }
+    own
+}
+
+priv fn option_value(d: dom.Document, n: base.NodeId) -> str {
+    if d.attr(n, base.atom.VALUE) is .Some(v) { return base.own(v) }
+    squeeze(d.text_content(n))
+}
+
+/// White space as one blank each, none at the ends.
+priv fn squeeze(s: str) -> str {
+    let out = ""
+    let gap = false
+    let from: u64 = 0
+    let b: [u8] = s
+    for i in 0..=b.len() {
+        let blank = i == b.len() || b[i] == ' ' || b[i] == '\n' || b[i] == '\t' || b[i] == '\r' || b[i] == 12
+        if !blank { if gap { from = i; gap = false } ; continue }
+        if !gap && i > from { if !out.is_empty() { out.push(" ") }; out.push(s[from..i]) }
+        gap = true
+        from = i + 1
+    }
+    out
+}
+
+priv fn value_of(p: Page, n: base.NodeId) -> str {
+    match kind_of(p.doc, n) {
+        1 => clean(p.doc, n, input_type(p.doc, n), raw_value(p, n))
+        2 => raw_value(p, n)
+        3 | 4 => if p.doc.attr(n, base.atom.VALUE) is .Some(v) { base.own(v) } else { "on" }
+        5 => {
+            for o in options_of(p.doc, n) { if o.chosen { return option_value(p.doc, o.n) } }
+            ""
+        }
+        10 => ""
+        11 | 12 => clean(p.doc, n, input_type(p.doc, n), raw_value(p, n))
+        _ => if p.doc.attr(n, base.atom.VALUE) is .Some(v) { base.own(v) } else { "" }
+    }
+}
+
+/// Puts what is in a field where the painter looks for it.
+priv fn show_value(mut p: Page, n: base.NodeId) {
+    if p.fields.values.get_view(n.ix) is .Some(v) {
+        let text = base.own(v)
+        if input_type(p.doc, n) == "password" && kind_of(p.doc, n) == K_TEXT { text = dots(text) }
+        p.images.editors.insert(n.ix, move text)
+    } else { let _ = p.images.editors.remove(n.ix) }
+}
+
+priv fn dots(s: str) -> str {
+    let out = ""
+    for _ in s.chars() { out.push("•") }
+    out
+}
+
+priv fn put_value(mut p: Page, n: base.NodeId, v: str, typed: bool) {
+    p.fields.values.insert(n.ix, base.own(v))
+    if typed { let _ = p.fields.typed.insert(n.ix) } else { let _ = p.fields.typed.remove(n.ix) }
+    show_value(mut p, n)
+}
+
+// ---- boxes, radio buttons and choices ----
+priv fn is_on(d: dom.Document, n: base.NodeId) -> bool {
+    let f = d.at(n).flags
+    if f & dom.F_CHECKED_DIRTY != 0 { return f & dom.F_CHECKED != 0 }
+    d.has_attr(n, base.atom.CHECKED)
+}
+
+/// Do the page's own styles look at the state of a control? Finding out what that changes takes the style engine.
+priv fn sheets_look(mut p: Page) -> bool {
+    if p.fields.looks == 0 {
+        p.fields.looks = 1
+        let look = false
+        for url in p.sheets.keys_view() { if p.sheets.get_view(url) is .Some(t) { if t.contains(":checked") || t.contains(":focus") { look = true; break } } }
+        let n = p.doc.root
+        while n.is_some() && !look {
+            if p.doc.is_element(n, base.atom.STYLE) { let t = p.doc.text_content(n); look = t.contains(":checked") || t.contains(":focus") }
+            n = p.doc.next_in(n, p.doc.root)
+        }
+        if look { p.fields.looks = 2 }
+    }
+    p.fields.looks == 2
+}
+
+priv fn mark_state(mut p: Page, n: base.NodeId, on: u32, off: u32) {
+    let old = p.doc.nodes[n.ix].flags
+    let new = (old & ~off) | on
+    if new == old { return }
+    p.doc.nodes[n.ix].flags = new
+    let seen = dom.F_CHECKED | dom.F_FOCUS
+    if (old ^ new) & (seen | dom.F_CHECKED_DIRTY) != 0 && sheets_look(mut p) {
+        p.doc.log_mutations = true
+        p.doc.note_state(n)
+    }
+}
+
+priv fn set_on(mut p: Page, n: base.NodeId, on: bool) needs { Host } {
+    mark_state(mut p, n, dom.F_CHECKED_DIRTY | (if on { dom.F_CHECKED } else { 0 }), if on { 0 } else { dom.F_CHECKED })
+    if on && kind_of(p.doc, n) == K_RADIO {
+        for m in radio_group(p.doc, n) {
+            if m != n && is_on(p.doc, m) { mark_state(mut p, m, dom.F_CHECKED_DIRTY, dom.F_CHECKED) }
+        }
+    }
+}
+
+priv fn radio_group(d: dom.Document, n: base.NodeId) -> Vec<base.NodeId> needs { Host } {
+    let out: Vec<base.NodeId> = []
+    let name = named(d, n, "name")
+    if name.is_empty() { return [n] }
+    let form = owner_of(d, n)
+    let top = d.root_of(n)
+    let k: u64 = 0
+    let m = top
+    while m.is_some() {
+        if d.is_element(m, base.atom.INPUT) && kind_of(d, m) == K_RADIO {
+            breathe(mut k)
+            if d.attr(m, base.atom.NAME) is .Some(x) && x == name && owner_of(d, m) == form { out.push(m) }
+        }
+        m = d.next_in(m, top)
+    }
+    out
+}
+
+@derive(Copy)
+priv struct Choice { n: base.NodeId, chosen: bool }
+
+priv fn chosen_flag(d: dom.Document, n: base.NodeId) -> bool {
+    let f = d.at(n).flags
+    if f & dom.F_CHECKED_DIRTY != 0 { return f & dom.F_CHECKED != 0 }
+    d.has_attr(n, base.atom.SELECTED)
+}
+
+/// The options of a <select>, chosen as the painter shows it: of several the last; else the first that is not disabled.
+priv fn options_of(d: dom.Document, select: base.NodeId) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    let many = d.has_attr(select, base.atom.MULTIPLE)
+    let last: u64 = 0
+    let any = false
+    let first: Option<u64> = .None
+    let n = d.next_in(select, select)
+    while n.is_some() {
+        if d.is_element(n, base.atom.OPTION) {
+            let c = chosen_flag(d, n)
+            if c && !many && any { out[last].chosen = false }
+            if c { last = out.len(); any = true }
+            if first.is_none() && !css.disabled(d, n) { first = .Some(out.len()) }
+            out.push(Choice { n, chosen: c })
+        }
+        n = d.next_in(n, select)
+    }
+    let list = many || (std.num.parse_u64(attr(d, select, base.atom.SIZE)) ?? 1) > 1
+    if !any && !list && d.at(select).flags & dom.F_CHECKED_DIRTY == 0 { if first is .Some(i) { out[i].chosen = true } }
+    out
+}
+
+/// Options have come into `parent`: one of a kind that brings its choice takes it from the others.
+priv fn settle_options(mut p: Page, parent: base.NodeId) {
+    let s = if p.doc.is_element(parent, base.atom.OPTGROUP) { p.doc.at(parent).parent } else { parent }
+    if s.is_none() || !p.doc.is_element(s, base.atom.SELECT) || p.doc.has_attr(s, base.atom.MULTIPLE) { return }
+    for o in options_of(p.doc, s) {
+        if !o.chosen && chosen_flag(p.doc, o.n) { mark_state(mut p, o.n, dom.F_CHECKED_DIRTY, dom.F_CHECKED) }
+    }
+}
+
+priv fn pick(mut p: Page, select: base.NodeId, which: i64, how: u32) -> bool {
+    let changed = false
+    let i: i64 = 0
+    let all = options_of(p.doc, select)
+    for o in all {
+        let on = if i == which { how != 2 } else if how == 0 || !p.doc.has_attr(select, base.atom.MULTIPLE) && how == 1 { false } else { o.chosen }
+        if on != o.chosen { changed = true }
+        mark_state(mut p, o.n, dom.F_CHECKED_DIRTY | (if on { dom.F_CHECKED } else { 0 }), if on { 0 } else { dom.F_CHECKED })
+        i += 1
+    }
+    let none = which < 0 || which >= all.len().to_i64()
+    mark_state(mut p, select, if none { dom.F_CHECKED_DIRTY } else { 0 }, if none { 0 } else { dom.F_CHECKED_DIRTY })
+    changed
+}
+
+/// As the page had it.
+priv fn reset(mut p: Page, n: base.NodeId) {
+    let _ = p.fields.values.remove(n.ix)
+    let _ = p.fields.typed.remove(n.ix)
+    let _ = p.fields.marks.remove(n.ix)
+    let _ = p.fields.from.remove(n.ix)
+    show_value(mut p, n)
+    let k = kind_of(p.doc, n)
+    if k == K_BOX || k == K_RADIO { mark_state(mut p, n, 0, dom.F_CHECKED | dom.F_CHECKED_DIRTY) }
+    if k == K_SELECT {
+        for o in options_of(p.doc, n) { mark_state(mut p, o.n, 0, dom.F_CHECKED | dom.F_CHECKED_DIRTY) }
+        mark_state(mut p, n, 0, dom.F_CHECKED_DIRTY)
+    }
+}
+
+/// A copy of a tree has the values of the original.
+priv fn copy_values(mut p: Page, from: base.NodeId, to: base.NodeId) {
+    if p.fields.values.is_empty() { return }
+    let a = from
+    let b = to
+    while a.is_some() && b.is_some() {
+        if p.fields.values.lookup(a.ix) is .Some(v) { p.fields.values.insert(b.ix, move v); show_value(mut p, b) }
+        a = p.doc.next_in(a, from)
+        b = p.doc.next_in(b, to)
+    }
+}
+
+// ---- where the text of a field is ----
+priv struct Area { r: base.Rect, line: f32, letters: f32, right: bool, center: bool, style: u32 }
+
+priv fn query_of(t: css.TextStyle) -> fonts.Query { fonts.Query { families: t.families.clone(), weight: t.weight, slant: t.slant, stretch: t.stretch } }
+
+/// As the painter has it (paint_control): inside of the padding, or of the usual frame.
+priv fn area_of(p: Page, mut db: fonts.FontDb, n: base.NodeId) -> Option<Area> {
+    if n.ix >= p.tree.of_node.len() { return .None }
+    let b = p.tree.of_node[n.ix]
+    if b == layout.NONE { return .None }
+    let r = p.tree.page_rect(b)
+    let ix = p.tree.boxes[b].style
+    if ix >= p.styles.pool.len() { return .None }
+    let k = kind_of(p.doc, n)
+    let ls = p.styles.pool[ix].text
+    let framed = ix < p.styles.resolved.len() && (p.styles.resolved[ix].author_frame || p.styles.resolved[ix].styled_frame)
+    let e = p.tree.boxes[b].border
+    let d = p.tree.boxes[b].padding
+    let x0 = r.x + e.l + d.l; let y0 = r.y + e.t + d.t
+    let x1 = r.x + r.w - e.r - d.r; let y1 = r.y + r.h - e.b - d.b
+    if k == K_TEXT && !p.styles.pool[ix].appearance_none && !framed {
+        x0 = (r.x + 0.5).floor() + 4.0; y0 = (r.y + 0.5).floor() + 3.0
+        x1 = (r.x + r.w + 0.5).floor() - 4.0; y1 = (r.y + r.h + 0.5).floor() - 3.0
+    }
+    let t: view css.TextStyle = p.styles.texts[ls]
+    let face = db.select_language(query_of(t), 32, t.lang)
+    let m = db.metrics(face, t.size)
+    let letters = m.ascent.round() + m.descent.round()
+    let line = if k == K_AREA { paint.editor_size(mut db, t, "", 1.0, false).h } else { letters }
+    let right = t.direction is .Rtl || t.align is .Right
+    .Some(Area { r: base.Rect { x: x0, y: y0, w: std.num.max(x1 - x0, 1.0), h: std.num.max(y1 - y0, 1.0) }, line: std.num.max(line, 1.0), letters,
+                 right, center: t.align is .Center, style: ls })
+}
+
+priv fn width_of(p: Page, mut db: fonts.FontDb, style: u32, text: str) -> f32 {
+    if text.is_empty() { return 0.0 }
+    let t: view css.TextStyle = p.styles.texts[style]
+    let rtl = t.direction is .Rtl
+    let s = layout.label_case(t, text)
+    let w: f32 = 0.0
+    let o = fonts.ShapeOptions { size: t.size, rtl, letter_spacing: t.letter_spacing, word_spacing: t.word_spacing, lang: t.lang.clone() }
+    for x in db.label_spans(query_of(t), t.lang, s, rtl) {
+        o.rtl = x.rtl
+        w += db.shape(s[x.start..x.end], x.face, o).width
+    }
+    w
+}
+
+priv fn before(s: str, at: u64) -> u64 { if at == 0 { 0 } else { s.floor_char_boundary(at - 1) } }
+priv fn after(s: str, at: u64) -> u64 { if at >= s.len() { s.len() } else { at + (std.text.decode_char(s, at)).len } }
+priv fn cut_at(s: str, at: u64) -> u64 { s.floor_char_boundary(std.num.min(at, s.len())) }
+
+/// The rows of a text without newlines: where each ends. They break after blanks, before ideographs, else where they must.
+priv fn rows_of(p: Page, mut db: fonts.FontDb, style: u32, line: str, width: f32) -> Vec<u64> {
+    let ends: Vec<u64> = []
+    if line.len() < 400 { if width_of(p, mut db, style, line) <= width { return [line.len()] } }
+    let may = fonts.line_breaks(line)
+    let t: view css.TextStyle = p.styles.texts[style]
+    let adv: Vec<f32> = std.Vec.filled(line.len() + 1, 0.0)
+    let o = fonts.ShapeOptions { size: t.size, letter_spacing: t.letter_spacing, word_spacing: t.word_spacing, lang: t.lang.clone() }
+    for x in db.label_spans(query_of(t), t.lang, line, false) {
+        o.rtl = x.rtl
+        for g in db.shape(line[x.start..x.end], x.face, o).glyphs { adv[x.start + g.cluster.to_u64()] += g.advance }
+    }
+    let start: u64 = 0
+    let last: u64 = 0           // the last place to break in this row
+    let x: f32 = 0.0
+    let since: f32 = 0.0        // the width from there
+    let at: u64 = 0
+    while at < line.len() {
+        if at > start && may[at] != 0 { last = at; since = 0.0 }
+        let w = adv[at]
+        if x + w > width && at > start && line.byte(at) != ' ' {
+            if last > start { ends.push(last); start = last; x = since } else { ends.push(at); start = at; x = 0.0; since = 0.0 }
+        }
+        x += w
+        since += w
+        at = after(line, at)
+    }
+    ends.push(line.len())
+    ends
+}
+
+/// The end of the line that `at` is in, at most MAX_LINE from `from`.
+priv fn line_end(s: str, from: u64) -> u64 {
+    let end = s.find_from("\n", from) ?? s.len()
+    if end - from > MAX_LINE { s.floor_char_boundary(from + MAX_LINE) } else { end }
+}
+priv fn line_start(s: str, at: u64) -> u64 {
+    let from: u64 = 0
+    if std.bytes.rfind_byte(std.bytes.of_str(s[..at]), '\n') is .Some(i) { from = i + 1 }
+    // Long lines are cut into pieces from their start.
+    loop {
+        let end = line_end(s, from)
+        if at <= end || end == from { return from }
+        if s.byte(end) == '\n' { return from }
+        from = end
+    }
+}
+
+/// The rows around a place: starts of up to `up` rows before the one with `at`, and that one, last.
+priv fn rows_until(p: Page, mut db: fonts.FontDb, a: Area, s: str, at: u64, up: u64) -> Vec<u64> {
+    let back: Vec<u64> = []             // from the last to the first
+    let from = line_start(s, at)
+    let first = true
+    loop {
+        let end = line_end(s, from)
+        let starts: Vec<u64> = [from]
+        for e in rows_of(p, mut db, a.style, s[from..end], a.r.w) { if from + e < end { starts.push(from + e) } }
+        let i = starts.len()
+        while i > 0 {
+            i -= 1
+            if first && starts[i] > at { continue }
+            back.push(starts[i])
+            if back.len() > up { break }
+        }
+        first = false
+        if back.len() > up || from == 0 { break }
+        from = line_start(s, if s.byte(from - 1) == '\n' { from - 1 } else { before(s, from) })
+    }
+    let out: Vec<u64> = []
+    let i = back.len()
+    while i > 0 { i -= 1; out.push(back[i]) }
+    out
+}
+
+/// Up to `count` rows from the start of one: (start, end) of each.
+priv fn rows_from(p: Page, mut db: fonts.FontDb, a: Area, s: str, top: u64, count: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from = top
+    loop {
+        let end = line_end(s, from)
+        let at = from
+        for e in rows_of(p, mut db, a.style, s[from..end], a.r.w) {
+            if from + e == end || from + e > at { out.push((at, from + e)); at = from + e }
+            if out.len() >= count { return out }
+        }
+        if end >= s.len() { break }
+        from = if s.byte(end) == '\n' { end + 1 } else { end }
+    }
+    out
+}
+
+priv fn mark_of(p: Page, n: base.NodeId, s: str) -> (u64, u64) {
+    let m = p.fields.marks.lookup(n.ix) ?? (s.len(), s.len())
+    (cut_at(s, m.0), cut_at(s, m.1))
+}
+
+/// Where a row of text starts in its field.
+priv fn row_x(a: Area, w: f32) -> f32 {
+    if a.center { a.r.x + (a.r.w - w) / 2.0 } else if a.right { a.r.x + a.r.w - w } else { a.r.x }
+}
+
+/// Before every picture: the part of the edited text that fits, its caret and what is selected.
+priv fn show_field(mut p: Page, mut db: fonts.FontDb) {
+    p.fields.lit = []
+    p.fields.caret = base.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let n = p.fields.focus
+    if n.is_none() || !takes_focus(p, n) { return }
+    let k = kind_of(p.doc, n)
+    if !is_text(k) { return }
+    let .Some(a) = area_of(p, mut db, n) else { return }
+    let s = raw_value(p, n)
+    let m = mark_of(p, n, s)
+    let lo = std.num.min(m.0, m.1)
+    let hi = std.num.max(m.0, m.1)
+    let cur = m.1
+    if k == K_AREA {
+        let fit = std.num.max((a.r.h / a.line).to_u64(), 1)
+        let top = cut_at(s, p.fields.from.lookup(n.ix) ?? 0)
+        let near = rows_until(p, mut db, a, s, cur, fit - 1)
+        let own = near[near.len() - 1]
+        if own < top { top = own } else if near[0] > top { top = near[0] } else if !near.contains(top) { top = near[0] }
+        p.fields.from.insert(n.ix, top)
+        let shown = ""
+        let y = a.r.y
+        let i: u64 = 0
+        for (from, to) in rows_from(p, mut db, a, s, top, fit + 1) {
+            if i > 0 { shown.push("\n") }
+            shown.push(s[from..to])
+            let x0 = row_x(a, width_of(p, mut db, a.style, s[from..to]))
+            if from == own {
+                p.fields.caret = base.Rect { x: x0 + width_of(p, mut db, a.style, s[from..cur]), y: y + ((a.line - a.letters) / 2.0).floor(), w: 1.0, h: a.letters }
+            }
+            if lo < hi && lo <= to && hi > from {
+                let u = width_of(p, mut db, a.style, s[from..std.num.max(lo, from)])
+                let v = width_of(p, mut db, a.style, s[from..std.num.min(hi, to)]) + (if hi > to { 4.0 } else { 0.0 })
+                p.fields.lit.push(base.Rect { x: x0 + u, y, w: v - u, h: a.line })
+            }
+            y += a.line
+            i += 1
+        }
+        if shown.is_empty() && !s.is_empty() { shown = " " }
+        p.images.editors.insert(n.ix, move shown)
+        return
+    }
+    // One line. The dots of a password take 3 bytes each.
+    let hidden = input_type(p.doc, n) == "password"
+    let text = if hidden { dots(s) } else { s.clone() }
+    let at = if hidden { chars_in(s[..cur]) * 3 } else { cur }
+    let room = a.r.w - 2.0
+    let from = cut_at(text, p.fields.from.lookup(n.ix) ?? 0)
+    if from > at { from = at; for _ in 0..4 { from = before(text, from) } }
+    from = std.num.max(from, first_fit(p, mut db, a.style, text, at, room))
+    from = std.num.min(from, first_fit(p, mut db, a.style, text, text.len(), room))
+    p.fields.from.insert(n.ix, from)
+    let end = cut_at(text, from + 400)
+    if a.right || a.center { while end > at && width_of(p, mut db, a.style, text[from..end]) > room { end = before(text, end) } }
+    let x0 = row_x(a, width_of(p, mut db, a.style, text[from..end]))
+    let y = a.r.y + ((a.r.h - a.letters) / 2.0).floor()
+    p.fields.caret = base.Rect { x: x0 + width_of(p, mut db, a.style, text[from..std.num.max(at, from)]), y, w: 1.0, h: a.letters }
+    if lo < hi {
+        let u = if hidden { chars_in(s[..lo]) * 3 } else { lo }
+        let v = if hidden { chars_in(s[..hi]) * 3 } else { hi }
+        u = std.num.min(std.num.max(u, from), end)
+        v = std.num.min(std.num.max(v, from), end)
+        let x = width_of(p, mut db, a.style, text[from..u])
+        p.fields.lit.push(base.Rect { x: x0 + x, y, w: std.num.min(width_of(p, mut db, a.style, text[from..v]) - x, a.r.w - x), h: a.letters })
+    }
+    p.images.editors.insert(n.ix, base.own(text[from..end]))
+}
+
+priv fn chars_in(s: str) -> u64 {
+    let k: u64 = 0
+    for _ in s.chars() { k += 1 }
+    k
+}
+
+/// The first place from which the text up to `end` fits into `room`.
+priv fn first_fit(p: Page, mut db: fonts.FontDb, style: u32, s: str, end: u64, room: f32) -> u64 {
+    let lo = cut_at(s, end - std.num.min(end, 400))
+    let hi = end
+    while lo < hi {
+        let mid = s.floor_char_boundary((lo + hi) / 2)
+        if width_of(p, mut db, style, s[mid..end]) <= room { hi = mid } else { lo = after(s, mid) }
+    }
+    std.num.min(hi, end)
+}
+
+/// The caret and the selection, over the painted page.
+priv fn draw_caret(p: Page, mut bm: raster.Bitmap, view: base.Rect) {
+    for r in p.fields.lit { tint(mut bm, r, view, 0, 110, 230, 90) }
+    if p.fields.caret.h > 0.0 { tint(mut bm, p.fields.caret, view, 20, 90, 220, 255) }
+}
+
+priv fn tint(mut bm: raster.Bitmap, r: base.Rect, view: base.Rect, red: u32, green: u32, blue: u32, a: u32) {
+    let x0 = std.num.max(r.x - view.x, 0.0).to_u32()
+    let y0 = std.num.max(r.y - view.y, 0.0).to_u32()
+    let x1 = std.num.min(std.num.max(r.x + r.w - view.x, 0.0).to_u32(), bm.w)
+    let y1 = std.num.min(std.num.max(r.y + r.h - view.y, 0.0).to_u32(), bm.h)
+    let y = y0
+    while y < y1 {
+        let x = x0
+        while x < x1 {
+            let i = (y.to_u64() * bm.w.to_u64() + x.to_u64()) * 4
+            bm.px[i] = ((bm.px[i].to_u32() * (255 - a) + red * a) / 255).to_u8()
+            bm.px[i + 1] = ((bm.px[i + 1].to_u32() * (255 - a) + green * a) / 255).to_u8()
+            bm.px[i + 2] = ((bm.px[i + 2].to_u32() * (255 - a) + blue * a) / 255).to_u8()
+            x += 1
+        }
+        y += 1
+    }
+}
+
+// ---- the focus ----
+/// Answers whether the text of the one that had it was changed.
+priv fn give_focus(mut p: Page, n: base.NodeId, pointer: bool) -> bool {
+    let old = p.fields.focus
+    let changed = false
+    if old.is_some() {
+        let k = kind_of(p.doc, old)
+        changed = is_text(k) && p.fields.typed.contains(old.ix) && raw_value(p, old) != p.fields.before
+        if old != n {
+            mark_state(mut p, old, 0, dom.F_FOCUS | dom.F_NO_RING)
+            if k == K_TEXT { let _ = p.fields.from.remove(old.ix) }
+            if is_text(k) { show_value(mut p, old) }
+        }
+    }
+    if n.is_some() {
+        p.fields.before = raw_value(p, n)
+        if old != n { mark_state(mut p, n, dom.F_FOCUS | (if pointer { dom.F_NO_RING } else { 0 }), 0) }
+    }
+    p.fields.focus = n
+    changed
+}
+
+/// For Tab: positive tabindex first, then the order of the page. A group of radio buttons counts once.
+priv fn neighbour(p: Page, from: base.NodeId, back: bool) -> base.NodeId needs { Host } {
+    let first: Vec<(i64, base.NodeId)> = []
+    let rest: Vec<base.NodeId> = []
+    let groups: Map<str, base.NodeId> = Map.new()
+    let k: u64 = 0
+    let n = p.doc.root
+    while n.is_some() {
+        if takes_focus(p, n) {
+            breathe(mut k)
+            let t = tab_index(p.doc, n)
+            let name = if kind_of(p.doc, n) == K_RADIO { named(p.doc, n, "name") } else { "" }
+            if !name.is_empty() {
+                let form = owner_of(p.doc, n).ix
+                let key = "$form $name"
+                if groups.lookup(key) is .Some(m) {
+                    if n == from || m != from && is_on(p.doc, n) {
+                        for i in 0..rest.len() { if rest[i] == m { rest[i] = n } }
+                        groups.insert(move key, n)
+                    }
+                    n = p.doc.next_in(n, p.doc.root)
+                    continue
+                }
+                groups.insert(move key, n)
+            }
+            if t > 0 { first.push((t, n)) } else if t == 0 || n == from { rest.push(n) }
+        }
+        n = p.doc.next_in(n, p.doc.root)
+    }
+    let all: Vec<base.NodeId> = []
+    let taken: u64 = 0
+    while taken < first.len() && taken < 1000 {
+        let best: u64 = 0
+        for i in 0..first.len() { if first[i].0 < first[best].0 { best = i } }
+        all.push(first[best].1)
+        first[best].0 = std.i64.MAX
+        taken += 1
+    }
+    all.append_copy(rest)
+    if all.is_empty() { return base.NO_NODE }
+    for i in 0..all.len() {
+        if all[i] == from {
+            if back { return if i == 0 { base.NO_NODE } else { all[i - 1] } }
+            return if i + 1 == all.len() { base.NO_NODE } else { all[i + 1] }
+        }
+    }
+    if from.is_none() { return if back { all[all.len() - 1] } else { all[0] } }
+    // Something that takes no focus itself: what comes after it.
+    let hit = base.NO_NODE
+    for x in all {
+        if p.doc.precedes(from, x) { if !back { return x } } else { hit = x }
+    }
+    if back { hit } else { base.NO_NODE }
+}
+
+// ---- editing ----
+priv fn units(s: str) -> u64 {
+    let k: u64 = 0
+    for c in s.chars() { k += if c > 0xffff { 2 } else { 1 } }
+    k
+}
+/// The byte at a number of UTF-16 units.
+priv fn byte_at(s: str, want: u64) -> u64 {
+    let k: u64 = 0
+    let at: u64 = 0
+    while at < s.len() && k < want {
+        let c = std.text.decode_char(s, at)
+        k += if c.c > 0xffff { 2 } else { 1 }
+        at += c.len
+    }
+    at
+}
+
+priv fn max_length(d: dom.Document, n: base.NodeId) -> Option<u64> {
+    if type_name(d, n) == "number" { return .None }
+    let v = named(d, n, "maxlength")
+    if v.is_empty() { return .None }
+    (try std.num.parse_u64(v.trim())).ok()
+}
+
+/// 1: the text is another one, 2: only the caret moved, 0: neither.
+priv fn edit(mut p: Page, mut db: fonts.FontDb, n: base.NodeId, what: u32, keep: bool, put: str) -> i32 {
+    let k = kind_of(p.doc, n)
+    if !is_text(k) { return REFUSED }
+    let s = raw_value(p, n)
+    let m = mark_of(p, n, s)
+    let lo = std.num.min(m.0, m.1)
+    let hi = std.num.max(m.0, m.1)
+    if what == E_INSERT || what == E_BACK || what == E_DELETE {
+        if p.doc.has_attr(n, base.atom.READONLY) || css.disabled(p.doc, n) { return 0 }
+        let new = ""
+        if what == E_INSERT {
+            new = if k == K_AREA { unix(put) } else { one_line(put) }
+            if k == K_TEXT && input_type(p.doc, n) == "number" {
+                let only = std.bytes.Bytes.new()
+                for c in std.bytes.of_str(new) { if c >= '0' && c <= '9' || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E' { only.push_byte(c) } }
+                new = only.into_str_lossy()
+            }
+            if max_length(p.doc, n) is .Some(max) {
+                let there = units(s) - units(s[lo..hi])
+                let room = if max > there { max - there } else { 0 }
+                let end = byte_at(new, room)
+                if units(new[..end]) > room { end = before(new, end) }
+                new = base.own(new[..end])
+            }
+            if new.is_empty() && lo == hi { return 0 }
+        } else if lo == hi {
+            if what == E_BACK { lo = before(s, lo) } else { hi = after(s, hi) }
+            if lo == hi { return 0 }
+        }
+        if s.len() - (hi - lo) + new.len() > MAX_VALUE { return TOO_LONG }
+        let at = lo + new.len()
+        put_value(mut p, n, "${s[..lo]}$new${s[hi..]}", true)
+        p.fields.marks.insert(n.ix, (at, at))
+        return 1
+    }
+    let to = m.1
+    if what == E_LEFT { to = if lo != hi && !keep { lo } else { before(s, to) } }
+    else if what == E_RIGHT { to = if lo != hi && !keep { hi } else { after(s, to) } }
+    else if what == E_ALL { p.fields.marks.insert(n.ix, (0, s.len())); return if lo == 0 && hi == s.len() { 0 } else { 2 } }
+    else if what == E_HOME || what == E_END || what == E_UP || what == E_DOWN {
+        if k == K_TEXT { to = if what == E_HOME || what == E_UP { 0 } else { s.len() } }
+        else if area_of(p, mut db, n) is .Some(a) {
+            let rows = rows_until(p, mut db, a, s, to, 1)
+            let own = rows[rows.len() - 1]
+            if what == E_HOME { to = own }
+            else if what == E_END { to = row_end(s, rows_from(p, mut db, a, s, own, 1)[0]) }
+            else {
+                let x = width_of(p, mut db, a.style, s[own..to])
+                if what == E_UP { to = if rows.len() < 2 { 0 } else { let row = rows_from(p, mut db, a, s, rows[0], 1)[0]; place_in(p, mut db, a, s, row, x) } }
+                else { let next = rows_from(p, mut db, a, s, own, 2); to = if next.len() < 2 { s.len() } else { place_in(p, mut db, a, s, next[1], x) } }
+            }
+        }
+    } else { return REFUSED }
+    let new = (if keep { m.0 } else { to }, to)
+    p.fields.marks.insert(n.ix, new)
+    if new == m { 0 } else { 2 }
+}
+
+/// Before the blank a row wraps at.
+priv fn row_end(s: str, row: (u64, u64)) -> u64 {
+    if row.1 > row.0 && row.1 < s.len() && s.byte(row.1) != '\n' { before(s, row.1) } else { row.1 }
+}
+
+/// The place in a row nearest to x.
+priv fn place_in(p: Page, mut db: fonts.FontDb, a: Area, s: str, row: (u64, u64), x: f32) -> u64 {
+    let lo = row.0
+    let hi = row_end(s, row)
+    while lo < hi {
+        let mid = s.floor_char_boundary((lo + hi) / 2)
+        if mid < lo { mid = lo }
+        let next = after(s, mid)
+        let u = width_of(p, mut db, a.style, s[row.0..mid])
+        let v = width_of(p, mut db, a.style, s[row.0..next])
+        if x < (u + v) / 2.0 { hi = mid } else { lo = next }
+    }
+    std.num.min(lo, row_end(s, row))
+}
+
+/// The caret to a point of the page.
+priv fn point(mut p: Page, mut db: fonts.FontDb, n: base.NodeId, x: f32, y: f32) {
+    let k = kind_of(p.doc, n)
+    if k == K_RANGE && !p.doc.has_attr(n, base.atom.READONLY) && takes_focus(p, n) {
+        let r = p.tree.page_rect(p.tree.of_node[n.ix])
+        let lo = number_in(p.doc, n, "min") ?? 0.0
+        let hi = number_in(p.doc, n, "max") ?? 100.0
+        let at = std.f64.clamp(((x - r.x - 8.0) / std.f32.max(r.w - 16.0, 1.0)).to_f64(), 0.0, 1.0)
+        let v = clean(p.doc, n, "range", plain_number(lo + (hi - lo) * at))
+        if v != value_of(p, n) { put_value(mut p, n, v, true) }
+        return
+    }
+    if !is_text(k) { return }
+    let .Some(a) = area_of(p, mut db, n) else { return }
+    let s = raw_value(p, n)
+    let to = s.len()
+    if k == K_AREA {
+        let top = cut_at(s, p.fields.from.lookup(n.ix) ?? 0)
+        let i = std.num.max((y - a.r.y) / a.line, 0.0).to_u64()
+        let rows = rows_from(p, mut db, a, s, top, std.num.min(i, 1000) + 1)
+        let row = rows[rows.len() - 1]
+        let left = row_x(a, width_of(p, mut db, a.style, s[row.0..row.1]))
+        if rows.len() > i { to = place_in(p, mut db, a, s, row, x - left) }
+    } else if input_type(p.doc, n) == "password" {
+        let all = dots(s)
+        let from = cut_at(all, p.fields.from.lookup(n.ix) ?? 0)
+        let i = place_in(p, mut db, a, all, (from, all.len()), x - a.r.x) / 3
+        to = 0
+        for _ in 0..i { to = after(s, to) }
+    } else {
+        let from = cut_at(s, p.fields.from.lookup(n.ix) ?? 0)
+        let row = (from, cut_at(s, from + 400))
+        let w = if a.right || a.center { width_of(p, mut db, a.style, s[row.0..row.1]) } else { 0.0 }
+        to = place_in(p, mut db, a, s, row, x - (if w < a.r.w { row_x(a, w) } else { a.r.x }))
+    }
+    p.fields.marks.insert(n.ix, (to, to))
+}
+
+/// Up and Down on what has no text: the next option, radio button or step. 1: another value.
+priv fn step(mut p: Page, n: base.NodeId, down: bool) -> i32 needs { Host } {
+    let k = kind_of(p.doc, n)
+    if css.disabled(p.doc, n) { return 0 }
+    if k == K_SELECT {
+        let all = options_of(p.doc, n)
+        let at: i64 = -1
+        for i in 0..all.len() { if all[i].chosen { at = i.to_i64() } }
+        let i = at
+        loop {
+            i += if down { 1 } else { -1 }
+            if i < 0 || i >= all.len().to_i64() { return 0 }
+            if !css.disabled(p.doc, all[i.to_u64()].n) { break }
+        }
+        return if pick(mut p, n, i, 0) { 1 } else { 0 }
+    }
+    if k == K_RADIO {
+        let all = radio_group(p.doc, n)
+        let at: u64 = 0
+        for i in 0..all.len() { if all[i] == n { at = i } }
+        for i in 1..all.len() {
+            let to = all[(if down { at + i } else { at + all.len() - i }) % all.len()]
+            if takes_focus(p, to) {
+                set_on(mut p, to, true)
+                let _ = give_focus(mut p, to, false)
+                return 1
+            }
+        }
+        return 0
+    }
+    if k != K_RANGE && !(k == K_TEXT && input_type(p.doc, n) == "number") { return REFUSED }
+    if p.doc.has_attr(n, base.atom.READONLY) { return 0 }
+    let by = number_in(p.doc, n, "step") ?? 1.0
+    if by <= 0.0 { by = 1.0 }
+    let old = value_of(p, n)
+    let from = number_in(p.doc, n, "min") ?? 0.0
+    let x = number_of(old) ?? 0.0
+    // To the next multiple of the step.
+    let q = (x - from) / by
+    let near = (q + 0.5).floor()
+    let on = (q - near) < 1.0e-9 && (near - q) < 1.0e-9
+    let to = from + by * (if on { near + (if down { -1.0 } else { 1.0 }) } else if down { q.floor() } else { q.floor() + 1.0 })
+    if number_in(p.doc, n, "min") is .Some(lo) && to < lo { if x <= lo && !old.is_empty() { return 0 }; to = lo }
+    if number_in(p.doc, n, "max") is .Some(hi) && to > hi { return 0 }
+    let new = clean(p.doc, n, input_type(p.doc, n), plain_number(to))
+    if new == old { return 0 }
+    put_value(mut p, n, new, true)
+    p.fields.marks.insert(n.ix, (new.len(), new.len()))
+    1
+}
+
+// ---- is it filled in as the page asks? ----
+priv fn problem(p: Page, n: base.NodeId) -> (u32, str) needs { Host } {
+    let d: view dom.Document = p.doc
+    let k = kind_of(d, n)
+    if k == K_NONE || k == K_FORM || k == K_HIDDEN || k == K_RESET || k == K_BUTTON || css.disabled(d, n) { return (V_NEVER, "") }
+    if d.has_attr(n, base.atom.READONLY) && k != K_SELECT { return (V_NEVER, "") }
+    let up = d.at(n).parent
+    while up.is_some() { if d.is_element(up, base.atom.DATALIST) { return (V_NEVER, "") }; up = d.at(up).parent }
+    let bad: u32 = 0
+    let why = ""
+    if p.fields.messages.get_view(n.ix) is .Some(m) { bad |= V_CUSTOM; why = base.own(m) }
+    let need = d.has_attr(n, base.atom.REQUIRED)
+    let v = value_of(p, n)
+    let t = type_name(d, n)
+    let say: str = ""
+    if k == K_BOX { if need && !is_on(d, n) { bad |= V_MISSING; say = "Please check this box." } }
+    else if k == K_RADIO {
+        let on = false
+        for m in radio_group(d, n) { if is_on(d, m) { on = true }; if d.has_attr(m, base.atom.REQUIRED) { need = true } }
+        if need && !on { bad |= V_MISSING; say = "Please select one of these." }
+    } else if k == K_SELECT { if need && v.is_empty() { bad |= V_MISSING; say = "Please select an item in the list." } }
+    else if k == K_FILE { if need { bad |= V_MISSING; say = "It needs a file, which this browser cannot send." } }
+    else if k != K_SUBMIT && k != K_RANGE {
+        if k == K_TEXT && v.is_empty() && !raw_value(p, n).is_empty() && t == "number" { bad |= V_BAD; say = "Please enter a number." }
+        else if need && v.is_empty() { bad |= V_MISSING; say = "Please fill in this field." }
+        if !v.is_empty() {
+            if t == "email" {
+                let parts: Vec<str> = if d.has_attr(n, base.atom.MULTIPLE) { v.split(",") } else { [v.clone()] }
+                for x in parts { if !dom.valid_mail(x.trim()) { bad |= V_TYPE; say = "Please enter an email address." } }
+            }
+            if t == "url" { if (try std.url.parse(v)).is_err() { bad |= V_TYPE; say = "Please enter a full address (https://...)." } }
+            if p.fields.typed.contains(n.ix) {
+                let size = units(v)
+                if (std.num.parse_u64(named(d, n, "minlength").trim()) ?? 0) > size { bad |= V_SHORT; let min = named(d, n, "minlength"); say = "Please enter at least $min characters." }
+                if max_length(d, n) is .Some(max) && size > max { bad |= V_LONG; say = "Please enter at most $max characters." }
+            }
+        }
+        if t == "number" {
+            if number_of(v) is .Some(x) {
+                let min = number_in(d, n, "min")
+                if min is .Some(lo) && x < lo { bad |= V_LOW; let s = named(d, n, "min"); say = "It must be at least $s." }
+                if number_in(d, n, "max") is .Some(hi) && x > hi { bad |= V_HIGH; let s = named(d, n, "max"); say = "It must be at most $s." }
+                if lower(named(d, n, "step")).trim() != "any" {
+                    let by = number_in(d, n, "step") ?? 1.0
+                    if by <= 0.0 { by = 1.0 }
+                    let from = min ?? (number_in(d, n, "value") ?? 0.0)
+                    let q = (x - from) / by
+                    let off = q - (q + 0.5).floor()
+                    if off > 1.0e-7 || off < -1.0e-7 { bad |= V_STEP; let s = plain_number(by); say = "It must go in steps of $s." }
+                }
+            }
+        } else if k == K_DATE && t != "color" && !v.is_empty() {
+            // These compare as texts.
+            let lo = clean(d, n, t, named(d, n, "min"))
+            let hi = clean(d, n, t, named(d, n, "max"))
+            if !lo.is_empty() && text_before(v, lo) { bad |= V_LOW; say = "It must be $lo or later." }
+            if !hi.is_empty() && text_before(hi, v) { bad |= V_HIGH; say = "It must be $hi or earlier." }
+        }
+    }
+    (bad, if why.is_empty() { say } else { why })
+}
+
+priv fn text_before(a: str, b: str) -> bool {
+    let i: u64 = 0
+    while i < a.len() && i < b.len() { if a.byte(i) != b.byte(i) { return a.byte(i) < b.byte(i) }; i += 1 }
+    a.len() < b.len()
+}
+
+// ---- what a form sends ----
+priv struct Entry { name: str, value: str, file: bool = false }
+
+priv fn crlf(s: str) -> str { unix(s).replace("\n", "\r\n") }
+
+/// "Constructing the entry list". The bool: there is a password in it.
+priv fn entries_of(p: Page, form: base.NodeId, by: base.NodeId) -> (Vec<Entry>, bool) needs { Host } {
+    let out: Vec<Entry> = []
+    let secret = false
+    for n in controls_of(p.doc, form) {
+        let k = kind_of(p.doc, n)
+        if css.disabled(p.doc, n) || k == K_RESET || k == K_BUTTON || (k == K_SUBMIT && n != by) { continue }
+        if (k == K_BOX || k == K_RADIO) && !is_on(p.doc, n) { continue }
+        let up = p.doc.at(n).parent
+        while up.is_some() && !p.doc.is_element(up, base.atom.DATALIST) { up = p.doc.at(up).parent }
+        if up.is_some() { continue }
+        let name = named(p.doc, n, "name")
+        if k == K_SUBMIT && type_name(p.doc, n) == "image" {
+            let dot = if name.is_empty() { "" } else { "." }
+            out.push(Entry { name: "$name${dot}x", value: "0" })
+            out.push(Entry { name: "$name${dot}y", value: "0" })
+            continue
+        }
+        if name.is_empty() { continue }
+        if k == K_SELECT {
+            for o in options_of(p.doc, n) {
+                if o.chosen && !css.disabled(p.doc, o.n) { out.push(Entry { name: name.clone(), value: option_value(p.doc, o.n) }) }
+            }
+            continue
+        }
+        if k == K_FILE { out.push(Entry { name, value: "", file: true }); continue }
+        let v = if k == K_HIDDEN && lower(name) == "_charset_" { "UTF-8" } else { value_of(p, n) }
+        if k == K_TEXT && input_type(p.doc, n) == "password" && !v.is_empty() { secret = true }
+        out.push(Entry { name, value: v })
+    }
+    (out, secret)
+}
+
+priv const HEX: [u8; 16] = b"0123456789ABCDEF"
+
+priv fn escape(mut out: std.bytes.Bytes, s: str) {
+    for c in std.bytes.of_str(s) {
+        if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '*' || c == '-' || c == '.' || c == '_' { out.push_byte(c) }
+        else if c == ' ' { out.push_byte('+') }
+        else { out.push_byte('%'); out.push_byte(HEX[(c >> 4).to_u64()]); out.push_byte(HEX[(c & 15).to_u64()]) }
+    }
+}
+
+priv fn unescape(s: str) -> str {
+    let plain = ""
+    std.url.decode_component(s.replace("+", " "), mut plain) catch { std.Malformed { .. } => { plain = s.clone() } }
+    plain
+}
+
+/// name=value&..., for the address, the body or forms.js; there a file is "name=&" with a "!" before it.
+priv fn encoded(list: Vec<Entry>, files: bool, lines: bool) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for e in list {
+        if out.len() > 0 { out.push_byte('&') }
+        if files && e.file { out.push_byte('!') }
+        if lines { escape(mut out, crlf(e.name)); out.push_byte('='); escape(mut out, crlf(e.value)) }
+        else { escape(mut out, e.name); out.push_byte('='); escape(mut out, e.value) }
+    }
+    out
+}
+
+priv fn given(s: str) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    if s.is_empty() { return out }
+    for part in s.split("&") {
+        let file = part.starts_with("!")
+        let x: view str = if file { part[1..] } else { part[..] }
+        let i = x.find("=") ?? x.len()
+        out.push(Entry { name: unescape(base.own(x[..i])), value: if i < x.len() { unescape(base.own(x[i + 1..])) } else { "" }, file })
+    }
+    out
+}
+
+priv fn in_quotes(s: str) -> str { crlf(s).replace("\r", "%0D").replace("\n", "%0A").replace("\"", "%22") }
+
+/// An attribute of the button counts before that of the form.
+priv fn said(d: dom.Document, form: base.NodeId, by: base.NodeId, own: str, name: str) -> str {
+    if by.is_some() && has_named(d, by, own) { return named(d, by, own) }
+    named(d, form, name)
+}
+
+/// "GET" or "POST", the address and the type of the body, a line each; then the body. "": nothing is sent.
+priv fn request_of(d: dom.Document, form: base.NodeId, by: base.NodeId, list: Vec<Entry>) -> Vec<u8> {
+    let method = lower(said(d, form, by, "formmethod", "method")).trim()
+    if method == "dialog" { return [] }
+    let to = said(d, form, by, "formaction", "action").trim()
+    let url = d.url.clone()
+    if !to.is_empty() { if resolve(d, to) is .Some(u) { url = move u } else { return [] } }
+    let post = method == "post" && (url.starts_with("http:") || url.starts_with("https:"))
+    let hash = url.find("#") ?? url.len()
+    let out = std.bytes.Bytes.new()
+    if !post {
+        let ask = url.find("?") ?? url.len()
+        out.push_str("GET\n")
+        out.push_str(url[..std.num.min(ask, hash)])
+        out.push_byte('?')
+        out.push_bytes(encoded(list, false, true))
+        out.push_str(url[hash..])
+        out.push_str("\n\n")
+        return out.into_vec()
+    }
+    let how = lower(said(d, form, by, "formenctype", "enctype")).trim()
+    out.push_str("POST\n")
+    out.push_str(url)
+    out.push_byte('\n')
+    if how == "text/plain" {
+        out.push_str("text/plain\n")
+        for e in list { out.push_str(crlf(e.name)); out.push_byte('='); out.push_str(crlf(e.value)); out.push_str("\r\n") }
+        return out.into_vec()
+    }
+    if how != "multipart/form-data" {
+        out.push_str("application/x-www-form-urlencoded\n")
+        out.push_bytes(encoded(list, false, true))
+        return out.into_vec()
+    }
+    let k: u64 = 0
+    let mark = ""
+    loop {
+        mark = "----CardputerWebForm$k"
+        let there = false
+        for e in list { if e.value.contains(mark) || e.name.contains(mark) { there = true; break } }
+        if !there { break }
+        k += 1
+    }
+    out.push_str("multipart/form-data; boundary=$mark\n")
+    for e in list {
+        out.push_str("--$mark\r\nContent-Disposition: form-data; name=\"")
+        out.push_str(in_quotes(e.name))
+        out.push_byte('"')
+        if e.file { out.push_str("; filename=\"\"\r\nContent-Type: application/octet-stream") }
+        out.push_str("\r\n\r\n")
+        out.push_str(crlf(e.value))
+        out.push_str("\r\n")
+    }
+    out.push_str("--$mark--\r\n")
+    out.into_vec()
+}
+
+priv fn answer_bytes(n: i32, b: [u8]) needs { Host } { let _ = Host.answer(n, b) }
+
+priv fn default_button(p: Page, form: base.NodeId) -> i32 needs { Host } {
+    let fields: u32 = 0
+    for n in controls_of(p.doc, form) {
+        let k = kind_of(p.doc, n)
+        if k == K_SUBMIT { return if css.disabled(p.doc, n) { -2 } else { id_of(n) } }
+        if k == K_TEXT || k == K_DATE { fields += 1 }
+    }
+    if fields > 1 { -2 } else { -1 }
+}
+
+priv fn novalidate(d: dom.Document, form: base.NodeId, by: base.NodeId) -> bool {
+    has_named(d, form, "novalidate") || by.is_some() && has_named(d, by, "formnovalidate")
+}
+
+/// One of the operations above. False: it is another one.
+priv fn form_call(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, arg: Vec<u32>, scr: Screen) -> bool needs { Host } {
+    let op = arg[0]
+    if op < FORM_INFO || op > FORM_VALID { return false }
+    let n = base.NodeId { ix: arg[1] }
+    let there = n.ix.to_u64() < p.doc.nodes.len()
+    if !there && !(op == FORM_FOCUS || op == FORM_STATE || op == FORM_RELATED && (arg[2] == R_NEXT || arg[2] == R_BEFORE)) { answer(REFUSED, ""); return true }
+    if !there { n = base.NO_NODE }
+    if arg[4].to_u64() > MAX_VALUE * 4 { answer(TOO_LONG, ""); return true }
+    let s = word(0, arg[4])
+    if !p.wants_cjk && !have_cjk { for x in std.bytes.of_str(s) { if x >= 0xE3 { p.wants_cjk = true; break } } }
+    if p.wants_cjk && !have_cjk && op == FORM_EDIT {
+        // The text shows without a new layout, so its font has to come now.
+        have_cjk = true
+        if fetch(LOAD_FONT, "") is .Some(font) { db.add_file("cjk", move font) }
+    }
+    let k = kind_of(p.doc, n)
+    if op == FORM_INFO {
+        answer(info_of(p, n).to_i32(), type_name(p.doc, n))
+    } else if op == FORM_VALUE {
+        answer(if p.fields.values.contains(n.ix) { 1 } else { 0 }, value_of(p, n))
+    } else if op == FORM_PUT {
+        if arg[2] == 2 {
+            if k == K_FORM { for m in controls_of(p.doc, n) { reset(mut p, m) } } else { reset(mut p, n) }
+            answer(0, "")
+            return true
+        }
+        if !(is_text(k) || k == K_DATE || k == K_RANGE) { answer(REFUSED, ""); return true }
+        if s.len() > MAX_VALUE { answer(TOO_LONG, ""); return true }
+        let v = if k == K_AREA { unix(s) } else { clean(p.doc, n, input_type(p.doc, n), s) }
+        let same = v == value_of(p, n)
+        put_value(mut p, n, v, arg[2] == 1)
+        if !same { p.fields.marks.insert(n.ix, (v.len(), v.len())) }
+        answer(if same { 0 } else { 1 }, "")
+    } else if op == FORM_CHECK {
+        if p.doc.is_element(n, base.atom.OPTION) {      // one without a <select>
+            mark_state(mut p, n, dom.F_CHECKED_DIRTY | (if arg[2] == 1 { dom.F_CHECKED } else { 0 }), if arg[2] == 1 { 0 } else { dom.F_CHECKED })
+            answer(0, "")
+            return true
+        }
+        if k != K_BOX && k != K_RADIO { answer(REFUSED, ""); return true }
+        set_on(mut p, n, arg[2] == 1)
+        answer(0, "")
+    } else if op == FORM_PICK {
+        if k != K_SELECT { answer(REFUSED, ""); return true }
+        answer(if pick(mut p, n, if arg[2] == 0xffffffff { -1 } else { arg[2].to_i64() }, arg[3]) { 1 } else { 0 }, "")
+    } else if op == FORM_OPTIONS {
+        let out = ""
+        if k == K_SELECT {
+            for o in options_of(p.doc, n) {
+                let ix = o.n.ix
+                let on = if o.chosen { "1" } else { "0" }
+                let off = if css.disabled(p.doc, o.n) { "1" } else { "0" }
+                let label = attr(p.doc, o.n, base.atom.LABEL)
+                if label.is_empty() { label = p.doc.text_content(o.n) }
+                let up = p.doc.at(o.n).parent
+                let group = if p.doc.is_element(up, base.atom.OPTGROUP) { attr(p.doc, up, base.atom.LABEL) } else { "" }
+                if !group.is_empty() { group.push(": ") }
+                out.push("$ix $on $off $group${squeeze(label)}\n")
+            }
+        }
+        answer(0, out)
+    } else if op == FORM_FOCUS {
+        let _ = freshen(mut p, mut db, mut have_cjk, scr)
+        if n.is_some() && !takes_focus(p, n) { answer(REFUSED, ""); return true }
+        let old = p.fields.focus
+        let changed = give_focus(mut p, n, arg[2] == 1)
+        let ix = id_of(old)
+        answer((if changed { 1 } else { 0 }) + (if p.doc.version != p.styles.version { 2 } else { 0 }), "$ix")
+    } else if op == FORM_STATE {
+        let f = p.fields.focus
+        if f.is_some() && !takes_focus(p, f) { let _ = give_focus(mut p, base.NO_NODE, false); f = base.NO_NODE }
+        if f.is_none() { answer(-1, ""); return true }
+        show_field(mut p, mut db)
+        let r = p.fields.caret
+        if r.h == 0.0 { r = p.tree.page_rect(p.tree.of_node[f.ix]) }
+        let i = info_of(p, f)
+        let x = px(r.x, scr); let y = px(r.y, scr); let h = px(r.h, scr)
+        answer(id_of(f), "$i $x $y $h")
+    } else if op == FORM_SELECT {
+        if !is_text(k) { answer(REFUSED, ""); return true }
+        let v = raw_value(p, n)
+        let to = byte_at(v, arg[3].to_u64())
+        p.fields.marks.insert(n.ix, (std.num.min(byte_at(v, arg[2].to_u64()), to), to))
+        answer(0, "")
+    } else if op == FORM_SELECTED {
+        let v = raw_value(p, n)
+        let m = if p.fields.marks.contains(n.ix) || p.fields.values.contains(n.ix) { mark_of(p, n, v) } else { (0u64, 0u64) }
+        let from = units(v[..std.num.min(m.0, m.1)])
+        let to = units(v[..std.num.max(m.0, m.1)])
+        answer(0, "$from $to")
+    } else if op == FORM_EDIT {
+        let what = arg[2] & 255
+        let _ = freshen(mut p, mut db, mut have_cjk, scr)
+        if what == E_STEP_UP || what == E_STEP_DOWN { answer(step(mut p, n, what == E_STEP_DOWN), "") }
+        else { answer(edit(mut p, mut db, n, what, arg[2] & 256 != 0, s), "") }
+    } else if op == FORM_POINT {
+        point(mut p, mut db, n, arg[2].to_f32() / scr.scale, arg[3].to_f32() / scr.scale)
+        answer(0, "")
+    } else if op == FORM_RELATED {
+        let what = arg[2]
+        if what == R_NEXT || what == R_BEFORE { let _ = freshen(mut p, mut db, mut have_cjk, scr) }
+        answer(match what {
+            0 => id_of(owner_of(p.doc, n))
+            1 => id_of(pressed_at(p.doc, n))
+            2 => default_button(p, n)
+            3 => id_of(neighbour(p, n, false))
+            4 => id_of(neighbour(p, n, true))
+            5 => id_of(labelled(p.doc, n))
+            _ => REFUSED
+        }, "")
+    } else if op == FORM_ELEMENTS {
+        let out = ""
+        if k == K_FORM { for m in controls_of(p.doc, n, true) { let ix = m.ix; out.push("$ix ") } }
+        answer(0, out)
+    } else if op == FORM_DATA {
+        let by = if arg[2].to_u64() < p.doc.nodes.len() { base.NodeId { ix: arg[2] } } else { base.NO_NODE }
+        if k != K_FORM { answer(REFUSED, ""); return true }
+        if arg[3] & D_CHECKED != 0 && !novalidate(p.doc, n, by) {
+            for m in controls_of(p.doc, n) {
+                let bad = problem(p, m)
+                if bad.0 & ~V_NEVER != 0 { let ix = m.ix; answer(INVALID, "$ix ${bad.1}"); return true }
+            }
+        }
+        let (list, secret) = entries_of(p, n, by)
+        if arg[3] & D_GIVEN != 0 { list = given(s) }
+        let size: u64 = 0
+        for e in list { size += e.name.len() + e.value.len() }
+        if size > MAX_VALUE { answer(TOO_LONG, ""); return true }
+        if arg[3] & D_REQUEST == 0 { answer_bytes(1, encoded(list, true, false)); return true }
+        let out = request_of(p.doc, n, by, list)
+        if out.len() > MAX_VALUE + 4096 { answer(TOO_LONG, "") }
+        else { answer_bytes(if out.is_empty() { 0 } else if secret { 2 } else { 1 }, out) }
+    } else if op == FORM_VALID {
+        if arg[2] == 1 {
+            if s.is_empty() { let _ = p.fields.messages.remove(n.ix) } else { p.fields.messages.insert(n.ix, base.own(s[..cut_at(s, 1000)])) }
+            answer(0, "")
+            return true
+        }
+        let bad = problem(p, n)
+        let flags = bad.0
+        answer(bad.0.to_i32(), if arg[2] == 2 { "$flags ${bad.1}" } else { bad.1 })
+    }
+    true
+}

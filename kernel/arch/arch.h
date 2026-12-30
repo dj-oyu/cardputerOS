@@ -66,6 +66,7 @@ void cz__guard_arm(u32 ms);                   /* the next check in ms (IRQs mask
 void cz__guard_off(void);                     /* the CPU goes idle */
 void cz__guard_fiq(struct cz_regs *r);
 bool cz__thread_is_hog(void);                 /* the current thread is an app that does not yield */
+void cz__thread_far(bool on);                  /* a worker computes for the current thread, which waits (away.c) */
 void cz_dump_regs(const struct cz_regs *r);   /* exceptions.c */
 /* Worker cores (kernel/core/smp.c).  smp_panic and smp_fault return on core 0
  * and never on a worker, where core 0 panics instead. */
@@ -73,6 +74,11 @@ void cz__smp_panic(const char *fmt, __builtin_va_list ap);
 void cz__smp_fault(const struct cz_regs *r, const char *what);
 void cz__smp_stop(void);
 void cz__core0_only(const char *what);        /* panics on a worker core */
+/* The only lock that workers may take: for a few instructions, and IRQs are masked meanwhile.  Core 0 does not wait for a
+ * core that has stopped with a fault. */
+cz_irqflags_t cz__irq_save_worker(void);     /* cz_irq_save() for code that knows about the other cores */
+cz_irqflags_t cz__spin_lock(u32 *word);
+void cz__spin_unlock(u32 *word, cz_irqflags_t f);
 /* panic screen (kernel/core/panic.c) */
 void cz__panic_screen(const char *msg, const char *thread);
 int  cz__display_panic_flush(const u16 *fb);   /* kernel/hal */

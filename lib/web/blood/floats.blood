@@ -1,0 +1,60 @@
+/// Boxes with `position: fixed` or `sticky` on a screen of 320x147: a bar that is a tenth of a telephone covers a third of it.
+/// The page is one long picture here and nothing follows the scrolling, so what counts is what they cover where they stand.
+/// The layout keeps where it put them (`tree.pins`); `settle` moves them from there, and `unsettle` puts them back.
+namespace czweb
+
+const FAR: f32 = -100000.0
+
+priv fn unsettle(mut p: Page) {
+    unslide(mut p)
+    if !p.tree.pins.is_empty() { p.tree.repin(base.Point { x: 0.0, y: 0.0 }) }
+}
+
+/// After every layout. The same again changes nothing.
+/// - A sticky box stays where the text around it has it.
+/// - A bar at the lower edge (`bottom` without `top`) comes after the end of the page instead of over its beginning.
+/// - What waits below the screen to slide in is nowhere, not over the second screen.
+/// - The others stay: a header has its room at the top of most pages, and a dialog wants an answer. Key H hides all of them.
+priv fn settle(mut p: Page, s: Screen) {
+    find_slides(mut p)
+    p.dock = 0.0
+    let high = s.h / s.scale
+    for i in 0..p.tree.pins.len() {
+        let pin = p.tree.pins[i]
+        let b = pin.box
+        if !pin.fixed {
+            if pin.port == 0 { p.tree.boxes[b].x = pin.x; p.tree.boxes[b].y = pin.y }
+            continue
+        }
+        let y = pin.y
+        let style = p.tree.boxes[b].style
+        if p.hide || y >= high { y = FAR }
+        else if hangs(p.styles.pool[style]) && box_shows(p, b) {
+            let rise = std.num.max(-top_of(p, b, 0.0, 0), 0.0)
+            if rise > high { rise = 0.0 }
+            y = p.tree.page.h + p.dock + rise
+            p.dock += rise + p.tree.boxes[b].h
+        }
+        p.tree.boxes[b].x = pin.x
+        p.tree.boxes[b].y = y
+    }
+}
+
+priv fn hangs(st: css.ComputedStyle) -> bool { st.inset[0] is .Auto && !(st.inset[2] is .Auto) }
+
+priv fn box_shows(p: Page, b: u32) -> bool {
+    let st: view css.ComputedStyle = p.styles.pool[p.tree.boxes[b].style]
+    p.tree.boxes[b].w > 0.0 && p.tree.boxes[b].h > 0.0 && st.opacity > 0.0 && p.styles.texts[st.text].visibility is .Visible
+}
+
+/// How far up what is in `b` reaches, from its own top: a balloon over a bar goes with it.
+priv fn top_of(p: Page, b: u32, y: f32, depth: u32) -> f32 {
+    let least = y
+    if depth > 40 { return least }
+    let c = p.tree.boxes[b].first
+    while c != layout.NONE {
+        if p.tree.boxes[c].origin == b && box_shows(p, c) { least = std.num.min(least, top_of(p, c, y + p.tree.boxes[c].y, depth + 1)) }
+        c = p.tree.boxes[c].next
+    }
+    least
+}

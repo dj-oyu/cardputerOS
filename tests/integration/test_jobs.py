@@ -464,8 +464,12 @@ def term_copy_mouse(ctx):
         m = re.search(r"(?m)^\* terminal\s.* client (\d+),(\d+)", g.cmd("wm"))
         check(m, f"no terminal window: {g.cmd('wm')!r}")
 
-        def at(col, row):                    # a 6x8 cell at scale 2, in HDMI pixels
-            g.mouse(f"at {int(m.group(1)) + 4 + col * 12 + 5} {int(m.group(2)) + 4 + row * 16 + 8}")
+        # 6x8 cells, or 7x16 in kernels with Japanese input (CZ_IME_SKK); the grid is centred in 320x158
+        cw, ch = (7, 16) if ctx.info.has("cz_term_create_text") else (6, 8)
+        x0, y0 = 320 % cw // 2, (170 - 12) % ch // 2
+
+        def at(col, row):                    # the middle of a cell at scale 2, in HDMI pixels
+            g.mouse(f"at {int(m.group(1)) + 2 * (x0 + col * cw) + cw} {int(m.group(2)) + 2 * (y0 + row * ch) + ch}")
             time.sleep(0.1)
 
         def expect(want, what):

@@ -1,0 +1,29 @@
+<!doctype html><meta charset=utf-8>
+<title>Forms and cookies</title><p>Which cookies go with a form, by who sends it</p>
+<script src="../kit.js"></script>
+<script type=module>
+const query = new URLSearchParams(location.search), step = +(query.get("step") ?? 0), got = JSON.parse(query.get("got") ?? "null");
+const {other, cross} = await (await fetch("where")).json();
+const me = location.origin + "/state/post.html", only = c => (c ?? "").split("; ").filter(x => /^p_/.test(x)).sort().join("; ");
+if (document.readyState !== "complete") await new Promise(r => addEventListener("load", r));
+// `site` has a form that goes to our /page, which says what it got
+const send = (site, n) => location.href = `${site}/state/form?action=` + encodeURIComponent(`${location.origin}/state/page?back=${encodeURIComponent(`${me}?step=${n}`)}`);
+if (step === 0) {
+    for (const c of ["p_strict=1; SameSite=Strict", "p_lax=1; SameSite=Lax"]) document.cookie = c + "; path=/";
+    await kit.group(function here() { kit.is("set", only(document.cookie), "p_lax=1; p_strict=1"); });
+    kit.page();
+    send(location.origin, 1);
+} else if (step === 1) {
+    await kit.group(function sameOrigin() { kit.is("all", [got.method, only(got.cookie)], ["POST", "p_lax=1; p_strict=1"]); });
+    kit.page();
+    send(other, 2);
+} else if (step === 2) {
+    await kit.group(function sameSite() { kit.is("the same site", [got.method, only(got.cookie)], ["POST", "p_lax=1; p_strict=1"]); });
+    kit.page();
+    send(cross, 3);
+} else {
+    await kit.group(function anotherSite() { kit.is("none, not even Lax", [got.method, only(got.cookie)], ["POST", ""]); });
+    for (const n of ["strict", "lax"]) document.cookie = `p_${n}=; path=/; max-age=0`;
+    kit.done();
+}
+</script>

@@ -29,7 +29,7 @@ def _free_port():
 def _net_session(ctx, name, sd=None, link_up=True, **kw):
     """Boot with the czhelper NAT. link_up=True: Ethernet-like link from boot (no WiFi association)."""
     _need_net(ctx)
-    extra = {"net_link_up": True} if link_up else {}
+    extra = {**(kw.pop("extra", None) or {}), **({"net_link_up": True} if link_up else {})}
     extra["ssh_port"] = _free_port()     # 2222 may be taken by other emulator instances
     g = shell_session(ctx, name, sd=sd or ctx.sd_image(name), net=True, extra=extra, **kw)
     return g
@@ -558,7 +558,8 @@ def net_ota(ctx):
     with open(k2, "wb") as f:
         f.write(img)
     czu = os.path.join(root, "cardputeros-ota-update.czu")
-    mkupdate.make_package(k2, czu)
+    probe = os.path.join(ctx.build_dir, "gen", "lib_tamago", "probe.bin")        # an --oxide kernel comes with its compiler
+    mkupdate.make_package(k2, czu, probe=probe if os.path.exists(probe) and mkupdate.compiler_id(bytes(img))[0] == 2 else None)
     os.unlink(k2)
     shutil.copy(hello, os.path.join(root, "hello.elf"))
     idx = os.path.join(root, "cardputeros-index.txt")

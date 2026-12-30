@@ -27,6 +27,10 @@ i64 shim_clock_offset;
 void cz_random_bytes(void *buf, size_t len) { arc4random_buf(buf, len); }
 void cz__crypto_yield(void) {}
 void cz_yield(void) {}
+cz_thread_t *cz_thread_self(void) { static char me; return (cz_thread_t *)(void *)&me; }
+int cz_away(int (*fn)(void *), void *arg, size_t stack) { (void)stack; return fn(arg); }
+void cz_breathe(void) {}
+bool cz_offload(void (*fn)(void *), void *arg) { fn(arg); return false; }
 u64 cz_time_us(void)
 {
     struct timespec ts;
@@ -141,6 +145,7 @@ ssize_t cz_sock_write(cz_sock_t *s, const void *buf, size_t n)
 }
 
 int cz_sock_close(cz_sock_t *s) { close(s->fd); free(s); return 0; }
+void cz_sock_cancel(cz_sock_t *s) { shutdown(s->fd, SHUT_RDWR); }
 int cz_sock_abort(cz_sock_t *s) { return cz_sock_close(s); }
 void cz_sock_set_notify(cz_sock_t *s, cz_sem_t *sem) { (void)s; (void)sem; }
 

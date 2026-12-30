@@ -10,7 +10,7 @@ user guide is [docs/USAGE.md](docs/USAGE.md).
 CardputerOS is a bare-metal OS for the M5Stack Cardputer Zero: Raspberry Pi CM0, BCM2710A1,
 Cortex-A53, 512 MB. The Raspberry Pi GPU firmware loads `kernel8.img` and there is no Linux. It is
 freestanding C11 built with `aarch64-elf-gcc` against our own libc (`include/libc`, `lib/libc`). It
-uses one core, cooperative threads and tickless WFI idle; the other three only compute (`cz_parallel_for`). Battery life is a primary goal.
+uses one core, cooperative threads and tickless WFI idle; the other three only compute (`cz_parallel_for`, `cz_offload`, `cz_away`, and ELF apps at EL0). Battery life is a primary goal.
 
 It runs in two places, and `cz_platform()` tells them apart:
 
@@ -25,6 +25,7 @@ It runs in two places, and `cz_platform()` tells them apart:
   * IPv6 (SLAAC, DNS, ping, outgoing TCP) and TLS 1.3;
   * the USB serial console, USB, SSH and online updates (tryboot; from the GitHub release v0.2),
     `pkg` from a test index, and Python;
+  * the Web app (`--web --oxide`): its test pages, three sites, scripts, canvas 2D (run 86) and WebGL (test page and five public samples, run 105), without keys pressed by hand;
   * ELF apps from the SD card, and the SDK's `make run` over SSH;
   * CHIMERA speaking Japanese sentences prepared on a PC (understood by the user, run 79);
   * ELF apps at EL0: isolation, refused calls, crashes and hangs that end only the app (run 44), the permission question and Settings > App permissions (tried by the user);
@@ -64,7 +65,7 @@ It runs in two places, and `cz_platform()` tells them apart:
 | `drivers/` | `soc` (mailbox, GPIO, I2C, SPI, DMA, UART), `display` (ST7789), `input` (TCA8418, keymaps, layers, USB keyboard keys), `storage` (SDHOST/SDHCI), `audio` (I2S + ES8389, microphones), `wifi` (CYW43439 SDIO), `bt` (HCI, A2DP, HFP microphone, HID and LE), `board` (IO expander, RTC, gauge), `usb` (DWC2), `imu` (BMI270 + BMM150), `ir` (infrared LED and receiver, codec, `.ir` files), `camera` (IMX219, Unicam CSI-2, software ISP), `hdmi` (firmware KMS planes, hot-plug), `vc` (VCHIQ transport to the VideoCore), `pv` (emulator devices) |
 | `fs/` | VFS, FatFs glue, ramfs, settings store (`cz_setting_*`) |
 | `net/` | `core`: lwIP port, sockets, DHCP/DNS/SNTP, mDNS · `ssh`: SSH-2 client and server, SFTP/scp · `tls`: BearSSL port, certificates, HTTP(S) client (`wget`, `curl`) |
-| `lib/` | `libc` + libm, `libcz` (the library ELF apps run with at EL0: the API over system calls), `crypto`, `codecs` (WAV/MP3/FLAC/Vorbis/Opus/AAC, playlists), `image` (cover art: JPEG/PNG), `bearssl` and `opus` (build rules of the vendored libraries), `python` (MicroPython port), `tgl` (TinyGL sketches: C compiler, register VM, preview), `nn` (small neural networks on the CPU: GGUF, 4-bit linear layers, attention; the Japanese reading model chibi-yomi and voice model chibi-tts) |
+| `lib/` | `libc` + libm, `libcz` (the library ELF apps run with at EL0: the API over system calls), `crypto`, `codecs` (WAV/MP3/FLAC/Vorbis/Opus/AAC, playlists), `image` (cover art: JPEG/PNG), `bearssl` and `opus` (build rules of the vendored libraries), `python` (MicroPython port), `web` (the Web app, only with `build.py --web`), `tgl` (TinyGL sketches: C compiler, register VM, preview), `nn` (small neural networks on the CPU: GGUF, 4-bit linear layers, attention; the Japanese reading model chibi-yomi and voice model chibi-tts) |
 | `gui/` | `gfx` (drawing contexts, HiDPI scale, fonts, shapes) · `font` (FreeType glyphs) · `ui` (app framework, status bar, widgets, input routing, `wm.c`: the HDMI desktop) · `term` (VT100) |
 | `services/` | `shell`, `player`, `recorder`, `power`, `usb` (gadget, MSC, ACM console), `update` (A/B slots, online updates and apps), `diag`, `elf` (apps from `/sd/apps`: loader, processes at EL0, system calls, permissions), `video` (H.264: MMAL decode, `h264` command) |
 | `apps/` | launcher, settings, files, music, terminal, sshclient, python, usb, camera, level, recorder, remote, about (= "System"; also holds `appkit`, the shared app helpers). Also czgit, tour (the introduction: things to try) and shaderlab (C++), and as ELF apps on the card bambuddy, chimera and v3dbench |
@@ -98,6 +99,7 @@ It runs in two places, and `cz_platform()` tells them apart:
    test suites of a cloned project.
    * Read upstream data with our own tools, as `tools/mpy_genhdr.py` does.
    * Run upstream tests inside QEMU.
+   * One exception, approved by the user: `tools/web_engine.py` runs the pinned Blood compiler (docs/modules/web.md).
    * `tools/mpy_runtests.py --cpython` feeds upstream tests to host CPython. Only the user opts into it.
 5. **Real device.** Talk to it only through `tools/czterm.py`, which finds the port by USB ID
    `1209:0001` "Cardputer Zero". Never open any other `/dev/cu.usbmodem*` port: other boards (a
@@ -257,8 +259,8 @@ tests behind `#ifdef CZ_SELFTEST_<MODULE>`.
   * Wait with `cz_sleep_ms`, wait queues, semaphores or `cz_timer_*`.
   * Long computations call `cz_yield()` about every 5 ms.
   * IRQ handlers stay short and only wake threads.
-* **Worker cores.** `cz_parallel_for()` (`include/cz/smp.h`) shares a long computation with cores 1-3. Its items may
-  read and write memory and nothing else: no kernel call, no static scratch buffer without a slot per core.
+* **Worker cores.** `cz_parallel_for()` (`include/cz/smp.h`) shares a long computation with cores 1-3; `cz_offload()` and `cz_away()` send one there (docs/modules/kernel.md, "Worker cores"). What runs there may
+  read and write memory and use the heap, nothing else: no other kernel call, no static scratch buffer without a slot per core. A `-D CZ_CORECHECK` kernel panics at the usual mistakes.
 * **DMA.**
   * Take buffers from `cz_dma_alloc()` (the non-cacheable pool). Any other buffer always needs
     `cz_dcache_clean` / `cz_dcache_invalidate` (`include/cz/mem.h`), whatever its address: on the

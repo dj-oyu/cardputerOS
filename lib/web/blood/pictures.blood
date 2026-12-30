@@ -1,0 +1,406 @@
+/// Pictures: files and `data:` addresses, bitmaps and SVG, of elements and of styles. What needs the network comes when
+/// it is nearly in sight (near_pictures), or when the user (add_images) or a script asks for it; a `data:` address is there already
+/// and shown at once.
+namespace czweb
+
+/// An SVG file is a document: about 300 bytes a node.
+const MAX_SVG_NODES: u64 = 20_000
+const MAX_SVG_BYTES: u64 = 1_048_576
+/// What a canvas can take of a picture without pixels of its own.
+const MAX_SVG_PIXELS: f32 = 4_000_000.0
+const MAX_DATA: u64 = 4_194_304
+
+priv fn is_data(url: str) -> bool { url.len() > 5 && lower(base.own(url[..5])) == "data:" }
+
+priv fn hex(c: u8) -> i32 {
+    if c >= '0' && c <= '9' { (c - '0').to_i32() } else if c >= 'a' && c <= 'f' { (c - 'a').to_i32() + 10 }
+        else if c >= 'A' && c <= 'F' { (c - 'A').to_i32() + 10 } else { -1 }
+}
+
+priv fn digit64(c: u8) -> i32 {
+    if c >= 'A' && c <= 'Z' { (c - 'A').to_i32() } else if c >= 'a' && c <= 'z' { (c - 'a').to_i32() + 26 }
+        else if c >= '0' && c <= '9' { (c - '0').to_i32() + 52 } else if c == '+' || c == '-' { 62 } else if c == '/' || c == '_' { 63 } else { -1 }
+}
+
+/// The bytes of a `data:` address; none when it is not one, or damaged.
+priv fn data_bytes(url: str) -> Option<Vec<u8>> {
+    if !is_data(url) || url.len() > MAX_DATA { return .None }
+    let comma = url.find(",") ?? 0
+    if comma == 0 { return .None }
+    let coded = lower(base.own(url[5..comma])).trim().ends_with("base64")
+    let b: [u8] = url
+    let out: Vec<u8> = []
+    let acc: u32 = 0
+    let bits: u32 = 0
+    let i = comma + 1
+    while i < b.len() {
+        let c = b[i]
+        i += 1
+        if c == '#' { break }
+        if c == '%' && i + 1 < b.len() && hex(b[i]) >= 0 && hex(b[i + 1]) >= 0 {
+            c = (hex(b[i]) * 16 + hex(b[i + 1])).to_u8()
+            i += 2
+        }
+        if !coded { out.push(c); continue }
+        if c is 9 | 10 | 12 | 13 | 32 | '=' { continue }
+        let v = digit64(c)
+        if v < 0 { return .None }
+        acc = ((acc << 6) | v.to_u32()) & 0xFFFFFF
+        bits += 6
+        if bits >= 8 { bits -= 8; out.push(((acc >> bits) & 255).to_u8()) }
+    }
+    .Some(move out)
+}
+
+/// Text that begins as an SVG file does.
+priv fn is_svg(b: [u8]) -> bool {
+    let i: u64 = 0
+    if b.len() > 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF { i = 3 }
+    while i < b.len() && b[i] is 9 | 10 | 13 | 32 { i += 1 }
+    if i >= b.len() || b[i] != '<' { return false }
+    let end = std.num.min(b.len(), i + 4096)
+    while i + 4 < end {
+        if b[i] == '<' && b[i + 1] == 's' && b[i + 2] == 'v' && b[i + 3] == 'g' { return true }
+        i += 1
+    }
+    false
+}
+
+/// A file as a picture. An SVG file has nothing but itself: the addresses of other files in it are taken out.
+priv fn picture_from(move bytes: Vec<u8>) -> paint.Picture {
+    if !is_svg(bytes) { return paint.probe(move bytes) }
+    if bytes.len() > MAX_SVG_BYTES { return .Broken }
+    let d = html.parse(bytes, html.Options { charset: "utf-8", max_nodes: MAX_SVG_NODES, shadow_roots: false })
+    let gone: Vec<(base.NodeId, base.Atom, dom.Ns)> = []
+    let n = d.root
+    while n != base.NO_NODE {
+        for a in d.at(n).attrs {
+            if d.atoms.text(a.name) == "href" && !a.value.trim().starts_with("#") && !is_data(a.value.trim()) { gone.push((n, a.name, a.ns)) }
+        }
+        n = d.next_in(n, d.root)
+    }
+    for g in gone { d.remove_attr(g.0, g.1, g.2) }
+    .Vector(move d)
+}
+
+/// The size of a picture where nothing says another one; an SVG file need not have any.
+priv fn own_size(pic: paint.Picture) -> base.Size {
+    let r = pic.natural()
+    if r.w > 0.0 { return base.Size { w: r.w, h: if r.h > 0.0 { r.h } else if r.ratio > 0.0 { r.w / r.ratio } else { 150.0 } } }
+    if r.h > 0.0 { return base.Size { w: if r.ratio > 0.0 { r.h * r.ratio } else { 300.0 }, h: r.h } }
+    if r.ratio > 2.0 { return base.Size { w: 300.0, h: 300.0 / r.ratio } }
+    base.Size { w: if r.ratio > 0.0 { 150.0 * r.ratio } else { 300.0 }, h: 150.0 }
+}
+
+/// The same for the layout, which finds what is missing itself if it knows the ratio.
+priv fn laid_size(pic: paint.Picture) -> layout.Replaced {
+    let r = pic.natural()
+    if r.ratio > 0.0 || pic is .Broken { return r }
+    let s = own_size(pic)
+    layout.Replaced { w: s.w, h: s.h, ratio: 0.0 }
+}
+
+/// The pictures inside an SVG file, as `data:` addresses. No SVG in them: it could go on for ever.
+priv fn inner_pictures(pic: paint.Picture) -> Vec<(str, paint.Picture)> {
+    let out: Vec<(str, paint.Picture)> = []
+    if pic is .Vector(d) {
+        let n = d.root
+        while n != base.NO_NODE && out.len() < 8 {
+            for a in d.at(n).attrs {
+                if d.atoms.text(a.name) == "href" && is_data(a.value.trim()) && data_bytes(a.value.trim()) is .Some(b) && !is_svg(b) {
+                    out.push((a.value.trim(), paint.probe(move b)))
+                }
+            }
+            n = d.next_in(n, d.root)
+        }
+    }
+    move out
+}
+
+priv fn add_inner(mut im: paint.Images, pic: paint.Picture) {
+    for x in inner_pictures(pic) { if im.find(x.0).is_none() { let _ = im.add(x.0, x.1.clone()) } }
+}
+
+/// An SVG file as pixels, for a canvas. It gets no other picture to look at: what it shows may be read.
+priv fn svg_pixels(mut db: fonts.FontDb, pic: paint.Picture) -> Option<raster.Bitmap> {
+    let size = own_size(pic)
+    if !(size.w * size.h <= MAX_SVG_PIXELS) || size.w > 8192.0 || size.h > 8192.0 { return .None }
+    let im = paint.Images.new()
+    let .Vector(whole) = pic else { return .None }
+    let d = whole.clone()
+    let root = d.root
+    while root != base.NO_NODE && !(d.at(root).kind is .Element && d.at(root).name == base.atom.SVG) { root = d.next_in(root, d.root) }
+    if root == base.NO_NODE { return .None }
+    let w = size.w; let h = size.h
+    d.set_attr(root, base.atom.WIDTH, "$w")
+    d.set_attr(root, base.atom.HEIGHT, "$h")
+    let ix = im.add("", .Vector(move d))
+    add_inner(mut im, pic)
+    paint.picture_bitmap(mut db, im, ix)
+}
+
+/// The picture of an element: the one it has goes.
+priv fn put_picture(mut p: Page, n: base.NodeId, move pic: paint.Picture) {
+    add_inner(mut p.images, pic)
+    if p.images.by_node.lookup(n.ix) is .Some(ix) { let _ = p.svg_pixels.remove(ix); let _ = p.shown.remove(ix); p.images.items[ix] = move pic } else { let _ = p.images.add_node(n, move pic) }
+}
+
+/// Does the element show a picture already?
+priv fn has_picture(p: Page, n: base.NodeId) -> bool {
+    if p.images.by_node.lookup(n.ix) is .Some(ix) { return !(p.images.items[ix] is .Broken) }
+    false
+}
+
+/// The addresses in the styles of the page that are not known yet, `data:` ones or the others.
+priv fn style_pictures(p: Page, data: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for st in p.styles.pool {
+        for l in st.bg_layers { note_picture(p, l.image, data, mut seen, mut out) }
+        for l in st.mask_layers { note_picture(p, l.image, data, mut seen, mut out) }
+        for c in st.content { if c is .Url(u) { note_address(p, u, data, mut seen, mut out) } }
+    }
+    for t in p.styles.texts { note_picture(p, t.list_image, data, mut seen, mut out) }
+    move out
+}
+
+priv fn note_picture(p: Page, im: css.Image, data: bool, mut seen: Set<str>, mut out: Vec<str>) {
+    if im is .Url(u) { note_address(p, u, data, mut seen, mut out) }
+}
+
+priv fn note_address(p: Page, u: str, data: bool, mut seen: Set<str>, mut out: Vec<str>) {
+    if u.is_empty() || is_data(u) != data || seen.contains(u) { return }
+    let _ = seen.insert(base.own(u))
+    if p.images.find(u).is_none() { out.push(base.own(u)) }
+}
+
+/// Shows the pictures that are part of the page's own text. True when there are new ones.
+priv fn data_pictures(mut p: Page) -> bool {
+    let count: u64 = 0
+    for u in style_pictures(p, true) {
+        if p.images.items.len() >= MAX_PICTURES { break }
+        let pic = if data_bytes(u) is .Some(b) { picture_from(move b) } else { paint.Picture.Broken }
+        add_inner(mut p.images, pic)
+        let _ = p.images.add(u, move pic)
+        count += 1
+    }
+    if p.seen_elements != p.doc.elements {
+        p.seen_elements = p.doc.elements
+        let n = p.doc.root
+        while n != base.NO_NODE {
+            if p.doc.is_element(n, base.atom.IMG) && p.images.by_node.lookup(n.ix).is_none() && p.images.items.len() < MAX_PICTURES {
+                let src = attr(p.doc, n, base.atom.SRC)
+                if is_data(src) && data_bytes(src) is .Some(b) {
+                    let pic = picture_from(move b)
+                    if !(pic is .Broken) {
+                        p.sizes.insert(n.ix, laid_size(pic))
+                        put_picture(mut p, n, move pic)
+                        count += 1
+                    }
+                }
+            }
+            n = p.doc.next_in(n, p.doc.root)
+        }
+    }
+    count > 0
+}
+
+/// Fetches the pictures of the styles, `most` at the most.
+priv fn fetch_style_pictures(mut p: Page, most: u64) -> u64 needs { Host } {
+    let count: u64 = 0
+    let all = style_pictures(p, false)
+    for i in 0..std.num.min(all.len(), most) { let _ = Host.want(LOAD_IMAGE, std.bytes.of_str(all[i][..all[i].find("#") ?? all[i].len()])) }
+    for u in all {
+        if count >= most || p.images.items.len() >= MAX_PICTURES { break }
+        // One that is not there is not asked for again: what is painted once stays.
+        let pic = paint.Picture.Broken
+        if fetch(LOAD_IMAGE, u[..u.find("#") ?? u.len()]) is .Some(bytes) { pic = picture_from(move bytes) }
+        add_inner(mut p.images, pic)
+        let _ = p.images.add(u, move pic)
+        count += 1
+    }
+    count
+}
+
+/// The files that `<use href="icons.svg#name">` of the page draws from, each once. Only those of its own site.
+priv fn fetch_sprites(mut p: Page, most: u64) -> u64 needs { Host } {
+    let using = p.doc.atoms.find("use") ?? return 0
+    let count: u64 = 0
+    let n = p.doc.root
+    while n != base.NO_NODE {
+        if p.doc.at(n).kind is .Element && p.doc.at(n).name == using && p.images.by_node.lookup(n.ix).is_none() {
+            let href = ""
+            for a in p.doc.at(n).attrs { if p.doc.atoms.text(a.name) == "href" { href = a.value.trim() } }
+            let hash = href.find("#") ?? 0
+            if hash > 0 && !is_data(href) && resolve(p.doc, base.own(href[..hash])) is .Some(url) {
+                if p.images.find(url).is_none() && count < most && p.images.items.len() < MAX_PICTURES {
+                    let pic = paint.Picture.Broken
+                    if fetch(LOAD_IMAGE, url) is .Some(bytes) { if about(ABOUT_OWN) == "1" { pic = picture_from(move bytes) } }
+                    let _ = p.images.add(url, move pic)
+                    count += 1
+                }
+                if p.images.find(url) is .Some(ix) { p.images.by_node.insert(n.ix, ix) }
+            }
+        }
+        n = p.doc.next_in(n, p.doc.root)
+    }
+    count
+}
+
+/// The pictures of what is shown at `top` and of the screen below it. Those that have arrived are put in their places, the
+/// others are asked for: C runs this again when they come. Answers as `Host.arrived` takes it.
+priv fn near_pictures(mut p: Page, top: f32, s: Screen) -> i32 needs { Host } {
+    let end = top + s.h / s.scale * 2.0
+    let nodes: Vec<(base.NodeId, str, u32)> = []
+    let named: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let waiting: Vec<bool> = []
+    // Mostly there is none: then no box has to be looked at for its style.
+    if !style_pictures(p, false).is_empty() {
+        waiting = Vec.filled(p.styles.pool.len(), false)
+        for i in 0..p.styles.pool.len() {
+            let mine: Set<str> = Set.new()
+            let list: Vec<str> = []
+            names_of(p, i, true, true, mut mine, mut list)
+            waiting[i] = !list.is_empty()
+        }
+    }
+    for b in boxes_of(p.tree) {
+        let bx = p.tree.boxes[b]
+        if bx.kind is .Text | .Viewport { continue }
+        let image = bx.node != base.NO_NODE && bx.pseudo is .None && p.doc.is_element(bx.node, base.atom.IMG) &&
+            p.images.by_node.lookup(bx.node.ix).is_none() && !p.lost.contains(bx.node.ix)
+        let styled = bx.style.to_u64() < waiting.len() && waiting[bx.style]
+        if !image && !styled { continue }
+        let r = p.tree.page_rect(block_of(p, b))
+        if r.y >= end || r.y + r.h < top { continue }
+        if styled { names_of(p, bx.style.to_u64(), r.w > 0.0 && r.h > 0.0, bx.kind is .Marker, mut seen, mut named) }
+        if image {
+            let src = attr(p.doc, bx.node, base.atom.SRC)
+            if !src.is_empty() && !is_data(src) && resolve(p.doc, src) is .Some(url) { nodes.push((bx.node, move url, bx.style)) }
+        }
+    }
+    let came: i32 = 0
+    let asked: u64 = 0
+    let got: Map<str, u32> = Map.new()
+    for x in nodes {
+        if asked >= MAX_IMAGES || p.images.items.len() >= MAX_PICTURES { break }
+        let n = x.0
+        // The same file twice comes once.
+        let pic = paint.Picture.Broken
+        if got.lookup(x.1) is .Some(ix) { pic = p.images.items[ix].clone() } else {
+            asked += 1
+            if Host.want(LOAD_NEAR, std.bytes.of_str(x.1)) <= 0 { continue }
+            if fetch(LOAD_IMAGE, x.1) is .Some(bytes) { pic = picture_from(move bytes) }
+            if about(ABOUT_OWN) == "1" { let _ = p.foreign.remove(n.ix) } else { let _ = p.foreign.insert(n.ix) }
+        }
+        if pic is .Broken { let _ = p.lost.insert(n.ix); continue }
+        p.sizes.insert(n.ix, laid_size(pic))
+        put_picture(mut p, n, move pic)
+        if p.images.by_node.lookup(n.ix) is .Some(ix) { got.insert(x.1.clone(), ix) }
+        if room_kept(p, x.2, laid_size(p.images.items[got.lookup(x.1) ?? 0])) { p.same_sizes = true } else { p.new_sizes = true }
+        if came == 0 { came = 1 }
+    }
+    for u in named {
+        if asked >= MAX_IMAGES || p.images.items.len() >= MAX_PICTURES { break }
+        asked += 1
+        let file: str = base.own(u[..u.find("#") ?? u.len()])
+        if Host.want(LOAD_NEAR, std.bytes.of_str(file)) <= 0 { continue }
+        let pic = paint.Picture.Broken
+        if fetch(LOAD_IMAGE, file) is .Some(bytes) { pic = picture_from(move bytes) }
+        if !(pic is .Broken) && came == 0 { came = 1 }
+        add_inner(mut p.images, pic)
+        let _ = p.images.add(u, move pic)
+        // Only `content` takes room for it.
+        for st in p.styles.pool { for c in st.content { if c is .Url(v) && v == u { p.new_sizes = true } } }
+    }
+    if near_sprites(mut p, top, end) > 0 && came == 0 { came = 1 }
+    if p.new_sizes { 2 } else { came }
+}
+
+/// Is an element of this style as large with its picture as without? The page then stays as it is.
+priv fn room_kept(p: Page, style: u32, r: layout.Replaced) -> bool {
+    let st: view css.ComputedStyle = p.styles.pool[style]
+    let wide = st.width is .Len(_)
+    let high = if st.height is .Len(h) { h is .Px(_) } else { false }
+    if wide && high { return true }
+    if !(wide || high) || !(st.aspect_ratio > 0.0) || !(r.ratio > 0.0) { return false }
+    if !(if wide { st.height is .Auto } else { st.width is .Auto }) { return false }
+    (r.ratio / st.aspect_ratio - 1.0).abs() < 0.02
+}
+
+/// The next box around `b` that has a place of its own: an inline one is in pieces.
+priv fn block_of(p: Page, b: u32) -> u32 {
+    let at = b
+    while p.tree.boxes[at].kind is .Inline && p.tree.boxes[at].parent != layout.NONE { at = p.tree.boxes[at].parent }
+    at
+}
+
+/// The pictures that style `i` waits for. `area`: the box has one to paint; `marker`: it shows the picture of a list.
+priv fn names_of(p: Page, i: u64, area: bool, marker: bool, mut seen: Set<str>, mut out: Vec<str>) {
+    if area {
+        for l in p.styles.pool[i].bg_layers { note_picture(p, l.image, false, mut seen, mut out) }
+        for l in p.styles.pool[i].mask_layers { note_picture(p, l.image, false, mut seen, mut out) }
+    }
+    for c in p.styles.pool[i].content { if c is .Url(u) { note_address(p, u, false, mut seen, mut out) } }
+    if marker { note_picture(p, p.styles.texts[p.styles.pool[i].text].list_image, false, mut seen, mut out) }
+}
+
+/// The file that a `use` element draws from, without what it names there; "" for none.
+priv fn sprite_of(p: Page, n: base.NodeId) -> str {
+    let href = ""
+    for a in p.doc.at(n).attrs { if p.doc.atoms.text(a.name) == "href" { href = a.value.trim() } }
+    let hash = href.find("#") ?? 0
+    if hash == 0 || is_data(href) { return "" }
+    resolve(p.doc, base.own(href[..hash])) ?? ""
+}
+
+/// The same for `<use href="icons.svg#name">`, only from the page's own site.
+priv fn near_sprites(mut p: Page, top: f32, end: f32) -> u64 needs { Host } {
+    let using = p.doc.atoms.find("use") ?? return 0
+    if p.sprites_of != p.doc.elements {
+        p.sprites_of = p.doc.elements
+        p.sprites.clear()
+        let n = p.doc.root
+        while n != base.NO_NODE {
+            if p.doc.at(n).kind is .Element && p.doc.at(n).name == using && !sprite_of(p, n).is_empty() { p.sprites.push(n) }
+            n = p.doc.next_in(n, p.doc.root)
+        }
+    }
+    let count: u64 = 0
+    for i in 0..p.sprites.len() {
+        let n = p.sprites[i]
+        if p.images.by_node.lookup(n.ix).is_some() || p.lost.contains(n.ix) { continue }
+        // It has no box: the drawing around it does.
+        let m = n
+        while m != base.NO_NODE && (m.ix >= p.tree.of_node.len() || p.tree.of_node[m.ix] == layout.NONE) { m = p.doc.at(m).parent }
+        if m == base.NO_NODE { continue }
+        let r = p.tree.page_rect(block_of(p, p.tree.of_node[m.ix]))
+        if r.y >= end || r.y + r.h < top { continue }
+        let url = sprite_of(p, n)
+        if url.is_empty() { continue }
+        if p.images.find(url).is_none() {
+            if p.images.items.len() >= MAX_PICTURES { break }
+            if Host.want(LOAD_NEAR, std.bytes.of_str(url)) <= 0 { continue }
+            let pic = paint.Picture.Broken
+            if fetch(LOAD_IMAGE, url) is .Some(bytes) { if about(ABOUT_OWN) == "1" { pic = picture_from(move bytes) } }
+            let _ = p.images.add(url, move pic)
+        }
+        if p.images.find(url) is .Some(ix) {
+            if p.images.items[ix] is .Broken { let _ = p.lost.insert(n.ix) } else { p.images.by_node.insert(n.ix, ix); count += 1 }
+        }
+    }
+    count
+}
+
+/// `options` with the sizes of the pictures that `content` names.
+priv fn page_options(p: Page, s: Screen, again: bool) -> layout.Options {
+    let o = options(s, again)
+    for i in 0..p.styles.pool.len() {
+        let content: [css.Content] = p.styles.pool[i].content
+        for k in 0..content.len() {
+            if content[k] is .Url(u) && p.images.find(u) is .Some(ix) { o.generated.insert((i.to_u32(), k.to_u32()), laid_size(p.images.items[ix])) }
+        }
+    }
+    move o
+}

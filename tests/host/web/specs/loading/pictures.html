@@ -1,0 +1,25 @@
+<!doctype html><meta charset=utf-8><title>Pictures of scripts at the same time</title>
+<script src="../kit.js"></script><script src="_kit.js"></script>
+<script>
+const load = (src, i = new Image()) => new Promise(done => { i.onload = () => done(`${i.naturalWidth}x${i.naturalHeight}`); i.onerror = () => done("error"); i.src = src; });
+kit.run(async function together_() {
+    let ticks = 0;
+    const t = setInterval(() => { ticks++; }, 20);
+    kit.is("sizes", await Promise.all([0, 1, 2].map(x => load(f("pic", {gate: 3, wait: 300, x}, "picture")))), ["2x1", "2x1", "2x1"]);
+    clearInterval(t);
+    const all = await log("pic");
+    kit.is("three at once", [all.length, together(all)], [3, 3]);
+    kit.ok(`the scripts go on: ${ticks}`, ticks >= 2);
+}, async function others() {
+    kit.is("none", await load(f("pic-no", {status: 404})), "error");
+    kit.is("no picture", await load(f("pic-text", {body: "text"})), "error");
+    // another address before the first one came
+    const i = new Image();
+    let loads = 0;
+    i.addEventListener("load", () => loads++);
+    load(f("pic-old", {wait: 300}, "picture"), i);
+    await load(f("pic-new", {}, "picture"), i);
+    await kit.sleep(600);
+    kit.is("only the last address counts", [loads, i.src.includes("pic-new")], [1, true]);
+});
+</script>

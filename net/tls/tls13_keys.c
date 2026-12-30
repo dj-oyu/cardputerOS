@@ -6,6 +6,7 @@
 #include <cz/crypto.h>
 #include <string.h>
 #include "tls13.h"
+#include "tls_priv.h"
 
 /* AES-GCM: RFC 8446 5.5 allows 2^24.5 full records per key; ChaCha20-Poly1305
  * has no practical limit. */
@@ -215,8 +216,8 @@ int tls13_verify_signature(const br_x509_pkey *pk, unsigned scheme, const u8 *th
     h->out(&hc.vtable, digest);
     u32 ok;
     if (schemes[i].key_type == BR_KEYTYPE_EC)
-        ok = br_ecdsa_vrfy_asn1_get_default()(&br_ec_all_m31, digest, dlen, &pk->key.ec, sig, siglen);
+        ok = tls_ecdsa_vrfy(tls_ec_impl(), digest, dlen, &pk->key.ec, sig, siglen);
     else     /* RSASSA-PSS, MGF1 with the same hash, salt as long as the hash (4.2.3) */
-        ok = br_rsa_pss_vrfy_get_default()(sig, siglen, h, h, digest, dlen, &pk->key.rsa);
+        ok = tls_pss_vrfy(sig, siglen, h, digest, dlen, &pk->key.rsa);
     return ok ? 0 : BR_ERR_BAD_SIGNATURE;
 }

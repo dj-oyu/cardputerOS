@@ -11,10 +11,8 @@
  * make an odd picture.  A shader program can hold addresses, so the driver goes
  * through it once, when it is new (v3d_user_shader.h).
  *
- * The threads of an app do not run while the kernel looks at a list and
- * hands it over: nothing below waits between the two, apart from the lock and
- * the driver's first start and memory, which come first.  Worker cores (cz/smp.h) have the
- * kernel's address space and never see an app's. */
+ * Another thread of the app may be running on a worker core at the same
+ * time and change what the kernel reads: whatever is checked is a copy. */
 #include "proc.h"
 #include <cz/gfx.h>
 #include <cz/board.h>
@@ -144,25 +142,21 @@ static i64 draw(uproc_t *p, u64 va)
     u16 *out = picture(p, u.out, u.w, u.h);
     if (!out || !p->gpu.verts || !u.num_draws || u.num_draws > CZ_V3D_GL_MAX_DRAWS || (u.draws & 3))
         return -CZ_EINVAL;
-    size_t n = u.num_draws * sizeof(cz_v3d_gl_draw_t), k;
-    const u8 *list = uptr(p, u.draws, n, false, &k);
-    u8 *copy = NULL;
-    if (list && k < n) {               /* across two pieces of its heap */
-        if (!(copy = cz_malloc(n)))
-            return -CZ_ENOMEM;
-        list = copy_in(p, copy, u.draws, n) < 0 ? NULL : copy;
-    }
+    size_t n = u.num_draws * sizeof(cz_v3d_gl_draw_t);
+    cz_v3d_gl_draw_t *list = cz_malloc(n);
+    if (!list)
+        return -CZ_ENOMEM;
     int r = -CZ_EINVAL;
-    if (list && draws_ok(p, (const void *)list, u.num_draws)) {
+    if (copy_in(p, list, u.draws, n) == 0 && draws_ok(p, list, u.num_draws)) {
         cz_v3d_frame_t f = {
             .w = u.w, .h = u.h, .out_rgb565 = out, .clear_rgb565 = u.clear, .store_ms = true, .panel_order = u.panel_order != 0,
-            .no_dither = u.no_dither != 0, .draws = (const void *)list, .num_draws = u.num_draws,
+            .no_dither = u.no_dither != 0, .draws = list, .num_draws = u.num_draws,
             .gl_verts = p->gpu.verts, .gl_verts_cap = p->gpu.nverts,
         };
         memset(&u.stats, 0, sizeof u.stats);
         r = cz_v3d_submit_frame(&f, &u.stats);
     }
-    cz_free(copy);
+    cz_free(list);
     return r < 0 ? r : copy_out(p, va, &u, sizeof u);
 }
 

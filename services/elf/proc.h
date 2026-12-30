@@ -37,6 +37,7 @@ typedef struct uthr {
     cz_thread_t *kt;
     int          tid;                  /* slot + 1 */
     bool         token;                /* unpark came */
+    cz_user_trip_t trip;               /* to another core and back */
     cz_waitq_t   wq, zzz;
     char         name[24];
 } uthr_t;
@@ -54,6 +55,7 @@ struct uproc {
     struct { char name[24]; uintptr_t run; size_t size; } img[PROC_IMAGES];
     region_t     stack[PROC_THREADS];  /* kept for the next thread in the slot */
     uthr_t      *th[PROC_THREADS];
+    u32          trips;                /* of its threads to a worker core */
     int          refs;                 /* threads that still use p */
     cz_waitq_t   gone;                 /* a thread left */
     cz_mutex_t   run;                  /* held by the one thread that is at EL0 */

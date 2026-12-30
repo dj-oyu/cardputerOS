@@ -1,0 +1,137 @@
+<!doctype html><meta charset=utf-8><title>Requests</title>
+<p>Methods, bodies and who may ask whom</p>
+<script src="../kit.js"></script>
+<script type=module>
+const json = async (url, init) => (await fetch(url, init)).json();
+const {other, cross} = await json("where");
+const here = location.origin, page = location.href, all = q => `${other}/state/cors?${q}`;
+let n = 0;
+const key = () => `${Date.now()}-${++n}`, log = k => json(`${other}/state/log?key=${k}`);
+const refused = (name, url, init) => kit.rejects(name, fetch(url, init), "TypeError");
+await kit.run(async function methods() {
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+        const r = await json("echo", {method, body: "a=ü"});
+        kit.is(method, [r.method, r.body, r.type, r.origin], [method, "a=\xc3\xbc", "text/plain;charset=UTF-8", here]);
+    }
+    const r = await json("echo", {method: "post"});
+    kit.is("no body", [r.method, r.body, r.length], ["POST", "", "0"]);
+    kit.is("GET has no Origin", (await json("echo")).origin, null);
+    kit.is("OPTIONS", (await json("echo", {method: "OPTIONS"})).method, "OPTIONS");
+    await refused("CONNECT", "echo", {method: "CONNECT"});
+    await refused("TRACE", "echo", {method: "trace"});
+    await refused("GET with a body", "echo", {body: "x"});
+}, async function bodies() {
+    const send = async body => { const r = await json("echo", {method: "POST", body}); return [r.body, r.type]; };
+    kit.is("URLSearchParams", await send(new URLSearchParams({a: "1 2", b: "&"})), ["a=1+2&b=%26", "application/x-www-form-urlencoded;charset=UTF-8"]);
+    kit.is("Blob", await send(new Blob(["{}"], {type: "application/json"})), ["{}", "application/json"]);
+    kit.is("ArrayBuffer", await send(new Uint8Array([0, 1, 255]).buffer), ["\0\x01\xff", null]);
+    kit.is("a view", await send(new Uint8Array([65, 66, 67, 68]).subarray(1, 3)), ["BC", null]);
+    kit.is("DataView", await send(new DataView(new Uint8Array([65, 66, 67, 68]).buffer, 2)), ["CD", null]);
+    kit.is("anything", await send({}), ["[object Object]", "text/plain;charset=UTF-8"]);
+    const form = new FormData();
+    form.append("name", "v\"1");
+    form.append("file", new File(["text"], "f.txt", {type: "text/plain"}));
+    const [body, type] = await send(form), edge = /^multipart\/form-data; boundary=(\S+)$/.exec(type)?.[1];
+    kit.ok("FormData", edge && body.startsWith("--" + edge) && body.trimEnd().endsWith(`--${edge}--`) && /name="name"\r\n\r\nv"1\r\n/.test(body) &&
+        /name="file"; filename="f.txt"\r\nContent-Type: text\/plain\r\n\r\ntext\r\n/.test(body));
+    const r = new Request("echo", {method: "PUT", body: "once", headers: {"X-Mine": "1"}});
+    const copy = r.clone(), got = await json(r), second = await json(copy);
+    kit.is("Request", [got.method, got.body, got.mine, second.body, r.bodyUsed], ["PUT", "once", "1", "once", true]);
+    await refused("used up", r);
+    kit.is("large", (await json("echo", {method: "POST", body: "x".repeat(300000)})).body, "300000 bytes");
+}, async function xhr() {
+    const x = new XMLHttpRequest();
+    x.open("POST", "echo");
+    x.setRequestHeader("Content-Type", "application/json");
+    x.send('{"a":1}');
+    await new Promise(r => x.onloadend = r);
+    const r = JSON.parse(x.responseText);
+    kit.is("POST", [r.method, r.body, r.type], ["POST", '{"a":1}', "application/json"]);
+    document.cookie = "r_c=1; path=/";
+    for (const [withCredentials, want] of [[false, null], [true, "r_c=1"]]) {
+        const x = new XMLHttpRequest();
+        x.open("GET", all(`allow=${here}&cred=true`));
+        x.withCredentials = withCredentials;
+        x.send();
+        await new Promise(r => x.onloadend = r);
+        kit.is(`withCredentials ${withCredentials}`, /r_c=1/.exec(JSON.parse(x.responseText).cookie)?.[0] ?? null, want);
+    }
+}, async function credentials() {
+    const init = {credentials: "include"};
+    await refused("* is not enough", all("allow=*&cred=true"), init);
+    await refused("needs Allow-Credentials", all(`allow=${here}`), init);
+    await refused("which is true", all(`allow=${here}&cred=True`), init);
+    kit.is("both", (await fetch(all(`allow=${here}&cred=true`), init)).status, 200);
+    kit.is("* for the others", (await fetch(all("allow=*"))).status, 200);
+    await refused("two origins", all(`allow=${here}&allow=${here}`));
+    await refused("a list", all(`allow=${here}, ${here}`));
+    await refused("one like it", all(`allow=${here}.evil.com`));
+    await refused("a part of it", all(`allow=${here.slice(0, -1)}`));
+    await refused("null", all("allow=null"));
+}, async function preflight() {
+    let k = key();
+    const r = await json(all(`key=${k}&allow=${here}&methods=PUT&headers=x-mine,Content-Type`),
+        {method: "PUT", body: "{}", headers: {"X-Mine": "1", "Content-Type": "application/json"}});
+    kit.is("PUT", [r.method, r.mine, r.origin], ["PUT", "1", here]);
+    const [ask, then] = await log(k);
+    kit.is("asked", [ask.method, ask.ask, ask.names, ask.origin, ask.cookie, ask.mine, then.method], ["OPTIONS", "PUT", "content-type,x-mine", here, null, null, "PUT"]);
+    const none = async (name, query, init) => {
+        const k = key();
+        await refused(name, all(`key=${k}&${query}`), init);
+        kit.is(name + ": not sent", (await log(k)).filter(r => r.method !== "OPTIONS").length, 0);
+    };
+    await none("method not allowed", `allow=${here}&methods=POST,PATCH`, {method: "DELETE"});
+    await none("nor by its beginning", `allow=${here}&methods=DELETED`, {method: "DELETE"});
+    await none("header not allowed", `allow=${here}&headers=x-min,x-mine2`, {headers: {"X-Mine": "1"}});
+    await none("* with credentials", `allow=${here}&cred=true&methods=*&headers=*`, {method: "PUT", credentials: "include"});
+    await none("asked without an answer", "methods=PUT", {method: "PUT"});
+    await none("refused", `allow=${here}&methods=PUT&status=403`, {method: "PUT"});
+    await none("JSON is asked first", `allow=${here}`, {method: "POST", body: "{}", headers: {"Content-Type": "application/json"}});
+    kit.is("* for the others", (await json(all("allow=*&methods=*&headers=*"), {method: "DELETE", headers: {"X-Mine": "1"}})).method, "DELETE");
+    k = key();
+    await fetch(all(`key=${k}&allow=${here}`), {method: "POST", body: "a", headers: {"Accept-Language": "de"}});
+    kit.is("simple: not asked", (await log(k)).map(r => r.method), ["POST"]);
+    k = key();
+    await fetch(all(`key=${k}`), {method: "POST", body: "a", mode: "no-cors"}).then(r => kit.is("no-cors", [r.type, r.status, r.url], ["opaque", 0, ""]));
+    kit.is("sent", (await log(k)).map(r => [r.method, r.origin]), [["POST", here]]);
+    await refused("no-cors PUT", all(""), {method: "PUT", mode: "no-cors"});
+}, async function redirects() {
+    const go = (to, status) => `go?status=${status}&to=${encodeURIComponent(to)}`;
+    for (const [status, method, want] of [[301, "POST", "GET"], [302, "POST", "GET"], [303, "PUT", "GET"], [307, "POST", "POST"], [308, "PUT", "PUT"], [302, "PUT", "PUT"]]) {
+        const r = await json(go("echo", status), {method, body: "b"});
+        kit.is(`${status} ${method}`, [r.method, r.body, r.type === null], [want, want === "GET" ? "" : "b", want === "GET"]);
+    }
+    kit.is("manual", (r => [r.type, r.status])(await fetch(go("echo", 302), {redirect: "manual"})), ["opaqueredirect", 0]);
+    await refused("error", go("echo", 302), {redirect: "error"});
+    await refused("for ever", go("/state/go?to=" + encodeURIComponent("/state/away/../go?to=x"), 302) + "&x", {redirect: "error"});
+    const target = all(`allow=*&headers=authorization,x-mine`);
+    const led = await json(go(target, 302), {headers: {"X-Mine": "1", Authorization: "Basic eDp5"}}).catch(e => e.name);
+    kit.is("Authorization stays behind", [led.auth, led.mine], [null, "1"]);
+    kit.is("and here", (await json(go("echo", 302), {headers: {Authorization: "Basic eDp5"}})).auth, "Basic eDp5");
+    const twice = await json(`${cross}/state/cors?allow=*&to=${encodeURIComponent(all("allow=null"))}`);
+    kit.is("two sites on: nobody's", twice.origin, "null");
+    await refused("back home by another", `${other}/state/cors?allow=*&to=${encodeURIComponent(here + "/state/echo")}`);
+}, async function referrer() {
+    const of = async (url, referrerPolicy) => (await json(url, {referrerPolicy})).referer;
+    const o = here + "/", far = all("allow=*");
+    kit.is("here", [await of("echo"), await of("echo", "origin"), await of("echo", "no-referrer"), await of("echo", "same-origin")], [page, o, null, page]);
+    kit.is("elsewhere", [await of(far), await of(far, "same-origin"), await of(far, "no-referrer"), await of(far, "strict-origin")], [o, null, null, o]);
+    kit.is("none", (await json("echo", {referrer: ""})).referer, null);
+    kit.throws("no policy", () => new Request("echo", {referrerPolicy: "all"}), "TypeError");
+}, async function properties() {
+    const r = new Request("echo", {credentials: "omit", mode: "same-origin", referrerPolicy: "origin"}), c = new Request(r, {credentials: "include"});
+    kit.is("Request", [r.credentials, r.mode, r.referrerPolicy, c.credentials, c.mode], ["omit", "same-origin", "origin", "include", "same-origin"]);
+    kit.is("default", (r => [r.credentials, r.mode, r.method])(new Request("echo")), ["same-origin", "cors", "GET"]);
+    kit.throws("credentials", () => new Request("echo", {credentials: "all"}), "TypeError");
+    await refused("same-origin", all("allow=*"), {mode: "same-origin"});
+}, async function beacon() {
+    const k = key();
+    kit.is("taken", navigator.sendBeacon(all(`key=${k}`), "bye"), true);
+    let got = [];
+    for (let i = 0; i < 40 && !got.length; i++) { await kit.sleep(50); got = await log(k); }
+    kit.is("came", got.map(r => [r.method, r.body, r.type, r.origin, /r_c=1/.test(r.cookie)]), [["POST", "bye", "text/plain;charset=UTF-8", here, true]]);
+    kit.is("too large", navigator.sendBeacon("echo", "x".repeat(65537)), false);
+    kit.throws("only http", () => navigator.sendBeacon("ftp://a.test/", ""), "TypeError");
+    document.cookie = "r_c=; path=/; max-age=0";
+});
+</script>

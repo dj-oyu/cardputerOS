@@ -47,10 +47,53 @@ static const char *msc_text(const cz_usbdrive_status_t *s)
     }
 }
 
-static void refresh(bool scan_slots)
+/* ---- the other slot ----------------------------------------------------------------- */
+/* Finding out what it holds means hashing both kernels, seconds on the device: a thread does it. */
+static struct {
+    cz_thread_t *thr;
+    volatile bool stop, done;
+    int result;
+    cz_update_info_t info;
+} scan;
+
+static int scan_progress(void *ctx, int stage, int pct) { return scan.stop; }
+
+static void scan_thread(void *arg)
 {
-    S.have_info = cz_update_info(&S.info, scan_slots) == 0 || S.info.build[0];
+    scan.result = cz_update_info_scan(&scan.info, scan_progress, NULL);
+    scan.done = true;
+}
+
+/* The card is needed (USB drive, an update), or the app ends */
+static void scan_stop(void)
+{
+    if (!scan.thr)
+        return;
+    scan.stop = true;
+    cz_thread_join(scan.thr);
+    scan.thr = NULL;
+}
+
+static void scan_take(void)
+{
+    if (!scan.thr || !scan.done)
+        return;
+    cz_thread_join(scan.thr);
+    scan.thr = NULL;
+    if (scan.result == 0)
+        S.info = scan.info;
+}
+
+static void refresh(void)
+{
+    scan_stop();
+    int r = cz_update_info(&S.info, false);
+    S.have_info = r == 0 || S.info.build[0];
     S.have_pkg = cz_update_find(&S.pkg) == 1;
+    if (r)
+        return;                               /* no card, or the PC has it */
+    scan.stop = scan.done = false;
+    scan.thr = cz_thread_create("usb-scan", scan_thread, NULL, 0, CZ_PRIO_LOW);
 }
 
 /* "0.2" or "0.1 (af1197e6)" when the versions are equal */
@@ -101,11 +144,12 @@ static void prompt_install(void)
     }
     snprintf(S.job_msg, sizeof(S.job_msg), "Checking the update...");
     S.err[0] = 0;
+    scan_stop();
     int r = ak_job_run("Software update", S.job_msg, install_job, NULL, 0);
     if (r < 0) {
         snprintf(msg, sizeof(msg), "Not installed: %s", S.err[0] ? S.err : cz_update_strerror(r));
         ak_message("Update failed", msg);
-        refresh(true);
+        refresh();
         S.in_dialog = false;
         return;
     }
@@ -114,7 +158,7 @@ static void prompt_install(void)
     cz_sleep_ms(400);
     r = cz_update_reboot(S.err, sizeof(S.err));
     ak_message("Update failed", S.err);           /* only returns on error */
-    refresh(true);
+    refresh();
     S.in_dialog = false;
 }
 
@@ -129,6 +173,7 @@ static void start_drive(void)
                     "USB switch (left side): Slave,\ngreen light off. Right USB-C\nto the PC. The SD card becomes\nthe drive "
                     "CARDPUTER. Start?"))
         return;
+    scan_stop();
     char err[128];
     if (cz_usbdrive_start(err, sizeof(err)) < 0)
         ak_message("USB drive", err);
@@ -151,7 +196,7 @@ static bool stop_drive(bool ask)
 /* the session ended (eject, cable, stop): card is back -> look for an update */
 static void session_ended(const cz_usbdrive_status_t *s)
 {
-    refresh(true);
+    refresh();
     if (s->remount) {
         ak_message("USB drive", "The SD card could not be\nmounted again. Restart\nthe device.");
         return;
@@ -177,6 +222,7 @@ static void build(ak_page_t *p)
     S.was_active = s.active;
 
     ak_page_clear(p);
+    scan_take();
     ak_row_t *r;
     char a[24], b[48];
     ak_row_add(p, AK_ROW_HEADER, R_H_USB, "USB DRIVE");
@@ -199,7 +245,7 @@ static void build(ak_page_t *p)
 
     ak_row_add(p, AK_ROW_HEADER, R_H_UPD, "SOFTWARE UPDATE");
     if (!S.have_info)
-        refresh(true);
+        refresh();
     r = ak_row_add(p, AK_ROW_INFO, R_RUNNING, "This system");
     r->icon = AK_IC_INFO;
     if (S.info.slot == 'A' || S.info.slot == 'B')
@@ -233,6 +279,9 @@ static void build(ak_page_t *p)
         ver_label(b, sizeof(b), S.info.other_version[0] ? S.info.other_version : "?", S.info.other_build,
                   S.info.version);
         ak_row_value(r, "%s, slot %c", b, S.info.other_slot);
+    } else if (scan.thr && !S.info.trial && !s.active) {
+        r = ak_row_add(p, AK_ROW_INFO, R_ROLLBACK, "Previous version");
+        ak_row_value(r, "checking...");
     }
     r = ak_row_add(p, AK_ROW_NAV, R_HELP, "How to update");
     r->icon = AK_IC_INFO;
@@ -251,6 +300,8 @@ static const char help_text[] =
     "Recovery from a PC: os.txt on the card selects the version (kernel=kernel8.img or "
     "kernel=kernel8b.img).";
 
+static int rollback_job(void *arg) { return cz_update_rollback(S.err, sizeof(S.err)); }
+
 static int on_enter(ak_page_t *p, ak_row_t *r)
 {
     char msg[200];
@@ -266,7 +317,7 @@ static int on_enter(ak_page_t *p, ak_row_t *r)
         S.was_active = s.active;
         S.end_seq = s.seq;
         if (!s.active)
-            refresh(true);
+            refresh();
         break;
     }
     case R_INSTALL:
@@ -276,9 +327,9 @@ static int on_enter(ak_page_t *p, ak_row_t *r)
         snprintf(msg, sizeof(msg), "Go back to CardputerOS\n%s (%.8s, slot %c)?\nThe device restarts.",
                  S.info.other_version, S.info.other_build, S.info.other_slot);
         if (ak_confirm("Previous version", msg)) {
-            char err[128] = "";
-            if (cz_update_rollback(err, sizeof(err)) < 0) {
-                ak_message("Previous version", err);
+            S.err[0] = 0;
+            if (ak_job_run("Previous version", "Checking it...", rollback_job, NULL, 0) < 0) {
+                ak_message("Previous version", S.err);
             } else {
                 ak_busy("Previous version", "Restarting...", -1, 0);
                 cz_gfx_present();
@@ -331,13 +382,14 @@ static void usb_main(void *arg)
     cz_usbdrive_status(&s);
     S.was_active = s.active;
     S.end_seq = s.seq;
-    refresh(true);
+    refresh();
     if (arg && !strcmp((const char *)arg, "prompt") && S.have_pkg) {
         /* started at boot because an update file is on the card */
         cz_ui_set_title("USB");
         prompt_install();
     }
     ak_page_run(&page);
+    scan_stop();
     stop_drive(false);                        /* HOME / quit: never leave the card exported */
 }
 

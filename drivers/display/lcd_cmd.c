@@ -65,6 +65,11 @@ static int cmd_lcd(cz_tty_t *tty, int argc, char **argv)
                       (u32)((u64)CZ_LCD_WIDTH * CZ_LCD_HEIGHT * 16u * 1000000u / hz));
         return 0;
     }
+    if (!strcmp(argv[1], "strips") && cz_platform() == CZ_PLATFORM_HW) {
+        const int px = cz_st7789_set_strips(argc > 2 ? atoi(argv[2]) : CZ_ST7789_STRIPS_ASK);
+        cz_tty_printf(tty, px ? "strips of %d px, from the %s\n" : "row by row\n", abs(px), px > 0 ? "right" : "left");
+        return 0;
+    }
     if (!strcmp(argv[1], "splash") || !strcmp(argv[1], "test")) {
         const bool show = argc > 2 && argv[1][0] == 't' && !strcmp(argv[2], "show");
         u16 *fb = cz_dma_alloc(CZ_LCD_WIDTH * CZ_LCD_HEIGHT * 2, 64);
@@ -95,7 +100,7 @@ static int cmd_lcd(cz_tty_t *tty, int argc, char **argv)
                       (unsigned long long)(t1 - t0), (unsigned long long)(t2 - t0));
         return 0;
     }
-    cz_tty_printf(tty, "usage: lcd [on|off|recover|bl <0-100>|hz [100 kHz units]|splash [text]|test [show]]\n");
+    cz_tty_printf(tty, "usage: lcd [on|off|recover|bl <0-100>|hz [100 kHz units]|strips [N|-N|0]|splash [text]|test [show]]\n");
     return 1;
 }
-CZ_SHELL_CMD(lcd, "lcd [on|off|recover|bl N|hz [N]|splash|test [show]] - display status and control", cmd_lcd);
+CZ_SHELL_CMD(lcd, "lcd [on|off|recover|bl N|hz [N]|strips [N]|splash|test [show]] - display status and control", cmd_lcd);

@@ -15,7 +15,8 @@ static int fails, checks;
 
 /* ---- shim ---- */
 static int yields;
-void cz_yield(void) { yields++; }
+void cz_breathe(void) { yields++; }
+int cz_away(int (*fn)(void *), void *arg, size_t stack) { (void)stack; return fn(arg); }
 #include <time.h>
 u64 cz_time_us(void)
 {
