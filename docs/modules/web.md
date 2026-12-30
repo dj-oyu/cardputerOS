@@ -316,6 +316,8 @@ Pictures and fonts are not loaded. `web_tell()` wakes the reader where the app w
 
 SVG files load nothing themselves and run no scripts. The renderer gives other threads the CPU only when it allocates, so `tools/web_engine.py` patches a few places of the pinned sources
 (`PATCHES`) where a small page could compute for long; `display_test.c` measures the longest time without an allocation. Look at them again when the pin moves.
+Background tiles smaller than a pixel are one of them: one copy of the picture stands for as many tiles as fill a pixel, so the area gets their mean
+colour (it stayed empty before), and at most 32 x 32 copies make the block that is repeated (256 x 256 before, for every layer).
 
 **An emptied page.** Some libraries remove the whole page when they fail. If the body has nothing left to read half a second after an error, the app
 opens the address again without scripts and says so.

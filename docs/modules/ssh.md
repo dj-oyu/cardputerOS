@@ -37,6 +37,8 @@ Owner paths: `net/ssh/**`, `include/cz/ssh.h` (additive), `tests/host/ssh/**`.
 * Client: one reader thread (24 KB) per connection. The `ssh` command adds an input thread (8 KB).
 * Buffers: one 32 KB receive ring per channel (= SSH window), packet buffers sized on demand (max 64 KB).
   About 50 KB plus stacks per idle connection. Code: 44 KB text, 0.7 KB bss.
+* A channel is freed by `ssh_chan_reap()`, which any thread of the connection may call after a send that blocked.
+  It leaves a channel alone while a session thread uses it (`busy`) or one of its messages is being handled (`pins`).
 * No polling. Everything blocks on a socket or wait queue. Idle loops wake every 15 s (server) and 1 s (the
   `ssh` command's output loop). TCP keepalive is 300 s.
 

@@ -11,22 +11,25 @@
 #include <unistd.h>
 
 static cz_ssh_client_t *g_cl;
+static bool g_done, g_using;     /* main is about to close it; the stdin thread is in a call that uses it */
 
 static void stdin_main(void *arg)
 {
     (void)arg;
-    cz_tty_t *t = cz_ssh_client_tty(g_cl);
     char buf[16384];
-    for (;;) {
+    while (!g_done) {
         host_unlock();
         ssize_t n = read(0, buf, sizeof(buf));
         host_lock();
-        if (n <= 0)
-            break;
-        if (t->write(t, buf, (size_t)n) < 0)
+        if (g_done)
+            return;
+        cz_tty_t *t = cz_ssh_client_tty(g_cl);
+        g_using = true;
+        int r = n > 0 ? t->write(t, buf, (size_t)n) : cz_ssh_client_send_eof(g_cl);
+        g_using = false;
+        if (n <= 0 || r < 0)
             return;
     }
-    cz_ssh_client_send_eof(g_cl);
 }
 
 static int ask_pw(void *ctx, char *buf, size_t len)
@@ -100,7 +103,14 @@ int main(int argc, char **argv)
         host_lock();
     }
     int st = cz_ssh_client_wait(g_cl, 10000);
-    cz_ssh_client_close(g_cl);
+    g_done = true;
+    for (int i = 0; g_using && i < 5000; i++) {
+        host_unlock();
+        usleep(1000);
+        host_lock();
+    }
+    if (!g_using)
+        cz_ssh_client_close(g_cl);
     host_unlock();
     return st < 0 ? 0 : st;
 }
