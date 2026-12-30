@@ -26,8 +26,9 @@
 #define SHAPOGFX_FORMAT_RGB565_SWAPPED 0
 #define SHAPOGFX_FORMAT_RGB565 1
 
-/* 320x170 fits in 11-bit coordinates (max 2047). */
-#define SHAPOGFX_COORD_BITS 11
+/* Desktop windows are drawn in physical pixels: a 4K monitor needs 12 bits
+ * (max 4095; the LCD alone would fit in 9). */
+#define SHAPOGFX_COORD_BITS 12
 
 /* ---- 2D renderer -------------------------------------------------------- */
 #define SHAPOGFX2D_TRANSFORM 1   /* affine transforms stay available */

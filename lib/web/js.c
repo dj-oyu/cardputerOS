@@ -62,6 +62,16 @@ static struct {
     u32  edits;                  /* counts what may move elements: changes, loaded pictures, scrolling */
     bool watch, moved;           /* the page wants to know (apis.js); it has to look */
     u64  ops_us;
+    u64 behind;                  /* web.profile: the scripts were done and core 0 was not yet, us */
+    u32 turns;
+    bool ahead;                  /* web.ahead */
+    bool leave;                  /* the scripts may end a turn without waiting for core 0 */
+    u32 over;                    /* so many of these ends core 0 has come to */
+    /* These four are the scripts' own: */
+    u32 early;                   /* so many turns ended so */
+    u32 shown;                   /* the last of them with a picture, counted from 1 */
+    bool shows;                  /* this turn has one */
+    bool unsure;                 /* what they posted since the last call may count in `edits` */
     int  tz;                     /* time.tz_offset_min, as of this turn */
     char *answer;                /* the last text for the scripts, if they are not on core 0 */
     size_t nanswer;
@@ -101,6 +111,7 @@ static void on_home(void (*fn)(void *), void *arg)
     const u64 t = cz_time_us();
     web_side_call(timed, &s);
     const u64 now = cz_time_us(), waited = now - t - s.us;
+    J.unsure = false;
     if (waited > 20000)
         J.t0 = CZ_MIN(J.t0 + waited, now);
 }
@@ -149,6 +160,10 @@ static void work(void *arg)
     J.tz = cz_setting_get_int("time.tz_offset_min", 0);
     int rc = oxide_page_run(mb << 20);
     web_gl_end();
+    if (J.early)
+        CZ_LOGI("web", "scripts began %u turns while the last was still being drawn", (unsigned)J.early);
+    if (J.turns)
+        CZ_LOGI("web", "scripts waited %u us at the ends of %u turns for what they had asked for before", (unsigned)J.behind, (unsigned)J.turns);
     web_prof_say("end", 3);
     web_prof_stop();
     if (rc && !J.halt && !J.stop)
@@ -184,6 +199,7 @@ void web_js_start(void)
     cz_sem_init(&J.wake, 0);
     cz_sem_init(&J.gone, 0);
     J.want_top = J.want_left = -1;
+    J.ahead = cz_setting_get_int("web.ahead", 1) != 0;
     J.limit_us = (u32)CZ_MAX(1, CZ_MIN(cz_setting_get_int("web.script_seconds", 10), 60)) * 1000000u;
     J.running = true;
     if (!cz_thread_create("webjs", work, NULL, STACK_SIZE, CZ_PRIO_LOW))   /* the scripts have a stack of their own */
@@ -216,6 +232,7 @@ static bool event(int kind, i32 a, i32 b, i32 c, char *text)
     J.ev[J.nev].v[2] = b;
     J.ev[J.nev].v[3] = c;
     J.ev[J.nev++].text = text;
+    __atomic_store_n(&J.leave, false, __ATOMIC_RELEASE);
     cz_sem_post(&J.wake);
     return true;
 }
@@ -409,15 +426,69 @@ static int idle(i32 ms, i32 *ev)
     return rc;
 }
 
-typedef struct { i32 ms, *ev; int rc; } idle_t;
+/* A page whose WebGL canvas is a layer (layer.c) and that is late for its next frame: must its scripts wait at the end of a turn
+ * until all is drawn?  Not if nothing but pictures of WebGL came of the turn, for these need nobody but the thread of the
+ * scripts on core 0.  So the end of such a turn goes into the queue like a drawing (TURN_OVER), and the next one begins.
+ *
+ * Core 0 is never more than a frame behind: a turn with a picture ends so only when it has come to the end of the last such turn.
+ * Turns without one (a page has two or three for each frame, for its timers) may be up to AHEAD.  There is no leave while
+ * there is an event or a file for the scripts, the page has changed, or the display is off: then the next turn ends in idle(),
+ * as always. */
+#define TURN_OVER (-2)                   /* SIDE_CALL is -1 */
+#define AHEAD 8
+#define LATE_MS 4                        /* what page.js leaves to others between two frames: core 0 is not ours now */
+
+static void give_leave(void)
+{
+    const bool ok = J.ahead && web_layer_live() && cz_display_is_on() && !J.stop && !J.halt && !J.nev && !J.travelled && !J.moved &&
+                    !((J.changed | J.dirty) & ~WEB_NEWS_GL) && !web_load_waits();
+    __atomic_store_n(&J.leave, ok, __ATOMIC_RELEASE);
+}
+
+static void turn_over(void)
+{
+    if (J.dirty) {
+        J.changed |= J.dirty;
+        web_tell();
+        J.dirty = 0;
+    }
+    give_leave();
+    __atomic_store_n(&J.over, J.over + 1, __ATOMIC_RELEASE);
+}
+
+static bool go_ahead(i32 ms, i32 *ev)
+{
+    const bool shows = J.shows;
+    J.shows = false;
+    if (ms < 0 || ms > LATE_MS || !cz_res_on_worker() || ending())
+        return false;
+    const u32 over = __atomic_load_n(&J.over, __ATOMIC_ACQUIRE);
+    if (!__atomic_load_n(&J.leave, __ATOMIC_ACQUIRE) || J.early - over >= AHEAD || (shows && (i32)(over - J.shown) < 0) ||
+        !web_side_post(TURN_OVER, (i32[3]){ 0 }, "", 0, "", 0))
+        return false;
+    J.early++;
+    if (shows)
+        J.shown = J.early;
+    web_side_kick();
+    J.t0 = cz_time_us();
+    ev[1] = 1;                           /* page.js: a frame that is due in LATE_MS may begin */
+    return true;
+}
+
+typedef struct { i32 ms, *ev; int rc; u64 t; } idle_t;
 static void idle_here(void *arg)
 {
     idle_t *q = arg;
+    if (q->t)
+        J.behind += cz_time_us() - q->t, J.turns++;
     q->rc = idle(q->ms, q->ev);
+    give_leave();
 }
 int web_js_idle(i32 ms, i32 *ev)
 {
-    idle_t q = { ms, ev, 0 };
+    if (go_ahead(ms, ev))
+        return 0;
+    idle_t q = { ms, ev, 0, web_prof_begin() };
     on_home(idle_here, &q);
     return q.rc;
 }
@@ -670,7 +741,7 @@ static void serve(i32 op, const i32 *a, const char *s, size_t sn, const char *t,
         J.edits++;
     }
     else if ((rc == 1 && (op == WEB_DOM_PAINT || op == WEB_DOM_PUT)) || (rc >= 0 && (WEB_DOM_PAINTS & (1ull << op))))
-        J.dirty |= WEB_NEWS_CANVAS;
+        J.dirty |= web_gl_putting() ? WEB_NEWS_GL : WEB_NEWS_CANVAS;
     if (rc >= 0 && (WEB_DOM_TEXTS & (1ull << op))) {
         if (op == WEB_DOM_GET && !rc)
             out->kind = NOTHING;
@@ -682,6 +753,10 @@ static void serve(i32 op, const i32 *a, const char *s, size_t sn, const char *t,
 void web_js_posted(i32 op, const i32 *a, const char *s, size_t sn, const char *t, size_t tn)
 {
     reply_t none;
+    if (op == TURN_OVER) {
+        turn_over();
+        return;
+    }
     serve(op, a, s, sn, t, tn, &none);
 }
 
@@ -735,7 +810,12 @@ void web_js_host(i32 op, const i32 *a, const char *s, size_t sn, const char *t, 
     out->number = 0;
     if (op == 101)
         out->number = (double)cz_time_us() / 1000;
-    else if (!no_answer(op, a) || !web_side_post(op, a, s, sn, t, tn))
+    else if (op == WEB_API_EDITS && !J.unsure)       /* once a turn: not worth to wait for all that is still to be drawn */
+        out->number = __atomic_load_n(&J.edits, __ATOMIC_RELAXED);
+    else if (no_answer(op, a) && web_side_post(op, a, s, sn, t, tn)) {
+        J.shows |= op == WEB_GL_SHOW;
+        J.unsure |= op < 100;
+    } else
         on_home(answer, &(ask_t){ op, a, s, t, sn, tn, out });
     web_prof_end(op, t0);
 }

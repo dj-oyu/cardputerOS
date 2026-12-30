@@ -7,8 +7,13 @@
 #include <cz/gfx.h>
 
 #define WEB_URL_MAX 2048
-#define WEB_W       CZ_LCD_WIDTH
-#define WEB_H       (CZ_LCD_HEIGHT - 11 - CZ_UI_APP_Y)   /* above the key line */
+/* What of a page is shown at once, in its own pixels: 320x147 on the LCD, above the key line; what the window has room for on
+ * a monitor.  dots: how many of the frame's pixels one of them has in each direction.  Only web_engine_size() changes it. */
+#define WEB_KEYS_H  11
+typedef struct { int w, h, dots; } web_screen_t;
+extern web_screen_t web_screen;
+#define WEB_W       (web_screen.w)
+#define WEB_H       (web_screen.h)
 
 /* ---- fetch.c ---- */
 enum { WEB_LOAD_PAGE = 0, WEB_LOAD_SHEET, WEB_LOAD_IMAGE, WEB_LOAD_FONT,   /* as in blood/session.blood */
@@ -57,7 +62,8 @@ u8 *web_font(int which, size_t *len);
 /* ---- engine.c ---- */
 enum { WEB_OP_QUIT = 0, WEB_OP_OPEN, WEB_OP_DRAW, WEB_OP_IMAGES, WEB_OP_FIND, WEB_OP_FRESH, WEB_OP_DOM,
        WEB_OP_FETCH /* gets the page for WEB_OP_OPEN; the old one stays */, WEB_OP_FONTS /* those that .fonts counts */,
-       WEB_OP_NEAR /* pictures near top: takes those that have come, asks for the others, does not wait */, WEB_OP_SLIDE /* web_engine_slide() */ };
+       WEB_OP_NEAR /* pictures near top: takes those that have come, asks for the others, does not wait */, WEB_OP_SLIDE /* web_engine_slide() */,
+       WEB_OP_SIZE /* web_engine_size() */ };
 typedef struct { u32 id, url; i32 x, y, w, h; u32 info; } web_link_t;   /* url: offset into .strings; "": only scripts know; info: WEB_FORM_INFO */
 typedef struct {
     int   rc;                    /* of the last command: 0, -CZ_E* (see err; the old page stays unless !loaded) */
@@ -73,7 +79,7 @@ typedef struct {
     int   nlinks, clinks;
     char *strings;
     size_t nstrings, cstrings;
-    u16  *frame;                 /* WEB_W x WEB_H, after WEB_OP_DRAW */
+    u16  *frame;                 /* WEB_W x WEB_H, times .dots each, after WEB_OP_DRAW */
     char  doing[80];             /* what it is waiting for */
     int   fonts;                 /* the page wants so many fonts of its own */
     i32   width;                 /* pixels: more than WEB_W if the page can be moved sideways */
@@ -86,6 +92,11 @@ typedef struct {
 web_view_t *web_engine_start(void);
 void web_engine_stop(void);
 void web_engine_run(int op, u32 top, const char *url);
+/* Another screen.  A page stays and is laid out for it.  false: no memory, nothing has changed. */
+bool web_engine_size(int w, int h, int dots);
+/* WEB_OP_DRAW.  moved: the page is as it was at the last one and only `top` is another: then the frame is moved, and
+ * only what comes into sight is painted. */
+void web_engine_draw(u32 top, bool moved);
 void web_engine_left(int left);           /* the column that the next commands begin at */
 enum { WEB_SLIDE_LEFT = 0, WEB_SLIDE_RIGHT, WEB_SLIDE_SHOW };
 void web_engine_slide(int how, u32 top, int node);       /* WEB_OP_SLIDE; node: the one to show, or that is chosen (-1) */
@@ -154,6 +165,25 @@ enum { WEB_GL_NEW = 113, WEB_GL_RUN, WEB_GL_DATA, WEB_GL_ASK, WEB_GL_READ, WEB_G
 void web_gl_call(i32 op, const i32 *a, const char *s, size_t sn, const char *t, size_t tn, web_reply_t *out);
 void web_gl_shown(void);         /* the app takes the picture: the next frame starts empty */
 void web_gl_end(void);           /* the page goes: all contexts too */
+#define WEB_GL_SIDE 512                  /* the largest picture, each way */
+typedef struct {
+    int node, w, h, page_w;      /* page_w: as the page gets it, up to 7 less */
+    bool straight;               /* px4 is not multiplied with alpha */
+    const u16 *px;               /* one of them */
+    const u32 *px4;              /* RGBA, the red one lowest */
+} web_gl_picture_t;
+bool web_gl_last(web_gl_picture_t *p);   /* the only canvas with WebGL, and it has been shown; px or px4 only says which */
+void web_gl_kept(u32 *to);               /* its picture as the page got it: page_w x h, RGBA */
+void web_gl_tame(u32 *px, int n, bool straight);
+bool web_gl_putting(void);               /* what goes to the page now is from here */
+
+/* ---- layer.c: the picture of WebGL as a layer of the display ---- */
+bool web_layer_start(int top, int left, void (*paint)(cz_gfx_t *to));     /* paint: the page of the last draw, into the target `to`.  false: draw() */
+bool web_layer_live(void);               /* and pictures still go there */
+bool web_layer_on(void);                 /* leave() before the page is painted */
+u32  web_layer_leave(void);              /* the page has the last picture again; how long it was one, ms.  It is seen until the next present */
+void web_layer_gone(void);               /* after that */
+bool web_layer_show(const web_gl_picture_t *p);      /* false: put it into the page */
 
 /* ---- prof.c: setting web.profile ---- */
 enum { WEB_PROF_FIRST = 256, WEB_PROF_ENGINE = 256, WEB_PROF_BUILTINS, WEB_PROF_PAGE_JS, WEB_PROF_COMPILE, WEB_PROF_RUN, WEB_PROF_MODULE_COMPILE,
@@ -218,7 +248,7 @@ void web_js_scrolled(int top);   /* by the app, for the page */
 void web_js_host(i32 op, const i32 *a, const char *s, size_t sn, const char *t, size_t tn, web_reply_t *out);
 int  web_js_poll(void);          /* yields if it is time; 1: stop */
 void web_js_yield(void);         /* on the scripts' thread; the time of the others does not count */
-enum { WEB_NEWS_PAGE = 1, WEB_NEWS_CANVAS = 2 };
+enum { WEB_NEWS_PAGE = 1, WEB_NEWS_CANVAS = 2, WEB_NEWS_GL = 4 /* only a new picture of WebGL */ };
 typedef struct { int id, x, y; } web_click_t;      /* id: of a web_link_t, or -1 for the place on the screen */
 enum { WEB_JS_SLOW = 1, WEB_JS_PAGE, WEB_JS_FAILED, WEB_JS_BLANK /* they failed and emptied it */ };
 typedef struct {
@@ -235,9 +265,10 @@ void web_js_stop(void);          /* before the page goes; no command may be runn
 bool web_js_running(void);
 bool web_js_resting(void);       /* they wait for a timer, an event or a file */
 bool web_js_click(web_click_t e);
-/* Kinds 3 to 6 of what page.js is told (1: a click, 2: an error).  False: no script runs, or it is too busy. */
+/* Kinds 3 to 7 of what page.js is told (1: a click, 2: an error).  False: no script runs, or it is too busy. */
 enum { WEB_JS_KEY = 3 /* code, CZ_MOD_* | action << 8, character */, WEB_JS_CHANGED /* a control: by a window of the app */,
-       WEB_JS_TEXT /* from the input method */, WEB_JS_LEAVE /* nothing has the focus any more */ };
+       WEB_JS_TEXT /* from the input method */, WEB_JS_LEAVE /* nothing has the focus any more */,
+       WEB_JS_SIZE /* web_screen is another one */ };
 bool web_js_event(int kind, i32 a, i32 b, i32 c);
 bool web_js_text(const char *text);
 int  web_js_wants(void);         /* 1: keys, 2: also when they are released */

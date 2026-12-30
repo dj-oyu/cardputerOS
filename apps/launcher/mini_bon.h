@@ -83,7 +83,8 @@ static void fire_body(const cz_shapo_surface_t *dst,void *data)
 
 static void fire_pair(cz_shapo_t *g,mini_fire_t *p,int layer)
 {
-    if(!fire_rows[0]) {
+    // The cached masks are for the LCD: draw smooth circles in a HiDPI window.
+    if(!fire_rows[0] || cz_gfx_scale_of(cz_gfx())>1) {
         for(int i=layer;i<layer+2;i++)
             dot(g,p->x,p->y+fire_disc[i].dy,fire_disc[i].r,fire_disc[i].color);
         return;
@@ -117,19 +118,20 @@ static void fire_tips(const cz_shapo_surface_t *dst,void *data)
 {
     const mini_fire_t *p=data;
     const cz_rect_t c=dst->clip;
+    const int z=dst->scale,den=9*z;
     static const u16 color[]={RGB(255,106,23),RGB(255,169,26),RGB(255,218,66)};
     for(int y=c.y0;y<c.y1;y++) {
-        int h=2*(p->y-8-y),j=h/9,f=h%9;
+        int h=2*(z*(p->y-7)-1-y),j=h/den,f=h%den;
         u16 *row=cz_shapo_row(dst,y);
         int mid[5],radius[5];
         for(int i=0;i<5;i++) {
             const i16 *x=p->center[i]+j,*r=p->heat[i]+j;
-            mid[i]=(p->x*36+x[0]*(9-f)+x[1]*f+18)/36;
-            radius[i]=r[0]*(9-f)+r[1]*f;
+            mid[i]=(z*p->x*36+x[0]*(den-f)+x[1]*f+18)/36;
+            radius[i]=r[0]*(den-f)+r[1]*f;
         }
         // Merge all five spans before advancing to the next hotter band.
         for(int k=0;k<3;k++)for(int i=0;i<5;i++) {
-            int width=radius[i]-k*89;
+            int width=radius[i]-z*k*89;
             if(width<18)continue;
             int r=width/36;
             int end=CZ_MIN(c.x1,mid[i]+r+1);

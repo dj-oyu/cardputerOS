@@ -823,10 +823,11 @@ priv fn draw_caret(p: Page, mut bm: raster.Bitmap, view: base.Rect) {
 }
 
 priv fn tint(mut bm: raster.Bitmap, r: base.Rect, view: base.Rect, red: u32, green: u32, blue: u32, a: u32) {
-    let x0 = std.num.max(r.x - view.x, 0.0).to_u32()
-    let y0 = std.num.max(r.y - view.y, 0.0).to_u32()
-    let x1 = std.num.min(std.num.max(r.x + r.w - view.x, 0.0).to_u32(), bm.w)
-    let y1 = std.num.min(std.num.max(r.y + r.h - view.y, 0.0).to_u32(), bm.h)
+    let k = bm.w.to_f32() / view.w
+    let x0 = std.num.max((r.x - view.x) * k, 0.0).to_u32()
+    let y0 = std.num.max((r.y - view.y) * k, 0.0).to_u32()
+    let x1 = std.num.min(std.num.max((r.x + r.w - view.x) * k, 0.0).to_u32(), bm.w)
+    let y1 = std.num.min(std.num.max((r.y + r.h - view.y) * k, 0.0).to_u32(), bm.h)
     let y = y0
     while y < y1 {
         let x = x0

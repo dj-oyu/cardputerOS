@@ -352,10 +352,11 @@ static void move_sel(ak_page_t *p, int dir, bool wrap)
 void ak_draw_footer(const char *hint)
 {
     const cz_theme_t *t = th();
-    cz_gfx_fill_rect(0, AK_FOOTER_Y, W, H - AK_FOOTER_Y, t->bg);
-    cz_gfx_hline(0, AK_FOOTER_Y, W, ak_blend(t->dim, t->bg, 70));
+    const int w = cz_gfx()->width, y = cz_gfx()->height - (H - AK_FOOTER_Y);      /* more than W x H with cz_ui_set_reflow */
+    cz_gfx_fill_rect(0, y, w, H - AK_FOOTER_Y, t->bg);
+    cz_gfx_hline(0, y, w, ak_blend(t->dim, t->bg, 70));
     if (hint)
-        ak_text_fit(6, AK_FOOTER_Y + 2, hint, W - 12, &cz_font_6x8, t->dim, t->bg);
+        ak_text_fit(6, y + 2, hint, w - 12, &cz_font_6x8, t->dim, t->bg);
 }
 
 static void draw_row(ak_page_t *p, int slot, bool has_scroll)
@@ -727,7 +728,7 @@ static int page_run(ak_page_t *p)
 void ak_busy(const char *title, const char *msg, int pct, int frame)
 {
     const cz_theme_t *t = th();
-    int bw = 260, bh = 70, bx = (W - bw) / 2, by = CZ_UI_APP_Y + (CZ_UI_APP_H - bh) / 2;
+    int bw = 260, bh = 70, bx = (cz_gfx()->width - bw) / 2, by = CZ_UI_APP_Y + (cz_gfx()->height - CZ_UI_APP_Y - bh) / 2;
     cz_color_t panel = ak_blend(t->fg, t->bg, 24);
     if (frame <= 0) {
         cz_gfx_round_rect(bx, by, bw, bh, 6, panel, true);

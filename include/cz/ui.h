@@ -197,6 +197,38 @@ void cz_ui_set_lcd_view(int x, int y);
  * With cz_ui_set_reflow the app's screen has the monitor's proportions.  Read
  * the size again after this call.  Returns the previous state. */
 bool cz_ui_set_window_full(bool on);
+/* The same for a maximised window, which keeps its title bar and the task bar.  The
+ * user can make it smaller again. */
+bool cz_ui_set_window_max(bool on);
+/* The LCD does not mirror the caller's window while a monitor is connected, but
+ * shows a picture of its own (320x170, the status bar on top): the app draws it
+ * between cz_ui_lcd_begin() and cz_ui_lcd_end(), with the usual cz_gfx calls.
+ * It stays until it is drawn again; do that at every CZ_UI_EV_REDRAW, too.
+ * begin answers false if there is nothing to draw on (no monitor, wm.lcd=0);
+ * then no end.  Between them do not wait, present or call cz_ui.  Not for ELF
+ * apps.  cz_ui_set_lcd_panel returns the previous state. */
+bool cz_ui_set_lcd_panel(bool on);
+bool cz_ui_lcd_begin(void);
+void cz_ui_lcd_end(void);
+/* A picture that changes often over a part of the caller's window on a monitor, enlarged by the display's
+ * hardware where it can (nothing else in front of it, a whole-numbered wm.scale), else by the CPU.  `cover` is
+ * what the app has above it.  x, y, dw, dh count in the pixels of cz_gfx() times its scale.  The buffers are the
+ * caller's, from cz_memalign(64, ...) with pitches of whole 64 bytes; they are read until 20 ms after another one, or NULL,
+ * was set.  Not for ELF apps.  All answer false when there is none (any more): no monitor, it is dark, or the
+ * window has another size: then draw the picture as usual. */
+typedef struct {
+    const void *px;                 /* RGB565, or alpha: 0xAARRGGBB, multiplied with it */
+    size_t skip;                    /* bytes from px to the first pixel that is shown */
+    int   w, h, pitch;
+    bool  alpha;
+    int   x, y, dw, dh;
+    const u32 *cover;               /* dw x dh, as with alpha; NULL: nothing */
+    int   cover_pitch;
+} cz_ui_over_t;
+bool cz_ui_over_ready(void);                      /* would there be one? */
+bool cz_ui_set_over(const cz_ui_over_t *o);       /* NULL: away with it */
+void cz_ui_over_last(void);                       /* it goes with the app's next present, so that nothing is missing between */
+bool cz_ui_over_frame(const void *px);            /* the next picture, of the same shape; from any thread of the app */
 /* Post a key event to the foreground app as if typed (automation, tests). */
 void cz_ui_inject_key(const cz_key_event_t *ev);
 

@@ -31,8 +31,8 @@ static void cat_wire(cz_shapo_t *g,int x,int y,int side,const i8 *p,int n,u16 co
 {
     for (int i=2;i<n;i+=2) {
         int a=x+side*p[i-2],b=y+p[i-1],c=x+side*p[i],d=y+p[i+1];
-        cz_shapo_line_f(g,a,b-1,c,d-1,color,50);
-        cz_shapo_line_f(g,a,b+1,c,d+1,color,50);
+        cz_shapo_line_f(g,a+.5f,b-.5f,c+.5f,d-.5f,color,50);
+        cz_shapo_line_f(g,a+.5f,b+1.5f,c+.5f,d+1.5f,color,50);
         cz_shapo_line(g,a,b,c,d,color);
     }
 }

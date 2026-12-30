@@ -1,4 +1,4 @@
-/// Boxes with `position: fixed` or `sticky` on a screen of 320x147: a bar that is a tenth of a telephone covers a third of it.
+/// Boxes with `position: fixed` or `sticky`, made for a screen of 320x147: a bar that is a tenth of a telephone covers a third of it.
 /// The page is one long picture here and nothing follows the scrolling, so what counts is what they cover where they stand.
 /// The layout keeps where it put them (`tree.pins`); `settle` moves them from there, and `unsettle` puts them back.
 namespace czweb

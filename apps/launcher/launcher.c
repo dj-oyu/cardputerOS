@@ -513,12 +513,12 @@ static void draw_list(void)
         u16 col = tile_color(a);
         cz_gfx_round_rect(9,y+3,24,24,5,col,true);
         const u8 *mask = builtin_icon(a->id);
-        if (mask || a->icon) {
+        if (!a->icon && mask) {
+            cz_gfx_alpha_mask_scaled(11,y+5,20,20,mask,32,32,CZ_WHITE);
+        } else if (a->icon) {
             u16 icon[20*20];
-            for (int j=0; j<400; j++) {
-                int k = (j/20*32/20)*32 + (j%20)*32/20;
-                icon[j] = a->icon ? a->icon[k] : cz_color_blend(CZ_WHITE,col,mask[k]);
-            }
+            for (int j=0; j<400; j++)
+                icon[j] = a->icon[(j/20*32/20)*32 + (j%20)*32/20];
             cz_gfx_blit_key(11,y+5,20,20,icon,0xf81f);
         } else {
             char g[2] = {a->glyph ? a->glyph : app_title(a)[0],0};

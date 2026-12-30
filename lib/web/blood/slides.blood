@@ -120,6 +120,15 @@ priv fn page_width(p: Page) -> f32 {
     p.tree.page.w
 }
 
+/// Whether draw_slides() has something to draw in `view`: then the bars depend on where the view ends.
+priv fn bars_in(p: Page, view: base.Rect) -> bool {
+    for b in p.slides {
+        let r = window_of(p, b)
+        if r.y < view.y + view.h && r.y + r.h > view.y { return true }
+    }
+    false
+}
+
 /// A bar at the lower edge of each box in sight that can be moved, over the painted page.
 priv fn draw_slides(p: Page, mut bm: raster.Bitmap, view: base.Rect) {
     for b in p.slides {

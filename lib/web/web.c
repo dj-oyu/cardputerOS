@@ -14,7 +14,7 @@
 #include "cookies.h"
 #include "load.h"
 
-#define STEP    40
+#define STEP    CZ_MAX(40, WEB_H / 8)
 
 static char pending[WEB_URL_MAX];        /* from the shell command */
 
@@ -25,6 +25,9 @@ static struct {
     bool plain;                          /* open without scripts */
     bool images, moved;                  /* web.images; the page is not laid out as when near() last looked */
     int near;                            /* top at that time */
+    web_screen_t failed;                 /* there was no memory for this one */
+    int still, need;                     /* so many pictures of WebGL came and nothing else; a layer after how many (layer.c) */
+    bool layers, late;                   /* web.layers; one picture may have come before the layer was there */
 } A;
 
 static const char *link_url(int i) { return A.v->strings + A.v->links[i].url; }
@@ -52,27 +55,105 @@ static void outline_selection(bool filled)
     }
 }
 
-/* From the picture the engine left; no layout, no painting of the page. */
-static void show(void)
+static const char *hint(void)
 {
-    cz_gfx_blit(0, CZ_UI_APP_Y, WEB_W, WEB_H, A.v->frame);
+    if (A.sel < 0)
+        return max_left() || A.v->slides ? "J L sideways  <> links  G address  Esc back" :
+               web_ask_ready() ? "G address  <> links  S save  A ask  Esc back" : "G address  <> links  I images  S save  Esc back";
+    u32 info = A.v->links[A.sel].info;
+    if (web_form_is_control(info))
+        return web_form_hint(info, web_form_focus() != (int)A.v->links[A.sel].id);
+    return *link_url(A.sel) ? link_url(A.sel) : "Enter press";
+}
+
+/* The LCD while the page is on a monitor: what it is and where one is on it, but never the page.  Drawn only when that
+ * has changed: a canvas that moves does not come this way.  busy: what one waits for, or NULL. */
+static void lcd(const char *busy, bool again)
+{
+    typedef struct { char title[96], url[256], link[128], keys[64], busy[96]; int top, height, h; cz_color_t bg; } what_t;
+    static what_t was;
+    what_t now;
+    memset(&now, 0, sizeof now);
+    const char *l = !busy && A.sel >= 0 && A.v->loaded ? link_url(A.sel) : "";       /* the engine writes them while one waits */
+    if (A.v->loaded) {
+        snprintf(now.title, sizeof now.title, "%s", A.v->title);
+        snprintf(now.url, sizeof now.url, "%s", strncmp(A.v->url, "web:", 4) ? A.v->url : "");
+        now.top = A.top;
+        now.height = A.v->height;
+    }
+    snprintf(now.link, sizeof now.link, "%s", l);
+    snprintf(now.keys, sizeof now.keys, "%s", busy ? "Esc stop" : *l ? "Enter open  <> links  Esc back" : hint());
+    if (busy)
+        snprintf(now.busy, sizeof now.busy, "%s  %s", busy, A.v->doing);
+    now.h = WEB_H;
+    now.bg = cz_theme()->bg;
+    if ((!again && !memcmp(&now, &was, sizeof now)) || !cz_ui_lcd_begin())
+        return;
+    was = now;
+    const cz_theme_t *t = cz_theme();
+    const int y0 = CZ_UI_APP_Y, w = CZ_LCD_WIDTH;
+    cz_gfx_fill_rect(0, y0, w, CZ_LCD_HEIGHT - y0, t->bg);
+    cz_gfx_text_box(&(cz_rect_t){ 6, y0 + 4, w - 6, y0 + 36 }, now.title[0] ? now.title : "Web", &cz_font_8x16, t->fg, t->bg, CZ_ALIGN_LEFT, 16, true);
+    cz_gfx_text_box(&(cz_rect_t){ 6, y0 + 42, w - 6, y0 + 72 }, now.url, &cz_font_6x8, t->accent, t->bg, CZ_ALIGN_LEFT, 10, true);
+    if (now.link[0]) {
+        cz_gfx_text(6, y0 + 80, "Link", &cz_font_6x8, t->dim, t->bg);
+        cz_gfx_text_box(&(cz_rect_t){ 36, y0 + 80, w - 6, y0 + 110 }, now.link, &cz_font_6x8, t->fg, t->bg, CZ_ALIGN_LEFT, 10, true);
+    }
+    if (busy) {
+        ak_text_fit(6, y0 + 122, now.busy, w - 12, &cz_font_6x8, t->accent, t->bg);
+    } else if (now.height > now.h) {
+        const int room = w - 12, part = CZ_MAX(6, (int)((i64)room * now.h / now.height));
+        char at[48];
+        snprintf(at, sizeof at, "%d%% of %d screens", (int)((i64)now.top * 100 / (now.height - now.h)), (now.height + now.h - 1) / now.h);
+        cz_gfx_text(6, y0 + 118, at, &cz_font_6x8, t->dim, t->bg);
+        cz_gfx_fill_rect_alpha(6, y0 + 132, room, 4, t->dim, 90);
+        cz_gfx_fill_rect(6 + (int)((i64)(room - part) * now.top / (now.height - now.h)), y0 + 132, part, 4, t->accent);
+    }
+    ak_draw_footer(now.keys);
+    cz_ui_lcd_end();
+}
+
+/* From the picture the engine left; no layout, no painting of the page. */
+static void paint(cz_gfx_t *to)
+{
+    const int w = to->width, h = to->height - WEB_KEYS_H - CZ_UI_APP_Y;
+    if (w > WEB_W || h > WEB_H)                      /* until fit() has been there */
+        cz_gfx_fill_rect(0, CZ_UI_APP_Y, w, h, cz_theme()->bg);
+    if (web_screen.dots == 1) {
+        cz_gfx_blit(0, CZ_UI_APP_Y, WEB_W, WEB_H, A.v->frame);
+    } else {
+        cz_gfx_t from;
+        cz_gfx_surface_init_scaled(&from, A.v->frame, WEB_W, WEB_H, web_screen.dots);
+        cz_gfx_copy(to, 0, CZ_UI_APP_Y, &from, &(cz_rect_t){ 0, 0, WEB_W, WEB_H });
+    }
     bool focus = A.sel >= 0 && web_form_focus() == (int)A.v->links[A.sel].id;
     if (A.sel >= 0)
         outline_selection(!(focus && web_form_typing()));
     if (A.v->height > WEB_H) {
-        int h = CZ_MAX(8, (int)((i64)WEB_H * WEB_H / A.v->height));
-        int y = (int)((i64)(WEB_H - h) * A.top / CZ_MAX(1, max_top()));
-        cz_gfx_fill_rect_alpha(WEB_W - 3, CZ_UI_APP_Y + y, 2, h, cz_theme()->accent, 160);
+        int bar = CZ_MAX(8, (int)((i64)WEB_H * WEB_H / A.v->height));
+        int y = (int)((i64)(WEB_H - bar) * A.top / CZ_MAX(1, max_top()));
+        cz_gfx_fill_rect_alpha(WEB_W - 3, CZ_UI_APP_Y + y, 2, bar, cz_theme()->accent, 160);
     }
     if (max_left()) {
-        int w = CZ_MAX(12, WEB_W * WEB_W / A.v->width);
-        cz_gfx_fill_rect_alpha((int)((i64)(WEB_W - w) * A.left / max_left()), CZ_UI_APP_Y + WEB_H - 3, w, 2, cz_theme()->accent, 160);
+        int bar = CZ_MAX(12, WEB_W * WEB_W / A.v->width);
+        cz_gfx_fill_rect_alpha((int)((i64)(WEB_W - bar) * A.left / max_left()), CZ_UI_APP_Y + WEB_H - 3, bar, 2, cz_theme()->accent, 160);
     }
-    u32 info = A.sel >= 0 ? A.v->links[A.sel].info : 0;
-    ak_draw_footer(web_form_is_control(info) ? web_form_hint(info, !focus) : A.sel >= 0 ? (*link_url(A.sel) ? link_url(A.sel) : "Enter press") : max_left() || A.v->slides ? "J L sideways  <> links  G address  Esc back" : web_ask_ready() ? "G address  <> links  S save  A ask  Esc back" : "G address  <> links  I images  S save  Esc back");
+    ak_draw_footer(hint());
+}
+
+static void draw(void);
+static void show(void)
+{
+    if (web_layer_on()) {                            /* that picture has no canvas */
+        draw();
+        return;
+    }
+    paint(cz_gfx());
     web_prof_at(WEB_AT_PRESENT);
     cz_gfx_present();
+    web_layer_gone();
     web_prof_at(WEB_AT_SHOWN);
+    lcd(NULL, false);
 }
 
 static void side_to(int left)
@@ -81,20 +162,48 @@ static void side_to(int left)
     web_engine_left(A.left);
 }
 
-static void draw(void)
+/* moved: only A.top is another than at the last time.  What scripts change meanwhile, look() hears of and draws all. */
+static void draw_page(bool moved)
 {
-    side_to(A.left);                                 /* the page may be narrower now */
-    if (A.v->loaded) {
-        web_engine_run(WEB_OP_DRAW, (u32)A.top, NULL);
-        web_engine_wait(-1);
+    if (web_layer_on()) {
+        /* Making one takes as long as some frames: a page that changes all the time does without. */
+        A.need = web_layer_leave() < 2000 ? CZ_MIN(A.need * 2, 1000) : 3;
+        A.still = 0;
+        moved = false;
     }
+    side_to(A.left);                                 /* the page may be narrower now */
+    if (A.v->loaded)
+        web_engine_draw((u32)A.top, moved);
     if (!A.v->loaded) {
-        for (int i = 0; i < WEB_W * WEB_H; i++)
+        for (int i = 0; i < WEB_W * WEB_H * web_screen.dots * web_screen.dots; i++)
             A.v->frame[i] = cz_theme()->bg;
         A.sel = -1;
     }
     cz_ui_set_title(A.v->loaded && A.v->title[0] ? A.v->title : "Web");
     show();
+}
+
+static void draw(void) { draw_page(false); }
+
+/* Before something else is drawn in the window, or the page goes. */
+static void flat(void)
+{
+    if (web_layer_on())
+        draw();
+}
+
+/* Only pictures of WebGL have changed for a while: from now on they do not go through the page. */
+static void layer(void)
+{
+    if (!A.layers || web_layer_on() || ++A.still < A.need || !A.v->loaded || !cz_ui_over_ready())
+        return;
+    A.still = 0;
+    if (web_layer_start(A.top, A.left, paint)) {
+        A.late = true;
+        return;
+    }
+    A.need = CZ_MIN(A.need * 4, 1000);
+    draw();
 }
 
 /* ---- loading ---- */
@@ -115,6 +224,8 @@ static bool wait_for(const char *what)
             break;
         if (type == CZ_UI_EV_REDRAW)
             frame = 0;
+        if (type == CZ_UI_EV_NONE || type == CZ_UI_EV_REDRAW)
+            lcd(what, type == CZ_UI_EV_REDRAW);
         if (type == CZ_UI_EV_NONE || type == CZ_UI_EV_REDRAW)
             ak_busy(stopping ? "Stopping" : what, A.v->doing, -1, frame++);
     }
@@ -173,6 +284,7 @@ static void page_fonts(void)
  * visited (WEB_ADD), one instead of that shown (WEB_REPLACE), or entry `id` again (WEB_RELOAD).  f: a POST, or NULL. */
 static bool open_url(const char *url, const char *from, int top, int how, u32 id, const form_t *f)
 {
+    flat();
     web_nav.from = from;
     if (f) {
         web_nav.method = "POST";
@@ -406,6 +518,49 @@ static void renew(u32 floats)
     choose_id(id);
 }
 
+/* The page takes the room that its screen has: that of the LCD, or of the window on a monitor, which may have another size
+ * now.  What is at the top stays there, as far as it can be told.  true: draw(). */
+static bool fit(void)
+{
+    const cz_gfx_t *g = cz_gfx();
+    const web_screen_t to = { g->width, g->height - WEB_KEYS_H - CZ_UI_APP_Y, cz_setting_get_int("web.sharp", 1) ? CZ_MAX(1, g->scale) : 1 };
+    if (!memcmp(&to, &web_screen, sizeof to) || !memcmp(&to, &A.failed, sizeof to))
+        return false;
+    web_layer_leave();
+    A.still = 0;
+    const int chosen = web_app_chosen(), height = A.v->height;
+    int id = -1, below = 0;
+    for (int i = 0; i < A.v->nlinks && A.top > 0; i++) {
+        const web_link_t *l = &A.v->links[i];
+        if (l->y >= A.top && l->h <= WEB_H && (id < 0 || l->y - A.top < below)) {
+            id = (int)l->id;
+            below = l->y - A.top;
+        }
+    }
+    if (below > WEB_H)
+        id = -1;
+    if (!web_engine_size(to.w, to.h, to.dots)) {
+        A.failed = to;
+        CZ_LOGW("web", "no memory for a page of %dx%d", to.w, to.h);
+        return false;
+    }
+    memset(&A.failed, 0, sizeof A.failed);
+    if (!A.v->loaded)
+        return true;
+    page_fonts();
+    int top = (int)((i64)A.top * A.v->height / CZ_MAX(1, height));
+    choose_id(id);
+    if (A.sel >= 0)
+        top = A.v->links[A.sel].y - below;
+    choose_id(chosen);
+    A.moved = true;
+    scroll_to(top);
+    side_to(A.left);
+    web_js_event(WEB_JS_SIZE, 0, 0, 0);
+    web_js_view(A.top, true);
+    return true;
+}
+
 /* Pictures that are nearly in sight come by themselves (web.images), without anybody waiting for them. */
 static void near(void)
 {
@@ -445,6 +600,7 @@ static void shell_saves(void)
     int what = web_save_asked();
     if (!what)
         return;
+    flat();
     if (A.v->loaded)
         whole_page(what);
     web_save_answer(A.v, (u32)A.top, &A.quit);
@@ -594,6 +750,16 @@ static bool look(void)
 {
     static web_js_news_t n;
     web_js_look(&n, A.top);
+    if (web_layer_on() && A.late && n.changed) {
+        A.late = false;
+        if (n.changed == WEB_NEWS_GL && web_layer_live())
+            n.changed = 0;
+    }
+    const bool only_gl = n.changed == WEB_NEWS_GL && n.top < 0;
+    if (n.why || (n.changed && !only_gl))
+        A.still = 0;
+    if (n.why)
+        flat();
     if (n.why == WEB_JS_BLANK && web_visit(0)) {
         CZ_LOGI("web", "the scripts failed and left an empty page: shown without them");
         A.plain = true;
@@ -610,6 +776,8 @@ static bool look(void)
         side_to(n.left);
     if (n.changed || n.top >= 0 || !A.v->loaded)
         draw();
+    if (only_gl)
+        layer();
     web_js_view(A.top, false);
     if (n.why == WEB_JS_PAGE)
         ak_message("Web", A.v->err);
@@ -644,6 +812,9 @@ static bool look(void)
 static bool key(const cz_key_event_t *k)
 {
     int old = A.top, left = A.left;
+    const int c = k->code;
+    if (c == CZ_KEY_ENTER || c == CZ_KEY_KPENTER || c == CZ_KEY_G || c == CZ_KEY_R || c == CZ_KEY_I || c == CZ_KEY_H || c == CZ_KEY_S || c == CZ_KEY_A || ak_key_is_back(k))
+        flat();
     if (k->code == CZ_KEY_DOWN || k->code == CZ_KEY_UP)
         scroll_to(A.top + (k->code == CZ_KEY_DOWN ? STEP : -STEP));
     else if (k->code == CZ_KEY_SPACE || k->code == CZ_KEY_PAGEDOWN)
@@ -719,7 +890,7 @@ static bool key(const cz_key_event_t *k)
         return true;
     }
     if (A.top != old)
-        draw();
+        draw_page(true);
     return true;
 }
 
@@ -732,7 +903,7 @@ static void pointer(const cz_ui_pointer_t *p)
         int old = A.top;
         scroll_to(A.top - p->wheel * STEP);
         if (A.top != old)
-            draw();
+            draw_page(true);
     } else if (p->pressed == CZ_PTR_BACK) {
         if (back())
             draw();
@@ -761,6 +932,8 @@ static void run(void *arg)
     memset(&A, 0, sizeof A);
     A.sel = -1;
     A.images = cz_setting_get_int("web.images", 1) != 0;
+    A.layers = cz_setting_get_int("web.layers", 1) != 0;
+    A.need = 3;
     cz_ui_set_title("Web");
     A.v = web_engine_start();
     if (!A.v) {
@@ -768,6 +941,10 @@ static void run(void *arg)
         return;
     }
     cz_ui_set_pointer(true);
+    cz_ui_set_window_max(true);                      /* on a monitor: all of it for the page, */
+    cz_ui_set_reflow(true);
+    cz_ui_set_lcd_panel(true);                       /* and the LCD for what one wants to know about it */
+    fit();
     web_state_open();
     web_cached_open();
     visit("web:start", true);
@@ -782,18 +959,25 @@ static void run(void *arg)
         int type = cz_ui_get_event(&ev, -1);
         if (type == CZ_UI_EV_QUIT)
             break;
-        if (type == CZ_UI_EV_REDRAW)
+        if (type == CZ_UI_EV_REDRAW && !fit()) {
             show();
-        else if (type == CZ_UI_EV_POINTER)
+            lcd(NULL, true);
+        } else if (type == CZ_UI_EV_REDRAW) {
+            draw();
+        } else if (type == CZ_UI_EV_POINTER)
             pointer(&ev.ptr);
         else if (type == CZ_UI_EV_KEY && !web_form_key(&ev.key) && !key(&ev.key))
             break;
         if (!look())
             break;
+        if (fit())                                   /* a REDRAW may have come while something was loading */
+            draw();
         near();
         shell_saves();
     }
     web_save_answer(NULL, 0, &A.quit);
+    web_layer_leave();
+    web_layer_gone();
     web_form_end();
     web_js_stop();
     web_engine_stop();

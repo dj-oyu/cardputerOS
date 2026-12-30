@@ -32,6 +32,7 @@ adds about 7 MB to the kernel image, 4 MB of it dictionaries and tables.
 | `blood/pictures.blood` | `data:`, SVG files, pictures of styles, sprites, limits |
 | `blood/frames.blood` | `<iframe>`: a box with the name of its site, and the link to its content |
 | `blood/floats.blood` | where fixed and sticky boxes go, and key H |
+| `layer.c` | a WebGL picture as a layer of the display, with what the page has above it |
 | `blood/slides.blood` | boxes and pages that are wider than what one sees, keys J and L |
 | `blood/webfonts.blood` | `@font-face`: which fonts a page wants, loading them |
 | `blood/surface.blood` | what a canvas is drawn on, and the only code that puts its pixels there |
@@ -68,19 +69,38 @@ adds about 7 MB to the kernel image, 4 MB of it dictionaries and tables.
 `czweb_next()`, which waits for the app. Commands: open, draw at an offset, load the pictures, find a fragment. Scrolling only
 paints; choosing a link only copies the last picture and draws a frame on it.
 
+**The screen.** `web_screen` (`WEB_W`, `WEB_H`) is what of a page is shown at once: 320x147 on the LCD, and on a monitor what the maximised window has room for (960x479 at 1080p).
+All numbers between the renderer, the app and the scripts are pixels of the page. `web_screen.dots` says how many pixels of the monitor each has: only the painter knows it (`Screen.dots`), so text and pictures are
+finer there. `devicePixelRatio` and media queries say 1, as canvases of twice the size would take four times as long. `web.sharp=0` paints one dot for each pixel and enlarges that. On the device cubictime.ru (a WebGL page) makes 3.6 frames a second in the maximised window, 5.2 with `web.sharp=0`: its picture of 512x255 is enlarged to 1920x958 by the painter, and the scripts wait for that.
+When the window has another size (`fit()`, after every event), `WEB_OP_SIZE` keeps the page with its scripts, asks its style sheets again and lays it out anew; the first link in sight stays where it was. Scripts get `resize`,
+and `change` of the media queries they listen to. The page is only in the window: the LCD has a panel (`lcd()`, `cz_ui_set_lcd_panel`) with title, address, chosen link and place, drawn when one of these changes.
+Scrolling by keys and the wheel moves the frame and paints only the rows that come into sight (`web_engine_draw()`), unless a box that moves sideways is in sight, as the place of its bar depends on the screen. Test: `web.hdmi`.
+
+**WebGL as a layer** (`layer.c`, setting `web.layers`, only on a monitor). After three pictures of WebGL without any other change of the page, they do not go through the renderer any more:
+`web_gl` copies each into one of three small buffers, and the desktop shows that enlarged by the HVS (`cz_ui_set_over()`, [gui.md](gui.md)). What the page has above the canvas becomes a cover
+above it. The painter knows nothing of this: the page is painted with a black canvas and with a white one (`DOM_LAYER` in `blood/canvas.blood`). Where both are equal the canvas is hidden,
+and the difference is how much of it shows through. A third picture without the canvas goes below. Making them takes 0.9 s on the device for 1920x958, so each time the page changes, the wait until the next
+one doubles, unless the layer lasted for 2 s. The canvas stays in the page if there is another WebGL canvas, it has a `transform`, less than 64 dots of it are seen, or it changes the page outside of its box. Anything else that draws
+(`draw_page()`) ends the layer first; the page gets the last picture, and the layer goes with the frame that has it. Test: `web.layer` compares the monitor with and without layers.
+**The next frame before the last is drawn** (`go_ahead()` in `js.c`, setting `web.ahead`). While a canvas is a layer and a turn of the scripts did nothing but draw with WebGL, its end goes into the queue to core 0 like a drawing, and the next
+turn begins if a timer is due (a `requestAnimationFrame` up to 4 ms early). Core 0 is at most one picture behind. An event, a file, a changed page, or a display that is off end this: the next turn waits as always, so input may come a frame later.
+The count of changes that `apis.js` asks for in each turn is answered without a wait if nothing that was posted can change it. On cubictime.ru it gives 4 % only (5.7 to 5.9 fps): its scripts take nearly the whole frame.
+
+With `web.profile=1` the log also says what the V3D did in a frame ("V3D: ...").
+
 **Frames.** What is in an `<iframe>` is not loaded: there is one document and one set of scripts. Its place shows a light box with the host of its address (`show_frames()`
 makes the picture when the box is first painted), and `tell_link()` reports it as `K_FRAME`, which the app treats like a link: Enter or a click opens the address as an ordinary page, under
 the rules of links. The page's scripts do not hear of the click. An element without an `http(s)` address, with `srcdoc`, hidden, or under 24x12 pixels gets neither box nor link.
 Contents that the page hands to the frame with `postMessage` do not come, so such a frame opens as an empty page. Cards that name what they are about in `data-content`, as an escaped `http(s)` address (zenn.dev), show the host
 of that address and open it instead (`frame_subject()`, and `press()` in `page.js`). Scripts get no `load` event, `contentWindow` or `contentDocument`. `FRAME` and `EMBED` are not handled.
 
-**Floating boxes.** The page is one long picture and nothing follows the scrolling, so a fixed box covers what is under it where it stands, on the first 320x147 pixels. `settle()` moves such boxes after every
+**Floating boxes.** The page is one long picture and nothing follows the scrolling, so a fixed box covers what is under it where it stands, on the first screen. `settle()` moves such boxes after every
 layout: a sticky one stays where the text has it; one with `bottom` but no `top` (cookie notices, bars of buttons) comes after the end of the page, together with what rises above it, one under the other (`Page.dock` is the room they take);
 one placed below the screen (`bottom: -100px`, waiting to slide in) is nowhere. The others stay, as a header usually has its room and a dialog wants an answer. Key **H** (`WEB_OP_FRESH` with 1) hides every fixed box of the page and brings them
 back. `tree.pins` keeps where the layout had them, and `unsettle()` puts them back before the next one. Not seen: boxes moved off the screen by `transform`, and overlays that are `position: absolute`. A notice or a sheet that a press opens
 at the lower edge also goes to the end of the page, and scripts see it there (`getBoundingClientRect()`).
 
-**Sideways.** The layout is that of a screen 320 pixels wide, and what does not fit goes beyond the edge: tables, `<pre>`, pages of a fixed width. The page moves by the clip it is painted with (`web_engine_left()`),
+**Sideways.** The layout is that of a screen 320 pixels wide (on a monitor: of the window), and what does not fit goes beyond the edge: tables, `<pre>`, pages of a fixed width. The page moves by the clip it is painted with (`web_engine_left()`),
 without a layout; how wide it is comes with every report (`czweb_wide`). `overflow-x: hidden` or `clip` on `<html>` or `<body>` counts as "no wider than the screen", or many pages could be moved to menus that wait beside them.
 Boxes with `overflow-x: auto` or `scroll` (`Page.slides`) keep their place in `Page.slid`, by element, as every layout starts at 0: `settle()` puts it back, `unsettle()` takes it out. `WEB_OP_SLIDE` moves one by 80 pixels
 (that around the chosen link, or of which most is in sight) or brings an element into sight, and reports the links again. The app moves the page when no box moved. A link outside of its box is reported with a width of 0: Left and Right
@@ -175,7 +195,8 @@ What a script calls goes into a list of numbers (`webgl.js`), whose writers are 
 3900 of them for uniforms. The uniform calls therefore are native functions (`lib/oxide/page_gl.rs`, made with `native(7, ...)`), which write the usual case into the list themselves: `Float32Array`s of just one value, `false` for the
 transposition, numbers. They leave everything else (errors, an empty or nearly full list, other types) to the function of `webgl.js` they were made from. A call takes 2.1 to 2.6 us in QEMU without the work of GL; written as a script it takes 6 to 10.
 The other calls take 3 to 7. In the engine a number is an integer or a double, and what is computed from a double stays one and is slower: `host()` and `native()` give whole numbers as integers, and `uniform()` makes one of the `length` of a typed array.
-With `web.profile=1` the log also counts the commands by their number in `gl.c`.
+With `web.profile=1` the log also counts the commands by their number in `gl.c`, and says for each kind what a frame of it took and how many had the V3D run, how many calls set what was set already, and how long the
+scripts waited at the ends of their turns. `gl.c` drops a `bindBuffer` of the `ARRAY_BUFFER` that is bound already: the C API submits its batch at each such call, and three.js makes them all the time (cubictime.ru: 108 runs of the V3D a frame, 32 without them).
 
 The log says once for each page what it asked `getContext` for (`canvas: webgl`, `canvas: bitmaprenderer is not there`). The log says for each context at its end what a frame took (`webgl: 152x110 for 150x110, ...`). `requestAnimationFrame` comes 16 ms after the last frame began, and at least 4 ms after it is asked for; on the device an empty frame takes 16.8 ms, one with 8 ms of work 19.0 ms (run 91). The turning cube of
 the test page (12 triangles, texture, light, depth, 150x110) takes 16.6 ms a frame on the device, 60 a second: 0.7 ms of script, 3.4 ms of GL, 1.3 ms onto the canvas,
@@ -388,7 +409,7 @@ the time limit; the pages stay. With `web.script_seconds=60` those of blood-lang
 `sh tests/host/web/run.sh` (Linux x86-64): the session against `tests/host/web/site`, with a trap, and the operations of scripts (not those of canvases): the changed page has to
 look exactly like the same page parsed anew. `run_all.py -k web` with a `--web` build:
 `browse`, `frames`, `floats`, `faces` (from a page with fonts of its own to the next one), `answers` (redirects, 404, gzip, Shift_JIS, refusals, Esc), `heavy`, `limit` (traps), `card`; with `--oxide` too: `scripts` (a button that changes text, timers, and
-`site/js/api.js`, which checks the document from inside), `modules` and `fetch` (`site/modules.html`, `site/fetch.html`, with a second
+`site/js/api.js`, which checks the document from inside), `fields` (`site/js/fields.js`: properties of a function with more than 255 cache sites, then pages that fill their memory), `modules` and `fetch` (`site/modules.html`, `site/fetch.html`, with a second
 server as the other site), `canvas` (`site/canvas.html` reads back what it draws, then a page that asks for minutes of drawing), `webgl2` (`site/webgl2.html`: one page through the WebGL 2 calls, read back), `webgl` (`site/webgl.html`: 95 checks of its own pixels and answers, then 40 frames of a cube), `modlimits` and `runaway` (endless loops, memory, recursion and nodes, broken scripts, a page that its scripts empty). They use a server of their own, not the internet.
 
 `plain_test.c` and `csp_test.c` run with the host tests; `web.spec_csp` has the pages for `eval()` under a policy. `web.read` covers `web read`; `python3 tests/integration/zclaw_web.py -B build/<task> ask` (and `agent`, `keep`) runs key A and the agent's tool against an inference server on the host, in a kernel with ZClaw.

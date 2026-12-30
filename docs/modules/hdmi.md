@@ -101,4 +101,4 @@ PixelValve registers, hardware only, and only while the HDMI power domain is on)
 * No audio over HDMI, no CEC.
 * The `hdmi regs` display-list dump stops at the first word with bit 31 set and does not follow the
   real entry sizes.
-* The QEMU path has one layer and no scaling, so `wm.lowres` is ignored there.
+* The QEMU path has one layer and no scaling, so `wm.lowres` is ignored there, and a picture over a window (gui.md) is composed by the CPU.

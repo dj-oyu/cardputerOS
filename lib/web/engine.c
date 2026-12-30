@@ -13,6 +13,7 @@
 #include <cz/tls.h>
 #include <cz/ui.h>
 #include <string.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <cz/smp.h>
@@ -54,7 +55,15 @@ static struct {
     cz_away_t a;
 #endif
     bool inside;                     /* in czweb_session() */
+    bool shown;                      /* v.frame is the page from shown_top, shown_left on */
+    u32 shown_top, shown_left;
+    bool bars;                       /* bars of boxes that move sideways are in it, at places that depend on shown_top */
+    u32 from, rows;                  /* WEB_OP_DRAW: only these; rows 0: all */
 } E;
+
+#define LCD_SCREEN ((web_screen_t){ CZ_LCD_WIDTH, CZ_LCD_HEIGHT - WEB_KEYS_H - CZ_UI_APP_Y, 1 })
+web_screen_t web_screen = { CZ_LCD_WIDTH, CZ_LCD_HEIGHT - WEB_KEYS_H - CZ_UI_APP_Y, 1 };
+static size_t frame_pixels(web_screen_t s) { return (size_t)s.w * s.h * s.dots * s.dots; }
 
 /* Only the library looks at TPIDR_EL0, each core has its own, and an EL0 app replaces it: it is set
  * again after everything that may have let another thread run, or changed the core. */
@@ -80,7 +89,7 @@ void web_engine_home(void (*fn)(void *), void *arg)
     else
         fn(arg);
 }
-static int session(void *arg) { (void)arg; return czweb_session(WEB_W, WEB_H, 1.0f); }
+static int session(void *arg) { (void)arg; return czweb_session((u32)WEB_W, (u32)WEB_H, (float)web_screen.dots); }
 static int run_session(void)
 {
     extern const u8 __web_text[], __web_text_end[];      /* linker.ld */
@@ -106,7 +115,7 @@ void web_engine_home(void (*fn)(void *), void *arg) { fn(arg); use_tls(); }
 static int run_session(void)
 {
     E.inside = true;
-    const int rc = czweb_session(WEB_W, WEB_H, 1.0f);
+    const int rc = czweb_session((u32)WEB_W, (u32)WEB_H, (float)web_screen.dots);
     E.inside = false;
     return rc;
 }
@@ -214,7 +223,7 @@ HOME(next) i32 home_next(u32 *arg, size_t n)
             E.v.loaded = true;
             E.t0 = cz_time_us();
         }
-        if (E.op == WEB_OP_OPEN || E.op == WEB_OP_IMAGES || E.op == WEB_OP_FIND || E.op == WEB_OP_FRESH || E.op == WEB_OP_FONTS || E.op == WEB_OP_SLIDE) {
+        if (E.op == WEB_OP_OPEN || E.op == WEB_OP_IMAGES || E.op == WEB_OP_FIND || E.op == WEB_OP_FRESH || E.op == WEB_OP_FONTS || E.op == WEB_OP_SLIDE || E.op == WEB_OP_SIZE) {
             E.v.nlinks = 0;
             E.v.nstrings = 0;
         }
@@ -222,8 +231,16 @@ HOME(next) i32 home_next(u32 *arg, size_t n)
         arg[1] = E.left;
         arg[2] = E.how;
         arg[3] = E.node;
-        if (E.op == WEB_OP_DRAW)
+        if (E.op == WEB_OP_DRAW) {
+            arg[2] = E.from;
+            arg[3] = E.rows;
             web_prof_at(WEB_AT_DRAW);
+        }
+        if (E.op == WEB_OP_SIZE) {
+            arg[0] = (u32)WEB_W;
+            arg[1] = (u32)WEB_H;
+            arg[2] = (u32)web_screen.dots;
+        }
         return E.op;
     }
 }
@@ -291,7 +308,13 @@ i32 czweb_wide(i32 w, i32 slides)
 
 i32 czweb_slid(i32 yes)
 {
-    E.v.slid = yes != 0;
+    if (E.op != WEB_OP_DRAW) {
+        E.v.slid = yes;
+        return 0;
+    }
+    E.bars = yes;
+    if (yes)
+        E.from = E.rows = 0;             /* then all of it comes */
     return 0;
 }
 
@@ -350,8 +373,17 @@ i32 czweb_link(u32 id, u32 info, i32 x, i32 y, i32 w, i32 h, const u8 *url, size
 i32 czweb_pixels(const u8 *px, size_t n)
 {
     web_prof_at(WEB_AT_PIXELS);
-    for (size_t i = 0; i < WEB_W * WEB_H && i * 4 + 3 < n; i++, px += 4)
-        E.v.frame[i] = CZ_RGB(px[0], px[1], px[2]);
+    const size_t row = (size_t)WEB_W * web_screen.dots, rows = (size_t)(E.rows ? E.rows : (u32)WEB_H) * web_screen.dots;
+    u16 *to = E.v.frame + (size_t)E.from * web_screen.dots * row;
+    for (size_t y = 0; y < rows && (y + 1) * row * 4 <= n; y++, to += row, px += row * 4) {
+        for (size_t x = 0; x < row; x++)
+            to[x] = CZ_RGB(px[x * 4], px[x * 4 + 1], px[x * 4 + 2]);
+        if (y % 64 == 63)
+            web_engine_look();
+    }
+    E.shown = true;
+    E.shown_top = E.top;
+    E.shown_left = E.left;
     return 0;
 }
 
@@ -487,7 +519,8 @@ web_view_t *web_engine_start(void)
     cz_sem_init(&E.turn, 1);
     web_engine_limit((size_t)CZ_MAX(8, CZ_MIN(cz_setting_get_int("web.memory_mb", 256), 320)) << 20);
     E.tls = cz_memalign(64, tls_size());
-    E.v.frame = cz_calloc(WEB_W * WEB_H, 2);
+    web_screen = LCD_SCREEN;
+    E.v.frame = cz_calloc(frame_pixels(web_screen), 2);
 #if defined(CZ_POOL_RESIDENT) && defined(CZ_OXIDE_SHELL)
     const size_t stack = CALLS_STACK;
     E.stack = cz_memalign(16, STACK_SIZE);
@@ -523,6 +556,36 @@ void web_engine_run(int op, u32 top, const char *url)
         return;
     }
     cz_sem_post(&E.go);
+}
+
+bool web_engine_size(int w, int h, int dots)
+{
+    const web_screen_t s = { w, h, dots };
+    u16 *frame = cz_calloc(frame_pixels(s), 2);
+    if (!frame)
+        return false;
+    cz_free(E.v.frame);                  /* the scripts, who may have a command running, never paint */
+    E.v.frame = frame;
+    E.shown = false;
+    web_screen = s;
+    web_engine_run(WEB_OP_SIZE, 0, NULL);
+    web_engine_wait(-1);
+    return true;
+}
+
+void web_engine_draw(u32 top, bool moved)
+{
+    const int by = (int)top - (int)E.shown_top, left = abs(by) < WEB_H ? WEB_H - abs(by) : 0;
+    E.from = E.rows = 0;
+    if (moved && by && left && E.shown && E.left == E.shown_left && !E.bars) {
+        const size_t row = (size_t)WEB_W * web_screen.dots * web_screen.dots, skip = (size_t)abs(by) * row;
+        memmove(E.v.frame + (by < 0 ? skip : 0), E.v.frame + (by > 0 ? skip : 0), (size_t)left * row * 2);
+        E.from = by > 0 ? (u32)left : 0;
+        E.rows = (u32)abs(by);
+    }
+    E.shown = false;                     /* until it is done */
+    web_engine_run(WEB_OP_DRAW, top, NULL);
+    web_engine_wait(-1);
 }
 
 void web_engine_left(int left) { E.left = (u32)CZ_MAX(0, left); }

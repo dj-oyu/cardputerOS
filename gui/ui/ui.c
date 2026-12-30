@@ -119,6 +119,9 @@ typedef struct app_ctx {
     bool fullscreen;
     bool reflow;          /* cz_ui_set_reflow(): any screen size */
     bool full;            /* cz_ui_set_window_full(): for a new window (a monitor plugged in) */
+    bool max;             /* cz_ui_set_window_max(): the same */
+    bool panel;           /* cz_ui_set_lcd_panel(): the same */
+    cz_gfx_ctx_t *drew;   /* between cz_ui_lcd_begin() and _end(): where it drew before */
     cz_waitq_t wq;
     cz_key_event_t q[EVQ];
     u32 qh, qt;
@@ -458,6 +461,73 @@ bool cz_ui_set_window_full(bool on)
     return was;
 }
 
+bool cz_ui_set_window_max(bool on)
+{
+    app_ctx_t *c = caller_ctx();
+    if (!c)
+        return false;
+    bool was = c->win ? wm_win_is_max(c->win) : c->max;
+    c->max = on;
+    wm_win_set_max(c->win, on);
+    return was;
+}
+
+bool cz_ui_set_lcd_panel(bool on)
+{
+    app_ctx_t *c = caller_ctx();
+    if (!c)
+        return false;
+    bool was = c->panel;
+    c->panel = on;
+    wm_win_set_lcd_panel(c->win, on);
+    return was;
+}
+
+bool cz_ui_lcd_begin(void)
+{
+    app_ctx_t *c = self_ctx();
+    cz_gfx_ctx_t *lcd = c && !c->drew ? wm_win_lcd_panel(c->win) : NULL;
+    if (!lcd)
+        return false;
+    c->drew = cz_gfx_ctx_bind(NULL, lcd);
+    return true;
+}
+
+void cz_ui_lcd_end(void)
+{
+    app_ctx_t *c = self_ctx();
+    if (!c || !c->drew)
+        return;
+    cz_gfx_ctx_bind(NULL, c->drew);
+    c->drew = NULL;
+    wm_win_lcd_panel_done(c->win);
+}
+
+bool cz_ui_over_ready(void)
+{
+    app_ctx_t *c = self_ctx();
+    return c && wm_win_over_ready(c->win);
+}
+
+bool cz_ui_set_over(const cz_ui_over_t *o)
+{
+    app_ctx_t *c = self_ctx();
+    return c && wm_win_set_over(c->win, o);
+}
+
+void cz_ui_over_last(void)
+{
+    app_ctx_t *c = self_ctx();
+    if (c)
+        wm_win_over_last(c->win);
+}
+
+bool cz_ui_over_frame(const void *px)
+{
+    app_ctx_t *c = self_ctx();
+    return c && wm_win_over_frame(c->win, px);
+}
+
 bool ui_modal_ok(void)
 {
     return ui_started && caller_ctx() != NULL;
@@ -715,7 +785,9 @@ static void desktop_update(void)
             if (!c->win)
                 continue;
             wm_win_set_reflow(c->win, c->reflow);
+            wm_win_set_max(c->win, c->max);
             wm_win_set_full(c->win, c->full);
+            wm_win_set_lcd_panel(c->win, c->panel);
             cz_gfx_ctx_bind(c->thread, wm_win_gctx(c->win));
             c->redraw = true;
             cz_waitq_wake_all(&c->wq);
