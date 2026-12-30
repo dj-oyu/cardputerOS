@@ -89,13 +89,25 @@ static bool outside_arrays(void)
     if (c->batch_count) flush_stream(c);
     return !c->lost;
 }
-/* Gathered records already contain the current attributes and client
- * arrays. Changing these cannot affect pending vertices. */
+#ifndef CZ_USER_LIB
+static bool pack_pending(cz_gl_ctx_t *c);
+static bool pack_append(cz_gl_ctx_t *, unsigned, unsigned, const u8 *, size_t);
+static bool pending_vbo(const cz_gl_ctx_t *c)
+{
+    return c && c->batch_count && !c->batch_stride && !c->layer && !c->in_begin &&
+           !c->lost && !c->failure && !c->draining;
+}
+#endif
+/* Layer batches own their attributes already. A pending VBO batch
+ * must gather its old attributes before a setter replaces them. */
 static bool outside_attributes(void)
 {
     cz_gl_ctx_t *c = gl_hot_context();
     if (c && c->batch_stride && c->batch_count && !c->in_begin && !c->lost &&
         !c->failure && !c->draining) return true;
+#ifndef CZ_USER_LIB
+    if (pending_vbo(c) && pack_pending(c)) return true;
+#endif
     return outside_arrays();
 }
 static bool outside(void)
@@ -396,6 +408,7 @@ static bool layer_gather(cz_gl_ctx_t *, unsigned, unsigned, const u8 *, size_t);
 #endif
 #endif
 #ifndef CZ_USER_LIB
+#include "gl_c43.inc"
 static void discard_uniform_runs(cz_gl_ctx_t *c)
 {
     if (c->runs) c->runs->n = c->runs->vertices = c->runs->words = 0;
@@ -457,6 +470,12 @@ static void flush_stream(cz_gl_ctx_t *c)
     c->batch_count = 0;
     c->draining = true;
 #ifndef CZ_USER_LIB
+    if (c->packed_words) {
+        flush_packed(c, count);
+        discard_uniform_runs(c);
+        c->draining = false;
+        return;
+    }
     if (c->runs && c->runs->n) {
         flush_uniform_runs(c, count);
         c->draining = false;
