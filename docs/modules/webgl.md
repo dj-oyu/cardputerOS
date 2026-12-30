@@ -797,8 +797,13 @@ and the next frame. `webgltest fast` also tests index lifetime and range errors.
 
 ### CPU work per WebGL draw
 
-The browser takes a bounded local copy of each command before calling
-GL. Fixed-size copies cover common command arguments and matrix payloads.
+The browser checks the bounds of each command. Fixed-size copies cover
+common command arguments. Up to 16 consecutive floating-point uniform
+commands share one binding check and one snapshot of pending geometry.
+The private adapter reads payloads from the synchronous command buffer,
+including unaligned values. Locations, conversions, errors and assignment
+order still apply to each setter. An integer setter, malformed command
+or any other operation ends the run. No pointer escapes the call.
 The normal interruption check still runs after draws. Linked programs
 map each valid uniform location directly to its declaration, including
 all array elements. Block members have no location. The setter still
@@ -816,6 +821,26 @@ record serves as a template in cacheable memory. Subsequent records
 get independent FIFO addresses and values. Non-indexed linked ranges
 emit the shader and array primitive packets together. The host V3D
 suite checks packet order, independent FIFO bindings and missing data.
+
+### Opaque WebGL canvas presentation
+
+Opaque contexts use a cacheable RGB565 surface with V3D cache maintenance.
+The browser expands the completed image into RGBA with NEON on AArch64.
+For padded widths the original fixed-point horizontal filter works in
+place, keeping the last eight source pixels separately. Transparent
+contexts keep the premultiplied filtering and full upload path.
+
+The last confirmed visible opaque PUT supplies a reference for the same
+context and DOM node. Compare each converted row with that reference
+and send the full-width band from the first to the last changed row.
+Even an unchanged picture sends one row to retain the canvas notification.
+A canvas write, resize, failed or detached PUT, context change or page
+teardown invalidates reuse. The reference uses the existing RGBA buffer.
+This reduces the data sent to the browser engine, not the LCD transfer.
+
+The WebGL page test covers a batch crossing 16 setters with an invalid
+setter and a valid tail. The webgl_store host suite compares RGB565
+expansion and resampling with a scalar reference for widths 1 through 512.
 
 ### Sharing vertex expressions across tiles
 

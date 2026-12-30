@@ -207,6 +207,16 @@ function uniforms() {
         [[0.5, 0, 0, 1], [3, 10], "Int32Array", false, [0, 1, 1]]);
     const shaders = gl.getAttachedShaders(p);
     is("its shaders", [shaders.length, shaders[0] instanceof WebGLShader, gl.getShaderSource(shaders[0]).startsWith("attribute")], [2, true, true]);
+    // Cross a 16-setter boundary. An invalid middle setter must not
+    // discard the valid prefix or prevent the final colour change.
+    const turnBatch = u("turn"), shade = u("ink[1]"), wrong = u("a");
+    gl.uniformMatrix2fv(turnBatch, false, [1, 0, 0, 1]);
+    for (let i = 0; i < 17; ++i) gl.uniform3f(shade, 1, 0, 0);
+    gl.uniform2f(wrong, 2, 3);
+    gl.uniform3f(shade, 0, 1, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    is("uniform batch error", gl.getError(), gl.INVALID_OPERATION);
+    near("uniform batch tail", at(gl, 2, 16), [0, 255, 0, 255]);
     gl.uniform2f(u("a"), 1, 2);
     is("another kind", gl.getError(), gl.INVALID_OPERATION);
     gl.uniform3i(u("b"), 1, 2);

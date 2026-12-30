@@ -654,6 +654,7 @@ static void serve(i32 op, const i32 *a, const char *s, size_t sn, const char *t,
     const char *text;
     size_t n;
     web_prof_switch();
+    if (op == WEB_DOM_PAINT || op == WEB_DOM_PUT) web_gl_canvas_changed();
     int rc = web_engine_dom((u32)op, (u32)a[0], (u32)a[1], (u32)a[2], s, sn, t, tn, &text, &n);
     u64 us = cz_time_us() - t0;
     J.ops++;

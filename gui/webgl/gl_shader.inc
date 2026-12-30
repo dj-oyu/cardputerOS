@@ -1122,8 +1122,7 @@ static sg_uniform *sg_location(sg_binary *b, int loc, int *element)
  * integers in their original representation, including values beyond 2^24. */
 #ifndef CZ_USER_LIB
 #include "gl_uniform_runs.inc"
-#endif
-#ifndef CZ_USER_LIB
+#include "gl_uniform_batch.h"
 /* Common single vectors and matrices. Compare raw words even when the
  * source is not naturally aligned. No reads beyond the last component. */
 static inline bool same_uniform(const u32 *dst, const void *src, unsigned words)
@@ -1145,11 +1144,19 @@ static inline bool same_uniform(const u32 *dst, const void *src, unsigned words)
 }
 #endif
 
-static void sg_set(int loc, int type, int count, const void *value)
+/* The binding and program cannot change between consecutive setters.
+ * The first effective change captures all preceding geometry. */
+typedef struct {
+    cz_gl_ctx_t *ctx;
+    sg_binary *binary;
+    bool saved;
+} sg_updates;
+
+static void sg_write(sg_updates *group, int loc, int type, int count, const void *value)
 {
-    if (!sg_ready() || loc == -1) return;
+    if (loc == -1) return;
     if (count < 0 || (count && !value)) { gl_error(GL_INVALID_VALUE); return; }
-    sg_binary *b = sg_current();
+    sg_binary *b = group ? group->binary : sg_current();
     int element;
     sg_uniform *u = sg_location(b, loc, &element);
     if (!u) return;
@@ -1177,7 +1184,9 @@ static void sg_set(int loc, int type, int count, const void *value)
     /* Rebinding the same matrix or colour must not split a pending draw
      * range. Compare the actual words in both stages, including signed
      * zero and NaN payloads. Integers and booleans use converted storage. */
-    if (g_ctx->batch_count && !boolean && !sg_integer(type)) {
+    cz_gl_ctx_t *c = group ? group->ctx : g_ctx;
+    bool pending = !group || !group->saved;
+    if (pending && c->batch_count && !boolean && !sg_integer(type)) {
         bool same = true;
         for (int k = 0; k < 2; ++k) {
             if (u->offset[k] < 0) continue;
@@ -1189,7 +1198,10 @@ static void sg_set(int loc, int type, int count, const void *value)
         }
         if (same) return;
     }
-    if (!save_uniform_run(g_ctx, b) && !gl_sync()) return;
+    if (pending) {
+        if (!save_uniform_run(c, b) && !gl_sync()) return;
+        if (group) group->saved = true;
+    }
 #else
     if (!gl_sync()) return;
 #endif
@@ -1200,9 +1212,10 @@ static void sg_set(int loc, int type, int count, const void *value)
         if (boolean) {
             /* Shared stage IR represents boolean true as a full bit mask. */
             for (int i = 0; i < width * count; ++i) {
-                bool on = sg_unsigned(type) ? ((const unsigned *)value)[i] != 0 :
-                          sg_integer(type) ? ((const int *)value)[i] != 0 :
-                                           ((const float *)value)[i] != 0.0f;
+                /* The browser command stream need not be float-aligned. */
+                u32 word;
+                __builtin_memcpy(&word, (const u8 *)value + sizeof(word)*i, sizeof(word));
+                bool on = sg_integer(type) ? word != 0 : (word & 0x7fffffffu) != 0;
                 dst[i] = on ? ~0u : 0;
             }
             continue;
@@ -1227,6 +1240,32 @@ static void sg_set(int loc, int type, int count, const void *value)
         }
     }
 }
+
+static void sg_set(int loc, int type, int count, const void *value)
+{
+    if (sg_ready()) sg_write(NULL, loc, type, count, value);
+}
+
+#ifndef CZ_USER_LIB
+void cz_webgl_uniform_batch(const cz_webgl_uniform_t *items, unsigned n)
+{
+    cz_gl_ctx_t *c = g_ctx;
+    if (!n || !c) return;
+    if (c->in_begin) { gl_error(GL_INVALID_OPERATION); return; }
+    sg_updates group = {.ctx=c, .binary=sg_bound_binary(c)};
+    for (unsigned i = 0; i < n; ++i) {
+        const cz_webgl_uniform_t *v = &items[i];
+        int type = v->kind;
+        /* Matrix-2 uses 10 in the web command queue, SG_SAMPLER in GL. */
+        if (type == 10) type = SG_MAT2;
+        else if ((type < 1 || type > 4) && type != SG_MAT3 && type != SG_MATRIX) {
+            gl_error(GL_INVALID_VALUE);
+            continue;
+        }
+        sg_write(&group, v->loc, type, v->count, v->data);
+    }
+}
+#endif
 
 static void sg_read(unsigned id, int loc, float *fv, int *iv)
 {
