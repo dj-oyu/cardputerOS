@@ -1,6 +1,7 @@
 /* C40/C41/C43/C44. Warm up one triangle, then time clear through completion.
  * Separate contexts keep the route counters and program state independent. */
 #include <cz/mem.h>
+#include <cz/v3d.h>
 
 static int matrix_case(cz_tty_t *tty, cz_gl_ctx_t *ctx, int mode)
 {
@@ -127,7 +128,11 @@ static int matrix_case(cz_tty_t *tty, cz_gl_ctx_t *ctx, int mode)
                                   (void *)(uintptr_t)(j*12*sizeof(float)));
             glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo[j]);
         }
-        if (mode == 3 || both) glUniform4f(tint, 1 - (i&1), i&1, 0, 1);
+        if (mode == 3 || both) {
+            /* Rebind each tint twice in the uniform-only case. */
+            int green = (mode == 3 ? i/2 : i) & 1;
+            glUniform4f(tint, 1 - green, green, 0, 1);
+        }
         if (both) {
             int dx = objects && ((i/5) & 1) ? SHIFT : 0;
             transform[12] = (13 + 14*(i%columns) - dx)*2.f/W - 1;
@@ -175,7 +180,8 @@ static int matrix_case(cz_tty_t *tty, cz_gl_ctx_t *ctx, int mode)
         for (int i = 0; i < columns*20; ++i) {
             int y = 7 + 15*(i/columns);
             int x = 13 + 14*(i%columns);
-            u16 expected = i >= count ? 0 : ((mode == 3 || both) && (i&1)) ? 0x07e0 : 0xf800;
+            bool green = mode == 3 ? (i % 4 >= 2) : both && (i & 1);
+            u16 expected = i >= count ? 0 : green ? 0x07e0 : 0xf800;
             bad += out[W*(flip ? H-1-y : y) + x] != expected;
         }
     }
@@ -207,6 +213,11 @@ static int matrix_case(cz_tty_t *tty, cz_gl_ctx_t *ctx, int mode)
     cz_tty_printf(tty, "matrix %s us=%u n=%d native=%u scalar=%u submits=%u bad=%u err=%d driver=%d\n",
                   names[mode], us, n, end.draws-start.draws, end.scalar_draws-start.scalar_draws,
                   end.submits-start.submits, bad, error, end.error);
+    if (mode == 3 && !cz_is_emulated()) {
+        unsigned runs = (count + 1) / 2;
+        if (end.submits-start.submits != 1 || !cz_v3d_gl_record(runs-1, NULL) ||
+            cz_v3d_gl_record(runs, NULL)) return 10;
+    }
     if (objects && !cz_is_emulated() && (end.submits-start.submits != 1 ||
         end.draws-start.draws != (unsigned)count || end.scalar_draws != start.scalar_draws))
         return 9;

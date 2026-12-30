@@ -1138,12 +1138,27 @@ static void sg_set(int loc, int type, int count, const void *value)
             b->units[u->offset[1] + element + i] = (unsigned)units[i];
         return;
     }
+    int width = sg_width(type);
 #ifndef CZ_USER_LIB
+    /* Rebinding the same matrix or colour must not split a pending draw
+     * range. Compare the actual words in both stages, including signed
+     * zero and NaN payloads. Integers and booleans use converted storage. */
+    if (g_ctx->batch_count && !boolean && !sg_integer(type)) {
+        bool same = true;
+        for (int k = 0; k < 2; ++k) {
+            if (u->offset[k] < 0) continue;
+            const u32 *dst = b->values[k] + u->offset[k] + width * element;
+            if (memcmp(dst, value, sizeof(u32) * width * count)) {
+                same = false;
+                break;
+            }
+        }
+        if (same) return;
+    }
     if (!save_uniform_run(g_ctx, b) && !gl_sync()) return;
 #else
     if (!gl_sync()) return;
 #endif
-    int width = sg_width(type);
     for (int k = 0; k < 2; ++k) {
         if (u->offset[k] < 0) continue;
         int start = u->offset[k] + width * element;

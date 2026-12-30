@@ -765,7 +765,11 @@ ranges remain direct. Small indexed and split ranges retain indices
 until the batch drains. Updating numeric uniforms on a compatible
 program snapshots the old vertex and fragment words only when new
 vertices have been queued. Repeated setters between draws share that
-snapshot. A single tile list references successive shader records with
+snapshot. A float vector, scalar or matrix setter that repeats the exact
+words already stored in both active stages leaves the current range
+open. This preserves signed zero and NaN payloads. Adjacent triangles
+can then share a vertex shader invocation within a tile. Each tile
+still processes its own geometry. A single tile list references successive shader records with
 their own uniform FIFOs. The optional per-context scratch space holds
 32,768 words (131,072 on first allocation with MSAA) and up to 1,024 descriptors. The program's FIFO requirements
 can lower this limit. Allocation failure or reaching capacity drains the
@@ -786,7 +790,8 @@ inputs under their original uniform values.
 
 Run `webgltest matrix` to compare two and three mat4 transforms and 430
 small draws per case. It checks pixels and prints route and submission
-counts. The small-both case moves the same triangle 430 times while
+counts. The small-uniform case repeats each tint twice and checks that
+430 draws produce 215 shader records on hardware. The small-both case moves the same triangle 430 times while
 alternating its colour. It also checks the trailing setter, readback
 and the next frame. `webgltest fast` also tests index lifetime and range errors.
 
