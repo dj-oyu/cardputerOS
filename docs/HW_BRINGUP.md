@@ -6056,3 +6056,11 @@ cubictime.ru (WebGL、three.js r72、1 フレーム約 640 描画)。`web.profil
   スクリプトの最大使用量は 26.3 MB → 34.0 MB。ページのメモリ回収の間隔を広げた (`growth = 1.0`) ため。
   このページは描画内容の保持 (`preserveDrawingBuffer`) を頼むので 4 倍の標本は使われず、黒い点は残る。レイヤーと 4 倍の標本を合わせた表示は実機で試していない。
 - 試していないもの: 透明な canvas (alpha あり) と、スクロールで一部だけ見える canvas の実機でのレイヤー (後者はエミュレータの CPU 合成で確認)、レイヤー使用中の抜き差しと画面オフ。
+
+### 2026-12-30 SKK の変換ウィンドウを HDMI に表示、V3D Bench の「V3D がない」
+
+- 変換ウィンドウ (ビルド 47e84debfdf480e6 = 58333e6): Terminal で `Nihongo` と打ち、カーソルの上に「HIRA > にほんご」が出ること、Esc で消えることを JetKVM の映像で確認。
+  キーは、同じソースに `cz_input_push()` を呼ぶコマンドだけを足した確認用の版 (7b08279c23cb3e46、リポジトリには入れていない) でシリアルから打ち、その後 47e84debfdf480e6 に戻した。
+- カードに `/sd/zcode.skk` がないと、変換しても「No zcode.skk」と出るだけ。`apps/zcode/skk_pack.py` で作った SKK-JISYO.L (147,495 読み、4,493,312 バイト) を入れると、「1/1 日本語」と候補が出た (7b08279c23cb3e46)。
+- V3D Bench が「No VideoCore IV V3D hardware」と出すのは、`gpu` の許可がないため (`elf perms` の may が nothing)。`v3d info` は GPU を正しく認識する。HDMI とは関係ない。
+- 試していないもの: USB キーボードからの入力、許可を与えた V3D Bench の HDMI での描画。

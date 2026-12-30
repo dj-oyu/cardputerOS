@@ -130,6 +130,10 @@ Raspberry Pi Imager と balenaEtcher はそのまま書き込めます。`dd` �
 [BIZ UDGothic](https://fonts.google.com/specimen/BIZ+UDGothic) の `BIZUDGothic-Regular.ttf`）をカードの `system/fonts/` に
 コピーしてください。詳しくは [docs/BUILD.md](docs/BUILD.md#japanese-font)。
 
+**日本語入力の辞書（任意）**: `-D CZ_IME_SKK` を付けたカーネルで漢字に変換するには辞書が必要ですが、ここで作るカードには
+入っていません。`python3 apps/zcode/skk_pack.py build/skk/zcode.skk` で SKK の L 辞書をダウンロードして変換し、できたファイルを
+カードの一番上のフォルダーにコピーしてください。詳しくは [docs/BUILD.md](docs/BUILD.md#skk-dictionary)。
+
 詳しくは [docs/FLASHING.md](docs/FLASHING.md)。SSH のパスワードは最初 `cardputer` なので、
 `set ssh.password` か設定 > SSH server で変えてください。
 

@@ -131,6 +131,10 @@ bitmap font. For smooth text in the Web app and on the HDMI desktop, copy a Japa
 example [BIZ UDGothic](https://fonts.google.com/specimen/BIZ+UDGothic) (`BIZUDGothic-Regular.ttf`), to
 `system/fonts/` on the card. More in [docs/BUILD.md](docs/BUILD.md#japanese-font).
 
+**Dictionary for Japanese input (optional).** Kernels built with `-D CZ_IME_SKK` need a dictionary to convert kana to
+kanji, and the cards made here have none. `python3 apps/zcode/skk_pack.py build/skk/zcode.skk` downloads the SKK L
+dictionary and packs it; copy the file to the top folder of the card. More in [docs/BUILD.md](docs/BUILD.md#skk-dictionary).
+
 Details are in [docs/FLASHING.md](docs/FLASHING.md). The SSH password starts as `cardputer`: change it with
 `set ssh.password` or in Settings > SSH server.
 
