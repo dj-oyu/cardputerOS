@@ -244,7 +244,7 @@ def chimera_ja(ctx):
 
 @test("tour", "ui")
 def tour(ctx):
-    """apps/tour: the list, a sketch, the Python page and the keys, without zcode and ZClaw."""
+    """apps/tour: the list, a sketch, the Python page and the keys, with or without the items for zcode and ZClaw."""
     ctx.require_symbols("tgl_preview", what="the tour")
     g = shell_session(ctx, "tour", sd=ctx.sd_image("tour", no_music=True))
     try:
@@ -278,7 +278,8 @@ def tour(ctx):
         keys = shot("keys")
         differ(home, keys, 0.05)
         g.key("ESC")
-        for k in ("UP", "UP", "UP", "ENTER"):
+        # Python, sound, state, (the keys of ZClaw,) keys
+        for k in ["UP"] * (4 if "zclaw" in ctx.info.apps else 3) + ["ENTER"]:
             g.key(k)
             time.sleep(0.2)
         time.sleep(2.0)

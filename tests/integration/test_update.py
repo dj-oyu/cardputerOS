@@ -267,7 +267,8 @@ def t_rollback(ctx):
         st = status(g)
         check(f"other:   slot A = CardputerOS" in st and a in st, f"other slot A listed: {st!r}")
         m = g.mark()
-        out = g.cmd("update rollback", timeout=20, expect=r"rolled back|rollback:|cannot|error")
+        # hashes three kernels and a compiler: over 20 s with all features
+        out = g.cmd("update rollback", timeout=60, expect=r"rolled back|rollback:|cannot|error")
         check("rolled back" in out, f"rollback: {out!r}")
         g.need(r"\[czfw\] boot 2: config\.txt \+ os\.txt -> kernel8\.img\n", 20, m, "boots A again")
         g.need(rf"update: build {a} .*os\.txt slot A, state rolledback", 20, m, "A after rollback")
@@ -348,9 +349,11 @@ def t_usb_copy(ctx):
 
 @test("update_app", "update")
 def t_app(ctx):
-    """The USB app opens (usb app) and draws; `usb` reports the device port."""
+    """The USB app opens (usb app) and draws; `usb` reports the device port.  It closes at once, also while it still
+    reads the kernels of both slots."""
     ctx.require_cmd("usb")
     img = ctx.sd_image("update-app", no_music=True)
+    mkimage.sd_write(img, "/kernel8b.img", open(ctx.kernel, "rb").read())
     with ctx.guest("update-app", sd=img) as g:
         g.boot(20)
         out = g.cmd("usb")
@@ -362,4 +365,12 @@ def t_app(ctx):
         p1 = ctx.artifact("update-app-1.png")
         g.shot(p1)
         check(czlib.image_diff(p0, p1) > 0.05, "USB app drawn")
+        g.key("HOME")
+        time.sleep(1.0)
+        m = g.mark()
+        g.cmd("usb app")
+        check(g.wait(r"ui: app usb started", 5, start=m), "the USB app opens again")
+        m = g.mark()
+        g.key("HOME")
+        check(g.wait(r"ui: app usb exited", 2, start=m), "the USB app does not close while it reads the slots")
     return "ok"

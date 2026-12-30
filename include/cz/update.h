@@ -46,7 +46,7 @@ typedef struct {
 /* Slot zero selects this boot, including a trial before os.txt changes. */
 const char *cz_update_probe_path(char slot);
 /* Fill *out.  scan_slots = also read both slot files to find their build ids
- * (reads ~1 MB each from the card; set for `update status` / rollback). */
+ * (reads and hashes both kernels, up to 20 MB each: about 5 s on the device). */
 int  cz_update_info(cz_update_info_t *out, bool scan_slots);
 const char *cz_update_state_name(int state);
 
@@ -74,6 +74,9 @@ enum { CZ_UPD_STAGE_CHECK = 0, CZ_UPD_STAGE_WRITE = 1, CZ_UPD_STAGE_VERIFY = 2, 
 /* Progress callback (installer thread): return non-zero to abort (only
  * before the new state is written). */
 typedef int (*cz_update_progress_fn)(void *ctx, int stage, int pct);
+/* cz_update_info(out, true) for a thread: cb (stage 0) sees the progress of each slot, non-zero stops
+ * the scan and returns an error, without the fields of the other slot. */
+int  cz_update_info_scan(cz_update_info_t *out, cz_update_progress_fn cb, void *ctx);
 #define CZ_UPDATE_F_NO_TRYBOOT 1   /* switch os.txt directly (not fail-safe)        */
 /* Verify the package, write its kernel into the inactive slot, read it back,
  * prepare the trial boot (tryboot.txt) and record state=trial.  Does not
