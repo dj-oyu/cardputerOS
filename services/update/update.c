@@ -257,7 +257,7 @@ static int trial_progress(void *ctx, int stage, int pct)
     return 0;
 }
 
-static int scan_slot(char slot, char build[17], char version[33], bool pair)
+static int scan_slot(char slot, char build[17], char version[33], bool pair, cz_update_progress_fn cb, void *ctx)
 {
     char path[48];
     slot_path(slot, path, sizeof(path));
@@ -265,12 +265,12 @@ static int scan_slot(char slot, char build[17], char version[33], bool pair)
     upd_img_t *c = cz_malloc(sizeof(*c));
     if (!c)
         return -CZ_ENOMEM;
-    cz_update_progress_fn progress = pair && g_trial ? trial_progress : NULL;
-    int r = scan_file(path, 0, 0, 0, c, progress, NULL, 0);
+    cz_update_progress_fn progress = pair && g_trial ? trial_progress : cb;
+    int r = scan_file(path, 0, 0, 0, c, progress, ctx, 0);
     if (r == 0) {
         r = upd_img_finish(c, NULL, NULL);
         if (!r && pair && c->tool_version)
-            r = check_probe(compiler_path(slot, c->tool_version), 0, 0, 0, c->tool_sha, progress, NULL, 0);
+            r = check_probe(compiler_path(slot, c->tool_version), 0, 0, 0, c->tool_sha, progress, ctx, 0);
         if (!r && c->nmarkers == 1)
             memcpy(build, c->build, 17);
         if (c->version[0])
@@ -283,13 +283,13 @@ static int scan_slot(char slot, char build[17], char version[33], bool pair)
 
 int upd_scan_slot(char slot, char build[17], char version[33])
 {
-    return scan_slot(slot, build, version, false);
+    return scan_slot(slot, build, version, false, NULL, NULL);
 }
 
 static bool pair_valid(char slot, const char *want)
 {
     char id[17], version[33];
-    return !scan_slot(slot, id, version, true) && !strcmp(id, want);
+    return !scan_slot(slot, id, version, true, NULL, NULL) && !strcmp(id, want);
 }
 
 /* ------------------------------------------------------------------ tryboot */
@@ -399,7 +399,7 @@ static char running_slot_quick(void)
     return boot_slot ? boot_slot : upd_ostxt_read();
 }
 
-int cz_update_info(cz_update_info_t *o, bool scan_slots)
+static int update_info(cz_update_info_t *o, bool scan_slots, cz_update_progress_fn cb, void *ctx)
 {
     memset(o, 0, sizeof(*o));
     strcpy(o->version, cz_os_version());
@@ -429,8 +429,9 @@ int cz_update_info(cz_update_info_t *o, bool scan_slots)
         o->slot = '?';
     if (scan_slots) {
         char ba[17], va[33], bb[17], vb[33];
-        upd_scan_slot('A', ba, va);
-        upd_scan_slot('B', bb, vb);
+        if (scan_slot('A', ba, va, false, cb, ctx) == -UPD_ECANCEL ||
+            scan_slot('B', bb, vb, false, cb, ctx) == -UPD_ECANCEL)
+            return -UPD_ECANCEL;
         if (!strcmp(ba, o->build))
             o->slot = 'A';
         else if (!strcmp(bb, o->build))
@@ -447,6 +448,10 @@ int cz_update_info(cz_update_info_t *o, bool scan_slots)
     }
     return 0;
 }
+
+int cz_update_info(cz_update_info_t *o, bool scan_slots) { return update_info(o, scan_slots, NULL, NULL); }
+
+int cz_update_info_scan(cz_update_info_t *o, cz_update_progress_fn cb, void *ctx) { return update_info(o, true, cb, ctx); }
 
 const char *cz_update_state_name(int state) { return upd_state_name(state); }
 

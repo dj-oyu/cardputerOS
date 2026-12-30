@@ -5,10 +5,11 @@
  * firmware spin-table loop (WFE) until a computation needs them
  * (smp_entry.S).  We:
  *   1. drop to EL1h,
- *   2. enable FP/SIMD,
+ *   2. turn on the instruction cache and enable FP/SIMD,
  *   3. set SP_EL1 = exception stack, then switch to SP_EL0 for thread code
  *      (exceptions therefore always run on their own stack),
- *   4. clear .bss and call cz_kernel_main(dtb).
+ *   4. call cz_kernel_main(dtb, counter value at 3).  It clears .bss once
+ *      the caches are on: with them off, every store goes to RAM by itself.
  */
     .section ".text.boot", "ax"
     .global _start
@@ -64,6 +65,15 @@ _start:
     eret
 
 3:  /* ---- EL1 ---- */
+    mrs     x21, cntvct_el0         /* for the boot timing in the log */
+    /* instruction cache on; the data cache needs the MMU (cz_mmu_init) */
+    ic      iallu
+    dsb     nsh
+    isb
+    mrs     x2, sctlr_el1
+    orr     x2, x2, #(1 << 12)
+    msr     sctlr_el1, x2
+    isb
     mov     x2, #(3 << 20)      /* CPACR_EL1.FPEN = 0b11 */
     msr     cpacr_el1, x2
     isb
@@ -80,15 +90,8 @@ _start:
     msr     vbar_el1, x2
     isb
 
-    /* clear .bss */
-    ldr     x2, =__bss_start
-    ldr     x3, =__bss_end
-4:  cmp     x2, x3
-    b.hs    5f
-    stp     xzr, xzr, [x2], #16
+    mov     x0, x20
+    mov     x1, x21
+    bl      cz_kernel_main          /* .bss still holds garbage here */
+4:  wfe
     b       4b
-
-5:  mov     x0, x20
-    bl      cz_kernel_main
-6:  wfe
-    b       6b

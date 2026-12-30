@@ -82,26 +82,36 @@ static u64 img_attr(u64 pa)
     return PTE_NX;
 }
 
+/* No boundary of img_attr() inside [lo, hi): one attribute for all of it */
+static bool img_uniform(u64 lo, u64 hi)
+{
+    u64 a = (u64)(uintptr_t)__text_start, b = (u64)(uintptr_t)__text_end, c = (u64)(uintptr_t)__rodata_end;
+    return !(a > lo && a < hi) && !(b > lo && b < hi) && !(c > lo && c < hi);
+}
+
+/* The data cache is still off: every load and store here goes to RAM, so each
+ * entry is written once and never read back. */
 void cz_mmu_init(void)
 {
-    /* .pagetables is NOLOAD and not part of .bss: clear explicitly. */
-    for (int i = 0; i < 512; i++) { l1_table[i] = 0; l2_low[i] = 0; l2_high[i] = 0; }
+    /* .pagetables is NOLOAD and not part of .bss: clear explicitly
+     * (l2_low and l3_img are written in full below). */
+    for (int i = 0; i < 512; i++) { l1_table[i] = 0; l2_high[i] = 0; }
 
     /* 4 KiB pages: the image's protection, and page 0 can stay unmapped: NULL
      * pointer dereferences and calls through unresolved (weak/undefined,
      * value 0) symbols fault immediately instead of running firmware code. */
     u64 *pg = &l3_img[0][0];
-    pg[0] = 0;
-    for (u64 i = 1; i < IMG_L3 * 512; i++)
-        pg[i] = (i << 12) | PTE_ATTR(ATTR_NORMAL) | PTE_SH_INNER | PTE_AF | PTE_PAGE | PTE_VALID | img_attr(i << 12);
-    for (u64 i = 16; i < IMG_L3 * 512; i += 16) {          /* 64 KiB runs with one attribute */
-        /* not the heap behind the image: cz_exec_add() changes single pages there */
-        bool same = ((i + 16) << 12) <= (u64)(uintptr_t)__image_end;
-        for (u64 k = 1; k < 16; k++)
-            same = same && img_attr((i + k) << 12) == img_attr(i << 12);
-        for (u64 k = 0; same && k < 16; k++)
-            pg[i + k] |= PTE_CONT;
+    for (u64 i = 0; i < IMG_L3 * 512; i += 16) {           /* 64 KiB runs */
+        u64 lo = i << 12, hi = (i + 16) << 12;
+        bool same = img_uniform(lo, hi);
+        u64 d = PTE_ATTR(ATTR_NORMAL) | PTE_SH_INNER | PTE_AF | PTE_PAGE | PTE_VALID | (same ? img_attr(lo) : 0);
+        /* not page 0, nor the heap behind the image: cz_exec_add() changes single pages there */
+        if (same && i && hi <= (u64)(uintptr_t)__image_end)
+            d |= PTE_CONT;
+        for (u64 k = i ? 0 : 1; k < 16; k++)
+            pg[i + k] = (lo + (k << 12)) | d | (same ? 0 : img_attr(lo + (k << 12)));
     }
+    pg[0] = 0;
 
     for (u64 i = 0; i < 512; i++) {
         u64 pa = i << 21;

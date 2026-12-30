@@ -30,7 +30,9 @@ power loss during that trial boot brings the old version back by itself.
 
 Shell: `update [status | check | apply [FILE] [--no-tryboot] | commit | rollback]`,
 `usb [status | drive | stop | app]`. The USB app also shows running version/build/slot, the
-last failed update, an *Install update* row and *Previous version* (rollback).
+last failed update, an *Install update* row and *Previous version* (rollback). To find the previous version it hashes
+the kernels of both slots (about 5 s on the device with all features). A thread does that (`cz_update_info_scan()`): the
+row says *checking...* meanwhile, and closing the app, connecting to a PC or installing stops it.
 
 ## Files on the card
 
@@ -282,7 +284,7 @@ The newest non-prerelease release is what `latest` means. Asset names are the pl
   `-D CZ_TEST_PANIC_ON_BOOT`): commit (+ reboot stays on B), rollback, crash in the trial →
   back on A and `failed`, firmware ignoring tryboot, a commit while a Python script holds `state.ini`
   or `os.txt` open (`update_commit_state_busy`, `_state_held`, `_ostxt_busy`), a rollback of such an
-  unfinished commit, the USB app, and the real USB path
+  unfinished commit, the USB app (which closes while it reads the slots), and the real USB path
   (`czrun usb connect/copy/eject`, skipped until czrun has those verbs).
 
 ## Hardware bring-up checklist

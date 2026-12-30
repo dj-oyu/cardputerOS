@@ -3,6 +3,7 @@
 #include <cz/board.h>
 #include <cz/mem.h>
 #include <cz/pv.h>
+#include <string.h>
 #include "../arch/arch.h"
 
 const char cz_version_string[] = "CardputerOS 0.2.2 (" __DATE__ " " __TIME__ ")";
@@ -36,15 +37,40 @@ static void run_initcalls(void)
     }
 }
 
-void cz_kernel_main(u64 dtb)
+/* _start leaves this to us: with the caches off every store goes to RAM by
+ * itself.  Nothing may use .bss before this ran (cz_mmu_init() does not: its
+ * tables are in .pagetables).  The zeros are written back and the lines
+ * dropped, so RAM and caches are as after a clear with the caches off:
+ * drivers that only invalidate a buffer after DMA find no dirty line in it. */
+static void clear_bss(void)
 {
+    extern u8 __bss_start[], __bss_end[];
+    size_t n = (size_t)(__bss_end - __bss_start);
+    memset(__bss_start, 0, n);
+    cz_dcache_clean_invalidate(__bss_start, n);
+}
+
+static unsigned ticks_us(u64 from, u64 to)
+{
+    return (unsigned)((to - from) * 1000000u / cz_read_cntfrq());
+}
+
+/* t_start: the counter at _start (boot.S) */
+void cz_kernel_main(u64 dtb, u64 t_start)
+{
+    extern u8 __bss_start[], __bss_end[];
     cz_mmu_init();
+    u64 t_mmu = cz_read_cntvct();
+    clear_bss();
+    u64 t_bss = cz_read_cntvct();
     cz_platform_detect();       /* board revision, ARM RAM size (mailbox) */
     cz_mmu_apply_layout();
+    u64 t_plat = cz_read_cntvct();
     cz_time_init();             /* CNTFRQ (firmware armstub: 19.2 MHz); cz_delay_us() works from here */
     cz_console_init();          /* polled until cz_console_irq_init() */
     cz_log_init();
     cz_printk("\n\n%s\nplatform: %s\n", cz_version_string, platform_name());
+    u64 t_con = cz_read_cntvct();
     cz_dtb_scan(dtb);           /* before the heap may overwrite the DTB */
     cz_heap_init();
     cz_irq_init();
@@ -57,6 +83,11 @@ void cz_kernel_main(u64 dtb)
     if (cz_pv_present())
         cz_pv_early_init();
     cz_dtb_feed_entropy();
+    /* debug level: in dmesg and boot.log, not on the (slow) UART */
+    CZ_LOGD("kernel", "early boot: _start at %u us, mmu %u, bss %u (%u KiB), platform %u, console %u, core %u us",
+            ticks_us(0, t_start), ticks_us(t_start, t_mmu), ticks_us(t_mmu, t_bss),
+            (unsigned)((__bss_end - __bss_start) >> 10), ticks_us(t_bss, t_plat), ticks_us(t_plat, t_con),
+            ticks_us(t_con, cz_read_cntvct()));
     {
         cz_mem_layout_t ml;
         cz_mem_layout(&ml);
