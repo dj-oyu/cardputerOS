@@ -751,7 +751,7 @@ is decoded once on upload, leaving alpha linear. Sampling, filtering
 and mipmap generation use linear half floats (6 or 8 bytes per texel).
 This does not provide sRGB framebuffer encoding.
 
-### Vertex uniforms and small draws (C40 and C41)
+### Vertex uniforms and small draws (C40, C41 and C43)
 
 For large vertex programs with more than 32 uniform words, the QPU
 compiler loads eligible uniform scalars at first use. Under register
@@ -773,6 +773,17 @@ previous work before the setter takes effect. Raster state changes,
 sampler updates, buffer mutations, glGetError and readback can still end
 a batch. Programs with uniform blocks, dynamic LOD or layer selectors,
 and draws using stencil or multisampling retain the old barriers.
+On the kernel default surface, changing the ARRAY or ELEMENT buffer
+binding alone keeps the queued records. An attribute pointer, constant
+or enable change materializes the pending VBO records with the old
+attributes before replacing them. Further small draws append in API
+order using their own validated sources. The uniform ranges still apply
+by vertex offset. No vertex buffer is read after its storage is replaced.
+The charged scratch stream is allocated on demand (up to 3072 vertices,
+8 to 32 floats each). A failed allocation drains the old batch before
+changing the attributes. A failed native allocation can replay the packed
+inputs under their original uniform values.
+
 Run `webgltest matrix` to compare two and three mat4 transforms and 430
 small draws per case. It checks pixels and prints route and submission
 counts. The small-both case moves the same triangle 430 times while
@@ -941,6 +952,29 @@ away from INT_MIN. This preserves truncation toward zero for negative
 coordinates. An overflow on either axis still sends the triangle through
 the general path before testing for coincident vertices or a common
 outside plane.
+
+#### Parallel projection of short-index triangles
+
+A kernel layer with a proven screen transform can reserve a 512-face queue
+inside its charged compact allocation (about 67 KiB extra). A smaller
+allocation still supports the scalar path. The queue snapshots each draw's
+three signed-short positions, current RGB and transform before returning.
+Identical transforms are shared until a uniform change. The first primitive
+or the preceding XY layer supplies a nonempty prefix.
+
+From 96 faces, cz_parallel_for runs four contiguous ranges with a stride
+of ceil(faces / 4), capped at 128 faces. Shorter queues run on the caller.
+The first range writes straight into the reserved layer stream. Its start
+is known before rejection, while later offsets depend on earlier results.
+Each group projects and rejects triangles, resolves opaque UNORM colours
+and builds a vertex stream and local index list with screen-position reuse.
+Only the owning thread merges them, in API order, and submits to V3D.
+The last group can be partial. Bounds on position, zoom and offsets ensure
+that queued draws cannot require a late shader fallback. State changes,
+unsupported draws and capacity limits drain the pending prefix before
+switching paths. Discarding a whole batch also discards its queued faces.
+The host webgl_fragment suite exercises reverse completion, short-lived
+arrays, colour changes, reuse, range boundaries and the scalar tail.
 
 The projection storage case of `webgltest matrix` covers repeated draws,
 in-place edits without a setter, rebinding, colour changes and VBO updates

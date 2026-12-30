@@ -157,6 +157,7 @@ void glInvalidateFramebuffer(GLenum target, GLsizei count, const GLenum *attachm
         c->batch_xyz = false;
         c->batch_count = c->batch_stride = 0;
 #ifndef CZ_USER_LIB
+        c->packed_words = 0;
         c->batch_indexed = false;
         c->batch_projected = false;
         discard_uniform_runs(c);

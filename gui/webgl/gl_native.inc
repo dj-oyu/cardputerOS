@@ -447,12 +447,17 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
         for (unsigned i = 0; i < 32; ++i)
             if (!(spill & (1u << i))) rows[i] = row++;
     }
-    const float *stream = indices || points || expand || spill ? NULL :
-                          native_stream(c, b, first, count, &vertex_stride);
+    const float *stream = NULL;
+    if (c->draining && c->packed_words) {
+        stream = c->batch_packed;
+        vertex_stride = c->packed_words * sizeof(float);
+    } else if (!indices && !points && !expand && !spill) {
+        stream = native_stream(c, b, first, count, &vertex_stride);
+    }
     /* With stable program, textures and draw state the tile list preserves
      * triangle order (including depth testing). Keep contiguous records
      * zero-copy. Small split VBOs and indexed draws gather once on flush. */
-    bool small = count <= 6 && !im && !msaa && !c->stencil && !spill &&
+    bool small = count <= 36 && !im && !msaa && !c->stencil && !spill &&
                  !c->draining && c->mode == GL_TRIANGLES && !c->arrays.instance;
     if (small && !stream && append_indices(c, first, count, indices, width)) return true;
     if (!im && stream && !c->draining &&
@@ -642,7 +647,7 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
     unsigned calls = c->draining ? c->batch_calls : 1;
     c->native.draws += calls;
     c->native.submits += passes;
-    if (stream != (const float *)c->queue) c->native.direct += calls;
+    if (stream != (const float *)c->queue && !c->packed_words) c->native.direct += calls;
     c->native.cs = program->cs.words;
     c->native.vs = program->vs.words;
     c->native.fs = program->fs.words;
