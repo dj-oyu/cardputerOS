@@ -252,6 +252,11 @@ each GLSL function and format once, so they are what the next program will miss.
 - [ ] C42. A varying that the fragment shader declares and never reads, with no output of that name in the vertex shader (found in QEMU with 444c169). `in vec2 a;` alone, or read only in a function that
   nobody calls or behind `if (false)`, fails with "fragment varying has no vertex output"; GLSL ES asks for the output only if the input is used. Intent: after C30 this is where the
   current three.js stops (threejs.org/examples, `webgl_geometry_cube`, MeshBasicMaterial): it comes before C33, which then stops MeshLambertMaterial with "gl_FrontFacing is not declared".
+- [ ] C43. Batches (C41) that outlive `glBindBuffer` + `glVertexAttribPointer`, so that draws of different objects share one submission. cubictime.ru (three.js r72), 512x255, on the device:
+  640 draws, 94 `glVertexAttribPointer`, 1 clear a frame. The V3D is busy for 75 ms of it, one pass takes 0.7 ms (bin 23 us, render 690 us) for 193 quads: so about 100 passes a frame, which
+  seem to end where the vertex buffer changes (inferred from the counts, not traced). 96 % of the QPU cycles are idle, 0.4 % execute instructions: the time goes into loading and storing all
+  tiles again. Intent: pages with one buffer for each object, as three.js makes them; a shader record of its own for each range would do. Next to it: render only the tiles that the binner
+  has something in, when a pass has to keep the rest.
 
 C40/C41 driver verification: see `webgltest matrix`. Both alternating
 colours and per-object transforms plus colour now take one submission

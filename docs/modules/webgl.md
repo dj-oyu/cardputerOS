@@ -951,9 +951,12 @@ three signed-short positions, current RGB and transform before returning.
 Identical transforms are shared until a uniform change. The first primitive
 or the preceding XY layer supplies a nonempty prefix.
 
-At 128 faces or more, cz_parallel_for divides the work into 64-face groups.
+From 96 faces, cz_parallel_for runs four contiguous ranges with a stride
+of ceil(faces / 4), capped at 128 faces. Shorter queues run on the caller.
+The first range writes straight into the reserved layer stream. Its start
+is known before rejection, while later offsets depend on earlier results.
 Each group projects and rejects triangles, resolves opaque UNORM colours
-and builds a local vertex stream and index list with screen-position reuse.
+and builds a vertex stream and local index list with screen-position reuse.
 Only the owning thread merges them, in API order, and submits to V3D.
 The last group can be partial. Bounds on position, zoom and offsets ensure
 that queued draws cannot require a late shader fallback. State changes,

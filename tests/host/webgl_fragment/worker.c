@@ -72,22 +72,28 @@ static void check(unsigned n)
     for (unsigned i = 0; i < n; ++i)
         enqueue(i);
     assert(q.count == n);
+    float first[3 * PROJECT_GROUP * 5 + 1];
+    first[3 * PROJECT_GROUP * 5] = -17.f;
+    q.first_stream = first;
     project_run(&q);
-    assert((dispatches != 0) == (n >= 2 * PROJECT_GROUP));
+    assert((dispatches != 0) == (n >= PROJECT_MIN));
+    assert(q.span && q.span <= PROJECT_GROUP);
+    assert(first[3 * PROJECT_GROUP * 5] == -17.f);
+    q.first_stream = NULL;
     unsigned k = 0;
     for (unsigned i = 0; i < n; ++i) {
-        const struct project_block *b = &q.blocks[i / PROJECT_GROUP];
+        const struct project_block *b = &q.blocks[i / q.span];
         if (expected[i].keep) {
             for (int j = 0; j < 3; ++j) {
                 assert(k < b->count && b->indices[k] < b->vertices);
-                const float *v = b->stream + 5 * b->indices[k++];
+                const float *v = (i < q.span ? first : b->stream) + 5 * b->indices[k++];
                 int x = expected[i].xy[j].x - 160, y = expected[i].xy[j].y - 79;
                 assert(v[0] == x*16.f + (x < 0 ? -.25f : .25f));
                 assert(v[1] == y*16.f + (y < 0 ? -.25f : .25f));
                 assert(!memcmp(v+2, expected[i].rgb, 3*sizeof(float)));
             }
         }
-        if (i + 1 == n || (i + 1) % PROJECT_GROUP == 0) {
+        if (i + 1 == n || (i + 1) % q.span == 0) {
             assert(k == b->count);
             k = 0;
         }
@@ -154,11 +160,7 @@ int main(void)
 {
     (void)layer_projection_match;
     (void)layer_projection_set;
-    check(1);
-    check(2 * PROJECT_GROUP - 1);
-    check(2 * PROJECT_GROUP);
-    check(2 * PROJECT_GROUP + 1);
-    check(CZ_ARRAY_SIZE(q.in));
+    for (unsigned i = 1; i <= CZ_ARRAY_SIZE(q.in); ++i) check(i);
     check_fallback();
     check_reuse();
     puts("GL worker projection, client snapshots and reverse completion passed");

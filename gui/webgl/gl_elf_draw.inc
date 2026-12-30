@@ -326,14 +326,16 @@ static void project_drain(cz_gl_ctx_t *c)
     struct layer_compact *p = c->compact;
     struct project_queue *q = p->jobs;
     if (!q || !q->count) return;
+    q->first_stream = c->layer_stream + p->vertices*LAYER_WORDS;
     project_run(q);
     unsigned n = p->vertices, accepted = 0;
     u16 *out = p->indices + c->batch_count;
-    for (unsigned i = 0; i*PROJECT_GROUP < q->count; ++i) {
+    for (unsigned i = 0; i*q->span < q->count; ++i) {
         const struct project_block *block = &q->blocks[i];
         if (!block->count) continue;
-        memcpy(c->layer_stream + n*LAYER_WORDS, block->stream,
-               block->vertices * LAYER_WORDS * sizeof(float));
+        if (i)
+            memcpy(c->layer_stream + n*LAYER_WORDS, block->stream,
+                   block->vertices * LAYER_WORDS * sizeof(float));
         unsigned j = 0;
 #if defined(__aarch64__) && defined(__ARM_NEON)
         for (; j+8 <= block->count; j+=8)

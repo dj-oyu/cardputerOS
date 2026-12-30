@@ -1,8 +1,12 @@
 /* Client pointers, VBO contents and uniforms can all change at the next
  * draw. Workers only see the values consumed by this draw, never GL state. */
-enum { PROJECT_LIMIT = 512, PROJECT_GROUP = 64 };
+enum {
+    PROJECT_PARTS = 4, PROJECT_GROUP = 128,
+    PROJECT_LIMIT = PROJECT_PARTS * PROJECT_GROUP, PROJECT_MIN = 96
+};
 struct project_queue {
-    unsigned count, room;
+    unsigned count, room, span;
+    float *first_stream;
     struct project_input {
         u32 xy[3];
         i16 z[3];
@@ -69,10 +73,12 @@ static void project_group(void *arg, int item, int core)
 {
     (void)core;
     struct project_queue *q = arg;
-    unsigned first = item * PROJECT_GROUP;
-    unsigned end = first + PROJECT_GROUP;
+    unsigned first = item * q->span;
+    unsigned end = first + q->span;
     if (end > q->count) end = q->count;
     struct project_block *block = &q->blocks[item];
+    /* Only the first output offset is known before rejection. */
+    float *stream = !item && q->first_stream ? q->first_stream : block->stream;
     unsigned n = 0, count = 0, base = 0;
     u64 rg = 0;
     u32 blue = 0;
@@ -119,7 +125,7 @@ static void project_group(void *arg, int item, int core)
                 block->indices[count++] = cache[h].id - 1;
                 continue;
             }
-            float *dst = block->stream + n*5;
+            float *dst = stream + n*5;
             dst[0] = x*16.f + (x < 0 ? -.25f : .25f);
             dst[1] = y*16.f + (y < 0 ? -.25f : .25f);
             __builtin_memcpy(dst+2, &rg, 8);
@@ -136,9 +142,12 @@ static void project_group(void *arg, int item, int core)
 
 static void project_run(struct project_queue *q)
 {
-    unsigned groups = (q->count + PROJECT_GROUP - 1) / PROJECT_GROUP;
-    if (q->count >= 2 * PROJECT_GROUP)
-        cz_parallel_for(groups, project_group, q);
-    else
-        for (unsigned i = 0; i < groups; ++i) project_group(q, i, 0);
+    /* Keep the tail in a single wave with similar work on each core. */
+    if (q->count >= PROJECT_MIN) {
+        q->span = (q->count + PROJECT_PARTS - 1) / PROJECT_PARTS;
+        cz_parallel_for(PROJECT_PARTS, project_group, q);
+    } else if (q->count) {
+        q->span = q->count;
+        project_group(q, 0, 0);
+    }
 }
