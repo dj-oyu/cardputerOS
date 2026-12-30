@@ -98,6 +98,17 @@ function drawing() {
     gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 6);
     near("elements", [...at(gl, 30, 40), ...at(gl, 34, 40)], [...WHITE, ...NONE]);
     is("fine so far", gl.getError(), 0);
+    gl.disable(gl.BLEND);
+    gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, -2);
+    is("negative index offset", gl.getError(), gl.INVALID_VALUE);
+    gl.disable(gl.BLEND);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 1);
+    is("unaligned vertex offset", gl.getError(), gl.INVALID_OPERATION);
+    gl.disable(gl.BLEND);
+    let conversions = 0;
+    gl.drawArrays(gl.TRIANGLES, 0, {valueOf() { conversions++; return 3; }});
+    is("draw count converted once", conversions, 1);
+    is("converted draw", gl.getError(), 0);
     gl.drawElements(gl.TRIANGLES, 9, gl.UNSIGNED_SHORT, 0);
     is("index outside", gl.getError(), gl.INVALID_OPERATION);
     gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_SHORT, 60000);

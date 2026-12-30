@@ -1090,3 +1090,15 @@ This preserves intermediate matrix-vector results, subtraction order and
 the existing uniform layout. Reassociating matrix products could change
 rounding. The vsnative test executes both streams for all 16 lanes,
 including a separate normal transform, repeated reads and subtraction.
+
+### Browser draw command encoding
+
+The Oxide binding in `lib/oxide/page_gl.rs` writes ordinary integer
+`drawArrays` and `drawElements` calls into the existing WebGL command list.
+The list still goes through validation in `lib/web/gl.c`. The JavaScript
+methods handle list startup, rollover, argument coercion and negative
+element offsets. Uniforms use the same byte encoder, so matrix and vector
+payloads from Float32Array views need no intermediate array of integers.
+
+The WebGL page test includes negative element offsets, misaligned
+attributes and a draw count with an observable conversion.

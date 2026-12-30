@@ -585,6 +585,9 @@ unsafe extern "C" fn oxide_page() -> i32 {
     let mut config = RuntimeConfig::low_memory();
     config.options.native_stack_budget = 640 * 1024; // of the thread's 1 MB
     config.options.heap.max_bytes = unsafe { oxide_memory(2) };
+    // Repeated animation allocations otherwise cause frequent full collections.
+    // Allow one live set of headroom within the existing page budget.
+    config.options.growth = 1.0;
     let _loaded = Loaded::new(); // goes after the runtime
     modules().top = core::ptr::from_ref(&top).addr();
     let Ok(mut rt) = timed(0, || Runtime::with_config(config)) else {

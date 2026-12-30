@@ -423,3 +423,11 @@ Seen in QEMU on a PC, 2026-12-28; the time is from the fetched page to its boxes
 On the device (run 86 in [HW_BRINGUP.md](../HW_BRINGUP.md)): layout 0.4-0.6 s and 1.4 s for these two, 5-11 ms to draw a simple page and up to 58 ms for a long
 table, 13-37 us an operation of a script, 19 ms for a canvas frame of 40 circles, no more wakeups with an open page than on the home screen. The tests' pages pass there.
 Not checked there: keys and mouse by hand, current.
+
+### Animation and collection intervals
+
+The page runtime uses Oxide's compact allocation policy with a growth
+factor of 1.0. After collection it can allocate up to another live set
+before the next collection, subject to the existing heap cap. This can
+increase memory use between collections. The shell and other runtimes
+keep their own policies.
