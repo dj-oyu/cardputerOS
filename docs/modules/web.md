@@ -246,6 +246,7 @@ and takes about 15 % longer. Compiling became slower with v0.6.0, which optimize
 types the compiler found. Pages have none, so it mostly calls a helper for each instruction, and compiles each function at its first call. On the device the interpreter takes 10-27 % less time for work on the
 document, 12-53 % less for computing, and 16-19 % less memory (table in docs/HW_BRINGUP.md, 2026-12-29).
 A frame of cubictime.ru takes 292 ms of script with the JIT and 169 ms without (QEMU).
+A function of a page gets its property caches (17 bytes for each read or write) when its calls need them: at the first call if it has a loop, else at the second. Until then it runs on a shared range that stays empty.
 
 **The clock.** `Date.now()` is the system's wall clock in milliseconds (`cz_wallclock_us()`), so it jumps when SNTP or the user sets the clock; `performance.now()` never does. Test: `apis/small.html`.
 
@@ -409,7 +410,7 @@ the time limit; the pages stay. With `web.script_seconds=60` those of blood-lang
 `sh tests/host/web/run.sh` (Linux x86-64): the session against `tests/host/web/site`, with a trap, and the operations of scripts (not those of canvases): the changed page has to
 look exactly like the same page parsed anew. `run_all.py -k web` with a `--web` build:
 `browse`, `frames`, `floats`, `faces` (from a page with fonts of its own to the next one), `answers` (redirects, 404, gzip, Shift_JIS, refusals, Esc), `heavy`, `limit` (traps), `card`; with `--oxide` too: `scripts` (a button that changes text, timers, and
-`site/js/api.js`, which checks the document from inside), `fields` (`site/js/fields.js`: properties of a function with more than 255 cache sites, then pages that fill their memory), `modules` and `fetch` (`site/modules.html`, `site/fetch.html`, with a second
+`site/js/api.js`, which checks the document from inside), `fields` (`site/js/fields.js`: properties of a function with more than 255 cache sites, the first calls of functions, then pages that fill their memory), `modules` and `fetch` (`site/modules.html`, `site/fetch.html`, with a second
 server as the other site), `canvas` (`site/canvas.html` reads back what it draws, then a page that asks for minutes of drawing), `webgl2` (`site/webgl2.html`: one page through the WebGL 2 calls, read back), `webgl` (`site/webgl.html`: 95 checks of its own pixels and answers, then 40 frames of a cube), `modlimits` and `runaway` (endless loops, memory, recursion and nodes, broken scripts, a page that its scripts empty). They use a server of their own, not the internet.
 
 `plain_test.c` and `csp_test.c` run with the host tests; `web.spec_csp` has the pages for `eval()` under a policy. `web.read` covers `web read`; `python3 tests/integration/zclaw_web.py -B build/<task> ask` (and `agent`, `keep`) runs key A and the agent's tool against an inference server on the host, in a kernel with ZClaw.
