@@ -182,6 +182,44 @@
         for (turn = 1; turn < 4; turn++) { same("large " + turn, large({ x: turn }), 1100 * turn); same("large " + turn + ", another", large({ a: 1, x: turn }), 1100 * turn); }
     })();
 
+    // Names computed at run time: literals, joined text, symbols, numbers.
+    (function () {
+        function at(o, k) { return o[k]; }
+        var tag = Symbol("tag"), other = Symbol("tag"), proto = { up: 1, over: 2 }, turn, i;
+        proto[tag] = "proto";
+        var one = Object.create(proto), two = { a: 5, over: 6 }, map = {}, list = [1, 2, 3];
+        one.a = 3; one.over = 4; one["1"] = "index"; one["-1"] = "minus"; one["01"] = "zero"; one["4294967295"] = "large";
+        two[tag] = "own";
+        Object.defineProperty(two, "live", { get: function () { return this.a + 1; }, configurable: true });
+        for (i = 0; i < 200; i++) map["key-" + i] = i;
+        for (turn = 0; turn < 4; turn++) {
+            var n = "names " + turn + ": ";
+            same(n + "own", at(one, "a") + at(two, "a"), 8);
+            same(n + "joined", at(one, ["a", ""].join("")) + at(one, "o" + "ver".slice(turn & 0)), 7);
+            same(n + "inherited", at(one, "up"), 1); same(n + "absent", at(one, "nowhere"), undefined);
+            same(n + "symbols", [at(one, tag), at(two, tag), at(two, other)].join(), "proto,own,");
+            same(n + "getter", at(two, "live"), 6);
+            same(n + "numbers", [at(one, 1), at(one, "1"), at(one, -1), at(one, "-1"), at(one, "01"), at(one, 4294967295), at(one, 1.5)].join(), "index,index,minus,minus,zero,large,");
+            same(n + "array", [at(list, "length"), at(list, "1"), at(list, 1.0), at("text", "length"), at("text", "1"), typeof at(list, "map"), typeof at(5, "toFixed")].join(), "3,2,2,4,e,function,function");
+            same(n + "map", at(map, "key-" + (turn * 7)) + at(map, "key-199"), turn * 7 + 199); same(n + "no key", at(map, "key-200"), undefined);
+        }
+        proto.nowhere = "found"; same("a name that came", at(one, "nowhere"), "found");
+        delete proto.nowhere; same("a name that went", at(one, "nowhere"), undefined);
+        one.up = 9; same("a name in front", at(one, "up"), 9); delete one.up; same("a name behind", at(one, "up"), 1);
+        proto[other] = "late"; same("a symbol that came", at(one, other), "late");
+        Object.defineProperty(one, "a", { get: function () { return "got"; }, configurable: true }); same("a value became a getter", at(one, "a"), "got");
+        Object.defineProperty(two, "live", { value: 1, configurable: true }); same("a getter became a value", at(two, "live"), 1);
+        Object.setPrototypeOf(one, { up: "new" }); same("another prototype", at(one, "up"), "new"); same("another prototype, symbol", at(one, tag), undefined);
+        map["key-200"] = 200; delete map["key-7"]; same("map changed", [at(map, "key-200"), at(map, "key-7")].join(), "200,");
+        var names = Object.keys(map), sum = 0; for (i = 0; i < names.length; i++) sum += at(map, names[i]); same("map, all names", sum, 20093);
+        var trap = new Proxy({}, { get: function (o, k) { return typeof k === "symbol" ? "sym" : k + "!"; } });
+        same("proxy", at(trap, "a") + at(trap, tag) + at(Object.create(trap), "b"), "a!symb!");
+        try { at(null, "a"); same("null", 1, 0); } catch (e) { same("null", e instanceof TypeError, true); }
+        // More names than the table has places.
+        var wide = []; for (i = 0; i < 100; i++) { var w = {}; for (var j = 0; j < 50; j++) w["w" + i + "_" + j] = i * j; wide.push(w); }
+        for (turn = 0; turn < 2; turn++) for (i = 0, sum = 0; i < 100; i++) { for (var k in wide[i]) sum += at(wide[i], k); if (i === 99) same("many names " + turn, sum, 4950 * 1225); }
+    })();
+
     // Matrices: each kind of typed array, offsets, ends, a buffer that goes.
     [Float32Array, Float64Array, Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array].forEach(function (K) {
         var buffer = new ArrayBuffer(80), t = new K(buffer, 8, 4), all = new K(buffer);
