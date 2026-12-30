@@ -767,12 +767,12 @@ program snapshots the old vertex and fragment words only when new
 vertices have been queued. Repeated setters between draws share that
 snapshot. A single tile list references successive shader records with
 their own uniform FIFOs. The optional per-context scratch space holds
-32,768 words and up to 512 descriptors. The program's FIFO requirements
+32,768 words (131,072 on first allocation with MSAA) and up to 1,024 descriptors. The program's FIFO requirements
 can lower this limit. Allocation failure or reaching capacity drains the
 previous work before the setter takes effect. Raster state changes,
 sampler updates, buffer mutations, glGetError and readback can still end
 a batch. Programs with uniform blocks, dynamic LOD or layer selectors,
-and draws using stencil or multisampling retain the old barriers.
+and draws using stencil retain the old barriers.
 On the kernel default surface, changing the ARRAY or ELEMENT buffer
 binding alone keeps the queued records. An attribute pointer, constant
 or enable change materializes the pending VBO records with the old
@@ -981,3 +981,20 @@ in-place edits without a setter, rebinding, colour changes and VBO updates
 through `glBufferSubData`. The internal counters `reuse_hits` and
 `reuse_checks` count direct references and new records respectively.
 They do not count the mandatory source reads or hardware cache hits.
+
+### Single-pass multisampling (C44)
+
+On hardware, a buffer-only context can batch opaque triangles after a
+full clear on an aligned default surface up to 512 by 512. With depth
+writes, clear depth to 1 and invalidate GL_DEPTH at presentation if its
+contents are no longer needed. This drains the batch with depth tests
+active, without a depth store. The V3D bins 32 by 32 tiles and resolves
+four samples when storing the final colour. This works with RGB565 and
+RGBA8. The linked FIFO holds 131,072 words shared across the ranges.
+
+A resolved colour cannot restore individual samples. When a browser
+batch needs retained samples before it can resolve, the linked path
+can switch to one sample for the context. Check GL_MULTISAMPLE after
+submission. Retained RGB565 coverage remains a separate path. The
+hardware matrix test checks 654 draws with changing uniforms and VBOs,
+solid centres, partially covered edges and a single submission.

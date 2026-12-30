@@ -144,9 +144,12 @@
 #define VC4_PIXEL_BGR565_DITHERED     1u     /* payload bits 8..9           */
 #define VC4_PIXEL_BGR565              2u     /* not dithered                */
 
-/* Tile geometry: 64x64 tiles over at most 320x170 -> 5x3 = 15 tiles. */
+/* Linked draws cover up to 512x512. Four samples halve each tile axis.
+ * At this size only the single-pass resolve can use the 32x32 grid:
+ * no loads or Z spill, just coordinates, branch and resolved store. */
 #define V3D_TILE_PX       64
-#define V3D_MAX_TILES     64
+#define V3D_MAX_TILES     (16u * 16u)
+_Static_assert(38u + V3D_MAX_TILES * (3u + 5u + 1u) <= 4096u, "MSAA resolve RCL");
 #define PK_LOAD_GENERAL    29u
 #define V3D_TSDA_BYTES    48u    /* Linux vc4_validate.c: 48 B per tile      */
 #define V3D_TILE_ENTRY_BYTES 32u /* 32 B per entry; branch target = base + i*32 */
@@ -517,7 +520,9 @@ static int v3d_ensure_memory(void)
     g_shader_rec = cz_dma_alloc(256, 16);
     g_verts = cz_dma_alloc((size_t)g_verts_cap * sizeof(cz_v3d_gl_vertex_t), 32);
     g_gl_recs = cz_dma_alloc(CZ_V3D_GL_MAX_DRAWS * V3D_GL_REC_BYTES, 16);
-    g_gl_unif = cz_dma_alloc(CZ_V3D_GL_MAX_DRAWS * V3D_GL_UNIF_WORDS * sizeof(u32), 16);
+    _Static_assert(CZ_V3D_GL_MAX_DRAWS * V3D_GL_UNIF_WORDS <= CZ_V3D_LINKED_FIFO_WORDS,
+                   "fixed function uniform streams");
+    g_gl_unif = cz_dma_alloc(CZ_V3D_LINKED_FIFO_WORDS * sizeof(u32), 16);
     bool codes = true;
     for (u32 k = 0; k < V3D_GL_CODES; k++)
         codes &= (g_gl_code[k] = cz_dma_alloc(V3D_VS_MAX_WORDS * sizeof(u64), 64)) != NULL;
@@ -982,7 +987,7 @@ static int linked_stage(const cz_v3d_linked_draw_t *d, const sl_native_code_t *s
 
 static int linked_record(const cz_v3d_linked_draw_t *d)
 {
-    _Static_assert(3 * SL_NATIVE_INPUTS <= CZ_V3D_GL_MAX_DRAWS * V3D_GL_UNIF_WORDS,
+    _Static_assert(3 * SL_NATIVE_INPUTS <= CZ_V3D_LINKED_FIFO_WORDS,
                    "linked uniform streams");
     _Static_assert(CZ_V3D_LINKED_MAX_RANGES <= CZ_V3D_GL_MAX_DRAWS, "shader records");
     g_gl_draws = 0;
@@ -1950,7 +1955,7 @@ static int submit_internal(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out,
         return -CZ_EINVAL;
     }
     if (f->w <= 0 || f->h <= 0 || (!g_target && !f->out_rgb565) ||
-        (f->msaa4 && ((f->draws && !linked) || g_target || f->w > CZ_LCD_WIDTH || f->h > CZ_LCD_HEIGHT)) ||
+        (f->msaa4 && (g_target || (!linked && (f->draws || f->w > CZ_LCD_WIDTH || f->h > CZ_LCD_HEIGHT)))) ||
         (g_target ? (f->w > CZ_LCD_WIDTH || f->h > (int)CZ_V3D_TARGET_MAX_H)
                   : (f->w > 512 || f->h > 512)))
         return -CZ_EINVAL;
@@ -2965,8 +2970,8 @@ int cz_v3d_submit_linked(const cz_v3d_linked_draw_t *d)
     const cz_v3d_batch_t *t = d->texture;
     if (d->depth_func > 8 || d->stencil_words > 3 || d->sample_index > 4 ||
         (d->stencil_words && !d->reload_depth) ||
-        (d->msaa4 && (d->sample_index || d->rgba || d->retain || d->source_over || d->depth_out ||
-                      d->width > CZ_LCD_WIDTH || d->height > CZ_LCD_HEIGHT))) return -CZ_EINVAL;
+        (d->msaa4 && (d->sample_index || d->retain || d->source_over || d->depth_out ||
+                      d->reload_depth || d->stencil_words))) return -CZ_EINVAL;
     if (d->faces > 3 || (d->reload_depth && (!d->depth || !d->depth_out || !d->packed_depth)))
         return -CZ_EINVAL;
     if ((d->vp_x || d->vp_y || d->vp_w || d->vp_h) &&

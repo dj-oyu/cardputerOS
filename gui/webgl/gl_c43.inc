@@ -18,7 +18,7 @@ static bool pack_pending(cz_gl_ctx_t *c)
     if (c->packed_words) return true;
     sg_binary *b = sg_current();
     if (!b || !b->native || b->native->instance_mask || c->batch_count > c->vert_max ||
-        c->msaa4 || c->stencil) return false;
+        (c->msaa4 && !resolve_candidate(c)) || c->stencil) return false;
     unsigned words = CZ_MAX(8u, (unsigned)b->native->attribute_words);
     if (words > 32) return false;
     for (int i = 0; i < b->vs.symbols_n; ++i) {

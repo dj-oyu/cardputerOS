@@ -35,16 +35,53 @@ static bool *cap_ptr(int cap)
         return NULL;
     }
 }
+#ifndef CZ_USER_LIB
+/* A resolved tile cannot supply the individual samples to a later pass.
+ * Only defer opaque VBO triangles that can start from clears. Depth may
+ * become discardable at presentation, after the last draw is recorded. */
+static bool resolve_candidate(const cz_gl_ctx_t *c)
+{
+    return c->buffers_only && c->solid && !c->blend && !c->stencil &&
+           !c->texture.framebuffer && !sample_active(c) &&
+           (!c->depth_test || c->fresh_z);
+}
+
+/* Reserve enough records for a screen of small VBO draws. Do this once
+ * before the first draw; other renderers keep the smaller queue. Never
+ * resize while parallel scratch arrays could still refer to the old size. */
+static void reserve_resolve_queue(cz_gl_ctx_t *c)
+{
+    if (!c->buffers_only || c->vert_max >= 6144 || c->emulated || c->saved ||
+        c->vary_queue || c->batch_indices || c->nverts || c->batch_count) return;
+    u32 max = 0;
+    if (!cz_v3d_vertex_buffer(&max) || max < 6144) return;
+    screen_vertex *queue = (cz_calloc)(1, 6144 * sizeof(*queue) + 6144 / 3);
+    if (!queue) return;
+    (cz_free)(c->queue);
+    c->queue = queue;
+    c->vert_max = 6144;
+    c->back_faces = (u8 *)(queue + c->vert_max);
+}
+#endif
 static void set_cap(int cap, bool b)
 {
     if (!outside())
         return;
-    if (b && cap == GL_MULTISAMPLE && g_ctx->rgba_default) return gl_error(GL_INVALID_OPERATION);
+    /* Retained coverage planes store RGB565 only. Never reinterpret
+     * the RGBA default surface as a sample plane. */
+    if (b && g_ctx->rgba_default &&
+        ((cap == GL_MULTISAMPLE && (!g_ctx->buffers_only || g_ctx->emulated ||
+                                    g_ctx->sample_coverage || g_ctx->alpha_coverage)) ||
+         (g_ctx->msaa4 && (cap == GL_SAMPLE_COVERAGE || cap == GL_SAMPLE_ALPHA_TO_COVERAGE))))
+        return gl_error(GL_INVALID_OPERATION);
     bool *p = cap_ptr(cap);
     if (!p)
         return gl_error(GL_INVALID_ENUM);
     if (*p != b && gl_sync()) {
         if (cap == GL_MULTISAMPLE && !b) sample_release(g_ctx);
+#ifndef CZ_USER_LIB
+        if (cap == GL_MULTISAMPLE && b) reserve_resolve_queue(g_ctx);
+#endif
         *p = b;
     }
 }

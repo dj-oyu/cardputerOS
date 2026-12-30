@@ -64,6 +64,7 @@ typedef struct {
     u32  budget;                 /* bytes */
     bool es;                     /* WebGL 2 command set */
     bool keep;                   /* preserveDrawingBuffer */
+    bool antialias;              /* requested on a disposable hardware drawing buffer */
     bool alpha;                  /* the target has it: RGBA8, else RGB565 */
     bool straight;               /* premultipliedAlpha: false */
     bool full;                   /* out of memory, and the log says so */
@@ -102,7 +103,7 @@ static void fail(context_t *c, int error)
 }
 
 /* ---- frames ---- */
-static void end_frame(context_t *c)
+static void end_frame(context_t *c, bool presenting)
 {
     if (!c->framed)
         return;
@@ -110,11 +111,16 @@ static void end_frame(context_t *c)
     if (G.frame == c)
         G.frame = NULL;
     u64 t = cz_time_us();
+    /* Only presentation of a non-preserved drawing buffer ends its depth
+     * lifetime. Switching canvases mid-turn must keep the previous depth. */
+    if (presenting && c->antialias && !c->framebuffer)
+        glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &(GLenum){GL_DEPTH});
     int rc = cz_gl_end_frame(c->gl, NULL);
     c->draw_us += cz_time_us() - t;
-    if (rc < 0)
+    if (rc < 0) {
         CZ_LOGW("web", "webgl: a frame failed (%d)", rc);
-    else
+        fail(c, cz_gl_context_lost(c->gl) ? 0x9242 : GL_INVALID_OPERATION);
+    } else
         c->triangles += (u32)rc;
 }
 
@@ -157,7 +163,7 @@ static bool begin_frame(context_t *c, u32 bits)
 {
     if (!c->framed) {
         if (G.frame)
-            end_frame(G.frame);
+            end_frame(G.frame, false);
         int rc = cz_gl_begin_frame_wait(c->gl, 2000);
         if (rc < 0) {
             fail(c, cz_gl_context_lost(c->gl) ? 0x9242 : GL_OUT_OF_MEMORY);
@@ -1148,9 +1154,9 @@ static void tame(const context_t *c, u32 *px)
 }
 
 /* The end of a turn: what has been drawn becomes the picture of the canvas. */
-static void show(context_t *c, i32 node)
+static void show(context_t *c, i32 node, bool presenting)
 {
-    end_frame(c);
+    end_frame(c, presenting);
     fine(c);                     /* for the log, if the page does not ask */
     if (!c->drawn)
         return;
@@ -1174,13 +1180,27 @@ static void show(context_t *c, i32 node)
                 px[x] = 0xff000000u | (b << 3 | b >> 2) << 16 | (g << 2 | g >> 4) << 8 | (r << 3 | r >> 2);
             }
         }
-        fit(c, c->rgba + (size_t)y * (size_t)c->page_w, px);
+        u32 *row = c->rgba + (size_t)y * (size_t)c->page_w;
+        fit(c, row, px);
+        /* Filter in premultiplied space, then use the same straight-alpha
+         * DOM transfer as putImageData. Older engines premultiply every
+         * transfer even when the caller marks the pixels as prepared. */
+        if (from4) {
+            for (int x = 0; x < c->page_w; ++x) {
+                u32 pixel = row[x], a = pixel >> 24;
+                if (!a || a == 255) continue;
+                u32 r = ((pixel & 255) * 255 + a/2) / a;
+                u32 g = (((pixel >> 8) & 255) * 255 + a/2) / a;
+                u32 b = (((pixel >> 16) & 255) * 255 + a/2) / a;
+                row[x] = a << 24 | b << 16 | g << 8 | r;
+            }
+        }
     }
     char at[64];
     int l = snprintf(at, sizeof at, "%d %d 0 0 %d %d 0 0", c->page_w, c->h, c->page_w, c->h);
     web_reply_t out;
     web_prof_at(WEB_AT_PUT);
-    web_js_host(WEB_DOM_PUT, (i32[]){node, 1, 0}, (const char *)c->rgba, (size_t)c->page_w * (size_t)c->h * 4, at, (size_t)l, &out);
+    web_js_host(WEB_DOM_PUT, (i32[]){node, from4 ? 0 : 1, 0}, (const char *)c->rgba, (size_t)c->page_w * (size_t)c->h * 4, at, (size_t)l, &out);
     c->show_us += cz_time_us() - t;
 }
 
@@ -1195,7 +1215,7 @@ static int start(const i32 *a, const char *s, size_t sn)
     while (i < CONTEXTS && G.c[i].gl)
         i++;
     if (a[0] == 0)               /* could there be one? */
-        return i < CONTEXTS ? 0 : -1;
+        return i == CONTEXTS ? -1 : ((a[2] & 16) && !cz_is_emulated() ? 1 : 0);
     if (i == CONTEXTS || a[0] < 0 || a[1] <= 0 || a[0] > TARGET || a[1] > TARGET || more[0] <= 0 || more[1] <= 0)
         return -1;
     context_t *c = &G.c[i];
@@ -1222,6 +1242,9 @@ static int start(const i32 *a, const char *s, size_t sn)
     c->stencil_mask = ~0u;
     c->align = 4;
     /* The C API starts as a desktop GL for sketches. */
+    c->antialias = (a[2] & 16) && !c->keep && !cz_is_emulated();
+    if (c->antialias)
+        glEnable(GL_MULTISAMPLE);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
     glDepthFunc(GL_LESS);
@@ -1235,7 +1258,7 @@ static bool resize(context_t *c, const i32 *v)
     c->cw = CZ_MAX(1, v[0]), c->ch = CZ_MAX(1, v[1]);
     int w = (v[2] + WIDE - 1) / WIDE * WIDE;
     bool other = v[2] > 0 && v[3] > 0 && v[2] <= TARGET && v[3] <= TARGET;
-    end_frame(c);
+    end_frame(c, false);
     if (other) {
         u32 *rgba = cz_malloc((size_t)v[2] * (size_t)v[3] * 4);
         other = rgba && !cz_gl_resize(c->gl, w, v[3]);
@@ -1316,7 +1339,7 @@ void web_gl_call(i32 op, const i32 *a, const char *s, size_t sn, const char *t, 
             web_prof_at(WEB_AT_GL_END);
             return;
         }
-        show(c, a[1]);
+        show(c, a[1], a[2] == 0);    /* -1 takes a snapshot mid-turn */
         web_prof_at(WEB_AT_GL_END);
         return;
     }
@@ -1338,7 +1361,7 @@ void web_gl_end(void)
         context_t *c = &G.c[i];
         if (!c->gl)
             continue;
-        end_frame(c);
+        end_frame(c, false);
         if (c->frames)
             CZ_LOGI("web", "webgl: %dx%d for %dx%d, %u frames, %u draws, %u triangles; a frame: %u us of GL, %u us to the page",
                     c->w, c->h, c->cw, c->ch, (unsigned)c->frames, (unsigned)c->draws, (unsigned)c->triangles,

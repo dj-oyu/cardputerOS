@@ -22,7 +22,7 @@ gl_native_stats cz_webgl_probe_native(cz_gl_ctx_t *c, bool reference)
  * complete record interval even for a merge: the next call may overrun. */
 static bool extend_stream(cz_gl_ctx_t *c, unsigned first, unsigned count)
 {
-    if (c->stencil || c->msaa4 || c->batch_count >= c->vert_max ||
+    if (c->stencil || (c->msaa4 && !resolve_candidate(c)) || c->batch_count >= c->vert_max ||
         count > c->vert_max - c->batch_count)
         return false;
     if (first != c->batch_first + c->batch_count) {
@@ -184,9 +184,9 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
     int st = c->stencil ? texture_stencil_slot(c) : -1;
     bool msaa = c->msaa4 && !im;
     /* The resolved MS store has no way to restore individual samples. */
-    if (msaa && c->rgba_default) return false;
+    if (msaa && c->rgba_default && !c->buffers_only) return false;
     bool retained = msaa && (!c->solid || c->blend || st >= 0 || sample_active(c) ||
-                             (w & 7) || w > CZ_LCD_WIDTH || h > CZ_LCD_HEIGHT);
+                             (w & 7));
     bool partial = c->viewport[0] || c->viewport[1] || c->viewport[2] != w || c->viewport[3] != h;
     unsigned over = 0;
     if (c->blend) {
@@ -457,7 +457,7 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
     /* With stable program, textures and draw state the tile list preserves
      * triangle order (including depth testing). Keep contiguous records
      * zero-copy. Small split VBOs and indexed draws gather once on flush. */
-    bool small = count <= 36 && !im && !msaa && !c->stencil && !spill &&
+    bool small = count <= 36 && !im && (!msaa || resolve_candidate(c)) && !c->stencil && !spill &&
                  !c->draining && c->mode == GL_TRIANGLES && !c->arrays.instance;
     if (small && !stream && append_indices(c, first, count, indices, width)) return true;
     if (!im && stream && !c->draining &&
@@ -517,6 +517,13 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
         if (points) count *= 6;
         stream = packed;
     }
+    /* Browser surfaces without retained samples may downgrade before the
+     * first store if a state change or a capacity limit split the batch.
+     * Keep depth for the remainder of the frame in that case. */
+    if (retained && c->buffers_only && !sample_active(c)) {
+        c->msaa4 = msaa = retained = false;
+    }
+    if (msaa && c->rgba_default && retained) return false;
     struct uniform_runs *runs = c->draining ? c->runs : NULL;
     bool ranged = runs && runs->n;
     if (!ranged && !msaa && st < 0 && !expand && !over && !im && !partial && !c->force_qpu && !c->scissor && vertex_stride == 32 && !points && count == 6 && !textures && !c->depth_test &&
