@@ -272,20 +272,27 @@ static __attribute__((noinline)) void attrib_opaque(cz_gl_ctx_t *c, u32 packed)
     attrib_general(1, color_byte[x], color_byte[y], color_byte[z], 1.f);
 }
 
+/* Keep the four float table lookups and attrib_set's owner check on
+ * this branch. Inlining them into the common path makes it save extra
+ * registers across cz_thread_self even when no floats are needed. */
+static __attribute__((noinline)) void attrib_bytes(unsigned i, u8 x, u8 y, u8 z, u8 w)
+{
+    attrib_set(i, color_byte[x], color_byte[y], color_byte[z], color_byte[w]);
+}
+
 void glVertexAttrib4Nub(unsigned i, u8 x, u8 y, u8 z, u8 w)
 {
-    if (i == 1 && w == 255) {
-        u32 packed = x | ((u32)y << 8) | ((u32)z << 16) | 0xff000000u;
-        cz_gl_ctx_t *c = gl_hot_context();
+    if (i != 1 || w != 255)
+        return attrib_bytes(i, x, y, z, w);
+    u32 packed = x | ((u32)y << 8) | ((u32)z << 16) | 0xff000000u;
+    cz_gl_ctx_t *c = gl_hot_context();
 #ifndef CZ_USER_LIB
-        if (c && projected_ready(c)) {
-            c->pending_rgb = packed;
-            return;
-        }
-#endif
-        return attrib_opaque(c, packed);
+    if (c && projected_ready(c)) {
+        c->pending_rgb = packed;
+        return;
     }
-    attrib_set(i, color_byte[x], color_byte[y], color_byte[z], color_byte[w]);
+#endif
+    return attrib_opaque(c, packed);
 }
 
 void glVertexAttrib1f(unsigned i, float x) { glVertexAttrib4f(i, x, 0, 0, 1); }

@@ -21,17 +21,21 @@ struct project_queue {
     } blocks[PROJECT_LIMIT/PROJECT_GROUP];
 };
 
-static inline bool project_push(struct project_queue *q, const layer_projection *t,
+/* The common draw already proved count != 0 and passes changed=false.
+ * Fold away the transform checks and copy in that caller. */
+static inline __attribute__((always_inline)) bool project_push(struct project_queue *q, const layer_projection *t,
                                 const u8 *src, const u8 *indices, const float *rgb, bool changed, u32 packed)
 {
     /* No deferred failure: Q14 rotation has L1 norm <= 1.5. Bound either
      * delta by 1.5*16384 + 4096 + 2048 = 30720 before dividing by >= 16.
      * Larger transforms or coordinates use the exact synchronous check. */
-    if (q->count == PROJECT_LIMIT) return false;
-    if ((!q->count || changed) &&
+    const unsigned count = q->count;
+    const bool snapshot = !count || changed;
+    if (count == PROJECT_LIMIT) return false;
+    if (snapshot &&
         (t->zoom < 4 || __builtin_abs(t->ox) > 8192 || __builtin_abs(t->oy) > 8192 ||
          __builtin_abs(t->sx) > 2048 || __builtin_abs(t->sy) > 2048)) return false;
-    struct project_input *in = &q->in[q->count];
+    struct project_input *in = &q->in[count];
     /* Read exactly six bytes per vertex even for the final element.
      * In a signed 14-bit value bits 13, 14 and 15 are equal. Check both
      * halves of each XY word before publishing the snapshot. */
@@ -55,18 +59,20 @@ static inline bool project_push(struct project_queue *q, const layer_projection 
     if ((high & 0x60006000u) || zrange >= 16384u) return false;
     /* Dense transform snapshots keep a run of draws in adjacent cache
      * lines. The first successful push after a drain starts a new run. */
-    if (!q->count || changed) {
-        q->last_transform = q->count ? q->last_transform + 1 : 0;
-        q->transforms[q->last_transform] = *t;
+    unsigned slot = count ? q->last_transform : 0;
+    if (snapshot) {
+        if (count) ++slot;
+        q->last_transform = slot;
+        q->transforms[slot] = *t;
     }
-    in->transform = q->last_transform;
     if (packed) {
-        in->transform |= 0x8000u;
+        in->transform = slot | 0x8000u;
         in->packed = packed;
     } else {
+        in->transform = slot;
         __builtin_memcpy(in->rgb, rgb, sizeof in->rgb);
     }
-    ++q->count;
+    q->count = count + 1;
     return true;
 }
 
@@ -82,7 +88,7 @@ static void project_group(void *arg, int item, int core)
     float *stream = !item && q->first_stream ? q->first_stream : block->stream;
     unsigned n = 0, count = 0, base = 0;
     u64 rg = 0;
-    u32 blue = 0;
+    u32 blue = 0, last_packed = 0;
     struct { i16 x, y; u16 id; } cache[32] = {0};
     for (unsigned i = first; i < end; ++i) {
         const struct project_input *in = &q->in[i];
@@ -117,12 +123,18 @@ static void project_group(void *arg, int item, int core)
         if (common || a == b || b == d || a == d) continue;
         u64 next_rg;
         u32 next_blue;
-        if (in->transform & 0x8000u) {
-            u32 rgb = in->packed;
+        /* Opaque byte colours are nonzero. Reuse the decoded bits across
+         * adjacent faces, but never across a floating-point colour. */
+        if ((in->transform & 0x8000u) && last_packed && last_packed == in->packed) {
+            next_rg = rg;
+            next_blue = blue;
+        } else if (in->transform & 0x8000u) {
+            u32 rgb = last_packed = in->packed;
             float pair[] = {color_byte[rgb & 255], color_byte[(rgb >> 8) & 255]};
             __builtin_memcpy(&next_rg, pair, 8);
             __builtin_memcpy(&next_blue, &color_byte[(rgb >> 16) & 255], 4);
         } else {
+            last_packed = 0;
             __builtin_memcpy(&next_rg, in->rgb, 8);
             __builtin_memcpy(&next_blue, in->rgb+2, 4);
         }

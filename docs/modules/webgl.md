@@ -1039,7 +1039,9 @@ three signed-short positions, current RGB and transform before returning.
 Each new transform occupies the next consecutive slot. Draws reuse that
 slot until a uniform change, independently of packed or floating-point
 colour. The first successful insertion after a drain resets the slot to
-zero. Worker groups keep projected positions relative to the viewport
+zero. The queue writer combines the slot index and packed-colour flag in
+one store. Workers reuse decoded RGB for consecutive identical packed
+colours. A floating-point colour invalidates this reuse. Worker groups keep projected positions relative to the viewport
 centre for clipping, vertex reuse and packing. The first primitive
 or the preceding XY layer supplies a nonempty prefix.
 

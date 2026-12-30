@@ -135,23 +135,26 @@ static void check_reuse(void)
     memcpy(bytes+1, xyz, sizeof xyz);
     float green[3] = {0,1,0};
     q.count = 0;
-    for (int i=0; i<4; ++i) {
+    for (int i=0; i<5; ++i) {
         if (i==3) t.ox=80;
         assert(project_push(&q, &t, bytes+1, ids+1, green, i==0 || i==3,
-                            i<2 ? 0xff0000ffu : 0));
+                            (i<2 || i==4) ? 0xff0000ffu : 0));
     }
     /* The first three draws share one snapshot, regardless of color
      * representation. A changed uniform starts the next dense slot. */
     assert(q.last_transform == 1);
-    for (int i=0; i<4; ++i)
-        assert((q.in[i].transform & 0x7fff) == (i == 3));
+    for (int i=0; i<5; ++i)
+        assert((q.in[i].transform & 0x7fff) == (i >= 3));
     project_run(&q);
     const struct project_block *b = q.blocks;
-    assert(b->count == 12 && b->vertices == 9);
+    assert(b->count == 15 && b->vertices == 12);
     for (int i=0;i<3;++i) assert(b->indices[i]==b->indices[3+i]);
     assert(b->stream[2]==1 && b->stream[3]==0);
     assert(b->stream[5*b->indices[6]+3]==1);
     assert(b->stream[5*b->indices[9]]==80.25f);
+    /* Restoring the same packed colour after a float draw must decode it
+     * again, rather than reusing the intervening green vertex values. */
+    assert(b->stream[5*b->indices[12]+2]==1 && b->stream[5*b->indices[12]+3]==0);
     for (int i=-32768;i<=32767;++i) {
         i16 x=i;
         memcpy(bytes+1,&x,2);
