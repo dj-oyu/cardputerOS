@@ -1,12 +1,15 @@
-/* C40/C41. Warm up one triangle, then time clear through completion.
+/* C40/C41/C43/C44. Warm up one triangle, then time clear through completion.
  * Separate contexts keep the route counters and program state independent. */
 #include <cz/mem.h>
+#include <cz/v3d.h>
 
 static int matrix_case(cz_tty_t *tty, cz_gl_ctx_t *ctx, int mode)
 {
-    enum { W = 320, H = 300 };
+    bool msaa = mode >= 8;
+    const int W = msaa ? 512 : 320, H = 300, SHIFT = 8;
+    const int columns = msaa ? 33 : 22;
     const char *names[] = {"mat2x4x4", "mat3x4x4", "small-fixed", "small-uniform",
-                           "small-indexed", "small-reverse", "small-both"};
+                           "small-indexed", "small-reverse", "small-both", "small-vbo", "msaa-vbo", "msaa-rgba"};
     const char *sources[] = {
         "attribute vec4 p;uniform mat4 A,B;void main(){gl_Position=A*B*p;}",
         "attribute vec4 p;uniform mat4 A,B,C;void main(){gl_Position=A*B*C*p;}",
@@ -14,8 +17,9 @@ static int matrix_case(cz_tty_t *tty, cz_gl_ctx_t *ctx, int mode)
         "attribute vec4 p;uniform mat4 model;void main(){gl_Position=model*p;}"
     };
     bool small = mode >= 2;
-    bool both = mode == 6;
-    int count = small ? 430 : 1;
+    bool objects = mode >= 7;
+    bool both = mode == 6 || objects;
+    int count = msaa ? 654 : small ? 430 : 1;
     int records = both ? 1 : count;
     cz_gl_begin_frame(ctx);
     cz_gl_buffers_only(ctx);
@@ -56,8 +60,8 @@ static int matrix_case(cz_tty_t *tty, cz_gl_ctx_t *ctx, int mode)
     float *v = cz_malloc(records * 12 * sizeof(float));
     if (!v) return 5;
     for (int i = 0; i < records; ++i) {
-        float x = records > 1 ? 13 + 14*(i%22) : W/2;
-        float y = records > 1 ? 7.5f + 15*(i/22) : H/2;
+        float x = records > 1 ? 13 + 14*(i%columns) : W/2;
+        float y = records > 1 ? 7.5f + 15*(i/columns) : H/2;
         float r = small ? 6 : 48;
         for (int k = 0; k < 3; ++k) {
             float *p = v + i*12 + k*4;
@@ -71,6 +75,26 @@ static int matrix_case(cz_tty_t *tty, cz_gl_ctx_t *ctx, int mode)
     glGenBuffers(1, &buf);
     glBindBuffer(GL_ARRAY_BUFFER, buf);
     glBufferData(GL_ARRAY_BUFFER, records * 12 * sizeof(float), v, GL_STATIC_DRAW);
+    unsigned other = 0, ibo[2] = {0};
+    if (objects) {
+        /* Only the last triangle in the second VBO is live. Reusing either
+         * the old pointer offset or the old indices reads a collapsed face. */
+        float padded[36] = {0};
+        for (int i = 0; i < 6; ++i) padded[4*i+3] = 1;
+        memcpy(padded + 24, v, 12*sizeof(float));
+        /* A stale complete binding would otherwise still draw at the centre. */
+        for (int i = 6; i < 9; ++i) padded[4*i] += SHIFT*2.f/W;
+        glGenBuffers(1, &other);
+        glBindBuffer(GL_ARRAY_BUFFER, other);
+        glBufferData(GL_ARRAY_BUFFER, sizeof padded, padded, GL_STATIC_DRAW);
+        glBindBuffer(GL_ARRAY_BUFFER, buf);
+        const u16 elements[][3] = {{0,1,2}, {3,4,5}};
+        glGenBuffers(2, ibo);
+        for (int i = 0; i < 2; ++i) {
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo[i]);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof elements[i], elements[i], GL_STATIC_DRAW);
+        }
+    }
     cz_free(v);
     glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0, NULL);
     glEnableVertexAttribArray(0);
@@ -91,14 +115,31 @@ static int matrix_case(cz_tty_t *tty, cz_gl_ctx_t *ctx, int mode)
     cz_gl_begin_frame(ctx);
     gl_native_stats start = cz_webgl_probe_native(ctx, false);
     u64 t = cz_time_us();
-    glClear(GL_COLOR_BUFFER_BIT);
+    if (msaa) {
+        glEnable(GL_MULTISAMPLE);
+        glEnable(GL_DEPTH_TEST);
+    }
+    glClear(GL_COLOR_BUFFER_BIT | (msaa ? GL_DEPTH_BUFFER_BIT : 0));
     for (int i = 0; i < count; ++i) {
-        if (mode == 3 || both) glUniform4f(tint, 1 - (i&1), i&1, 0, 1);
+        if (objects && i % 5 == 0) {
+            int j = (i / 5) & 1;
+            glBindBuffer(GL_ARRAY_BUFFER, j ? other : buf);
+            glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 0,
+                                  (void *)(uintptr_t)(j*12*sizeof(float)));
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo[j]);
+        }
+        if (mode == 3 || both) {
+            /* Rebind each tint twice in the uniform-only case. */
+            int green = (mode == 3 ? i/2 : i) & 1;
+            glUniform4f(tint, 1 - green, green, 0, 1);
+        }
         if (both) {
-            transform[12] = (13 + 14*(i%22))*2.f/W - 1;
-            transform[13] = (7.5f + 15*(i/22))*2.f/H - 1;
+            int dx = objects && ((i/5) & 1) ? SHIFT : 0;
+            transform[12] = (13 + 14*(i%columns) - dx)*2.f/W - 1;
+            transform[13] = (7.5f + 15*(i/columns))*2.f/H - 1;
             glUniformMatrix4fv(model, 1, GL_FALSE, transform);
-            glDrawArrays(GL_TRIANGLES, 0, 3);
+            if (objects) glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, NULL);
+            else glDrawArrays(GL_TRIANGLES, 0, 3);
         } else if (mode == 4)
             glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, (void *)(uintptr_t)(6*i));
         else
@@ -106,41 +147,64 @@ static int matrix_case(cz_tty_t *tty, cz_gl_ctx_t *ctx, int mode)
     }
     if (both) {
         /* These values belong to the next draw, not the pending tail. */
-        transform[12] = transform[13] = 0;
+        transform[12] = objects ? -SHIFT*2.f/W : 0;
+        transform[13] = 0;
         glUniformMatrix4fv(model, 1, GL_FALSE, transform);
         glUniform4f(tint, 0, 0, 1, 1);
     }
+    if (msaa) glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &(GLenum){GL_DEPTH});
     int n = cz_gl_end_frame(ctx, NULL);
     unsigned us = (unsigned)(cz_time_us() - t);
     gl_native_stats end = cz_webgl_probe_native(ctx, false);
     const u16 *out = cz_gl_output(ctx);
+    u16 *converted = NULL;
+    unsigned bad = 0;
+    if (mode == 9) {
+        const u8 *rgba = cz_gl_output_rgba(ctx);
+        if (!rgba || !(converted = cz_malloc(W * H * sizeof(*converted)))) return 7;
+        for (int i = 0; i < W*H; ++i, rgba += 4) {
+            bad += rgba[3] != 255;
+            converted[i] = (rgba[0] >> 3 << 11) | (rgba[1] >> 2 << 5) | (rgba[2] >> 3);
+        }
+        out = converted;
+    }
     if (!out) return 7;
-    unsigned bad = out[0] != 0;
+    bad += out[0] != 0;
     if (!small) {
         bad += out[W*(H/2) + (mode ? 160 : 200)] != 0xf800;
         bad += out[W*(H/2) + (mode ? 200 : 160)] != 0;
     } else {
-        /* 22 columns, 20 rows. The last ten cells must remain black.
+        /* 20 rows. The unused cells must remain black.
          * Detect the orientation at a cell occupied only in the first row. */
-        bool flip = !out[W*7 + 13 + 14*21];
-        for (int i = 0; i < 440; ++i) {
-            int y = 7 + 15*(i/22);
-            int x = 13 + 14*(i%22);
-            u16 expected = i >= count ? 0 : ((mode == 3 || both) && (i&1)) ? 0x07e0 : 0xf800;
+        bool flip = !out[W*7 + 13 + 14*(columns-1)];
+        for (int i = 0; i < columns*20; ++i) {
+            int y = 7 + 15*(i/columns);
+            int x = 13 + 14*(i%columns);
+            bool green = mode == 3 ? (i % 4 >= 2) : both && (i & 1);
+            u16 expected = i >= count ? 0 : green ? 0x07e0 : 0xf800;
             bad += out[W*(flip ? H-1-y : y) + x] != expected;
         }
     }
-    if (both) {
+    if (msaa) {
+        /* A single-sample fallback would contain only solid primaries. */
+        unsigned partial = 0;
+        for (int i = 0; i < W*H; ++i)
+            partial += out[i] && out[i] != 0xf800 && out[i] != 0x07e0;
+        if (converted) cz_free(converted);
+        bad += partial < (unsigned)count || !glIsEnabled(GL_MULTISAMPLE);
+    } else if (both) {
         /* The pending state survives end_frame. Readback must drain earlier
          * draws without rolling the live program's uniforms back. */
         cz_gl_begin_frame(ctx);
         glClear(GL_COLOR_BUFFER_BIT);
-        glDrawArrays(GL_TRIANGLES, 0, 3);
+        if (objects) glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, NULL);
+        else glDrawArrays(GL_TRIANGLES, 0, 3);
         glUniform4f(tint, 1, 0, 0, 1);
         u8 pixel[4] = {0};
         glReadPixels(W/2, H/2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
         bad += pixel[0] || pixel[1] || pixel[2] != 255;
-        glDrawArrays(GL_TRIANGLES, 0, 3);
+        if (objects) glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, NULL);
+        else glDrawArrays(GL_TRIANGLES, 0, 3);
         bad += cz_gl_end_frame(ctx, NULL) != 2;
         out = cz_gl_output(ctx);
         bad += !out || out[W*(H/2)+W/2] != 0xf800;
@@ -149,6 +213,14 @@ static int matrix_case(cz_tty_t *tty, cz_gl_ctx_t *ctx, int mode)
     cz_tty_printf(tty, "matrix %s us=%u n=%d native=%u scalar=%u submits=%u bad=%u err=%d driver=%d\n",
                   names[mode], us, n, end.draws-start.draws, end.scalar_draws-start.scalar_draws,
                   end.submits-start.submits, bad, error, end.error);
+    if (mode == 3 && !cz_is_emulated()) {
+        unsigned runs = (count + 1) / 2;
+        if (end.submits-start.submits != 1 || !cz_v3d_gl_record(runs-1, NULL) ||
+            cz_v3d_gl_record(runs, NULL)) return 10;
+    }
+    if (objects && !cz_is_emulated() && (end.submits-start.submits != 1 ||
+        end.draws-start.draws != (unsigned)count || end.scalar_draws != start.scalar_draws))
+        return 9;
     return bad || error || n != count ? 8 : 0;
 }
 
@@ -468,8 +540,8 @@ static int probe_matrix(cz_tty_t *tty)
         cz_tty_printf(tty, "matrix projection stage=%d\n", projection);
         failed = 1;
     }
-    for (int mode = 0; mode < 7; ++mode) {
-        cz_gl_ctx_t *ctx = cz_gl_create(320,300);
+    for (int mode = 0; mode < (cz_is_emulated() ? 8 : 10); ++mode) {
+        cz_gl_ctx_t *ctx = mode == 9 ? cz_gl_create_rgba(512,300) : cz_gl_create(mode == 8 ? 512 : 320,300);
         if (!ctx) return 1;
         int stage = matrix_case(tty, ctx, mode);
         cz_gl_destroy(ctx);

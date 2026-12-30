@@ -263,13 +263,14 @@ static void draw_parts(const cz_shapo_surface_t *fb,void *user)
     const mini_key_t *key=pose->key;
     const float *rows=pose->rows;
     cz_rect_t clip_rect=fb->clip;
+    const int k=fb->scale;
     for (int i=0;i<clip->parts;i++) {
         const mini_part_t *p=&clip->part[i];
         const mini_texture_t *tex=&textures[key->texture[i]];
         const float *r=rows+12*p->bone+7;
         float a=r[2],b=r[3];
-        int transform[]={0,0,(int)((clip->x+r[0])*16+a*p->dx-b*p->dy),
-            (int)((clip->y-7+r[1])*16+b*p->dx+a*p->dy),p->w*16,p->h*16,
+        int transform[]={0,0,(int)(k*((clip->x+r[0])*16+a*p->dx-b*p->dy)),
+            (int)(k*((clip->y-7+r[1])*16+b*p->dx+a*p->dy)),k*p->w*16,k*p->h*16,
             CZ_CLAMP((int)(a*4096),-4096,4096),CZ_CLAMP((int)(b*4096),-4096,4096),0};
         cz_sprite_project(fb->pixels,fb->stride,clip_rect.x0,clip_rect.y0,clip_rect.x1,clip_rect.y1,
                           pixels+tex->offset,tex->w,tex->h,transform,0.f);

@@ -5,8 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef uint8_t u8;
-typedef uint16_t u16;
+#include "../../../lib/web/gl_present.h"
 typedef struct {
     int w, h;
     u8 *rgba, *alpha, *low;
@@ -56,8 +55,42 @@ static void check(int w, int h, int alpha)
     free(im.low);
 }
 
+/* Independent scalar reference, including the last pair of source
+ * pixels when a rounded-up V3D width is resampled for the DOM. */
+static void presentation(int page, int h)
+{
+    int w = (page + 7) & ~7;
+    u16 *src = malloc(w*h*sizeof(*src));
+    u32 *out = malloc(page*h*sizeof(*out));
+    assert(src && out);
+    for (int i = 0; i < w*h; ++i) src[i] = (u16)(i*211 + page);
+    web_gl_present565(out, src, w, page, h);
+    unsigned step = ((unsigned)w << 16) / page;
+    for (int y = 0; y < h; ++y) {
+        u32 px[513];
+        for (int x = 0; x < w; ++x) {
+            u32 p = src[y*w+x], r = p >> 11, g = p >> 5 & 63, b = p & 31;
+            px[x] = 0xff000000u | (b << 3 | b >> 2) << 16 |
+                    (g << 2 | g >> 4) << 8 | (r << 3 | r >> 2);
+        }
+        px[w] = px[w-1];
+        unsigned at = (step - 65536) / 2;
+        for (int x = 0; x < page; ++x, at += step) {
+            u32 a = px[at >> 16], b = px[(at >> 16)+1], k = at >> 8 & 255;
+            for (unsigned shift = 0; shift < 32; shift += 8) {
+                u32 channel = ((a >> shift & 255)*(256-k) + (b >> shift & 255)*k) >> 8;
+                assert((out[y*page+x] >> shift & 255) == channel);
+            }
+        }
+    }
+    free(src);
+    free(out);
+}
+
 int main(void)
 {
+    for (int page = 1; page <= 512; ++page) presentation(page, 3);
+    presentation(512, 255);
     const int widths[] = {1, 7, 8, 9, 16, 23, 64, 150, 152, 512};
     for (unsigned j = 0; j < sizeof(widths)/sizeof(widths[0]); ++j)
         for (int alpha = 0; alpha < 2; ++alpha)

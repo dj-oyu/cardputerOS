@@ -53,8 +53,12 @@ static void jelly_layers(const cz_shapo_surface_t *fb,void *user)
 {
     const jelly_pose_t *p=user;
     const cz_rect_t c=fb->clip;
-    cz_mesh_target_t dst={.pixels=fb->pixels,.stride=fb->stride,
-                          .x0=c.x0,.y0=c.y0,.w=c.x1,.h=c.y1};
+    // Mesh points are 16-bit Q4: count them from the clip's corner, so that
+    // large scales fit.
+    const int k=fb->scale;
+    const float ox=(float)c.x0/k,oy=(float)c.y0/k,q4=16*k;
+    cz_mesh_target_t dst={.pixels=fb->pixels+c.y0*fb->stride+c.x0,.stride=fb->stride,
+                          .w=c.x1-c.x0,.h=c.y1-c.y0};
     int16_t xy[9*7*2];
     const mini_texture_t *tex=&jelly_tex[1];
     const float *bell=p->bones[0];
@@ -71,10 +75,10 @@ static void jelly_layers(const cz_shapo_surface_t *fb,void *user)
                 ca=bell[9]*cs-bell[10]*sn;
                 sa=bell[10]*cs+bell[9]*sn;
             }
-            for(int k=0;k<2;k++) {
-                float d=(k?1:-1)*(4.5f-.18f*j);
-                xy[4*j+2*k]=(int16_t)(16*(x+d*ca));
-                xy[4*j+2*k+1]=(int16_t)(16*(y+d*sa));
+            for(int e=0;e<2;e++) {
+                float d=(e?1:-1)*(4.5f-.18f*j);
+                xy[4*j+2*e]=(int16_t)(q4*(x+d*ca-ox));
+                xy[4*j+2*e+1]=(int16_t)(q4*(y+d*sa-oy));
             }
             x-=len*sa;
             y+=len*ca;
@@ -89,9 +93,9 @@ static void jelly_layers(const cz_shapo_surface_t *fb,void *user)
             float v=(j-3)/3.f;
             float x=u*p->width+v*v*crown;
             float y=v*p->height+v*v*(v>0?rim:crown);
-            int k=2*(9*j+i);
-            xy[k]=(int16_t)(16*(b[7]+b[9]*x-b[10]*y));
-            xy[k+1]=(int16_t)(16*(b[8]+b[10]*x+b[9]*y));
+            int at=2*(9*j+i);
+            xy[at]=(int16_t)(q4*(b[7]+b[9]*x-b[10]*y-ox));
+            xy[at+1]=(int16_t)(q4*(b[8]+b[10]*x+b[9]*y-oy));
         }
     }
     tex=&jelly_tex[0];

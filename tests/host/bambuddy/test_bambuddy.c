@@ -20,8 +20,17 @@ static int s_inval_count;
 static cz_rect_t s_clip = { 0, 0, W, H };
 static cz_rect_t s_limit = { 0, 0, W, H };
 
+/* a desktop window: twice the pixels, padded rows, and the LCD's copy (s_fb) */
+#define HI 2
+#define HI_STRIDE (W * HI + 6)
+static u16 s_hi[HI_STRIDE * H * HI];
+static bool s_window;
+static cz_gfx_ctx_t s_cx, s_lcd;
+
 cz_gfx_t *cz_gfx(void)
 {
+    if (s_window)
+        return &s_cx.screen;
     s_ctx.fb = s_fb;
     s_ctx.width = W;
     s_ctx.height = H;
@@ -29,6 +38,7 @@ cz_gfx_t *cz_gfx(void)
     s_ctx.dirty = s_clip;
     return &s_ctx;
 }
+cz_gfx_ctx_t *cz_gfx_ctx_current(void) { return &s_cx; }
 void cz_gfx_invalidate(const cz_rect_t *r) { (void)r; s_inval_count++; }
 void cz_gfx_get_clip(cz_rect_t *out) { *out = s_clip; }
 void cz_gfx_get_limit(cz_rect_t *out) { *out = s_limit; }
@@ -317,6 +327,109 @@ static void shapo_tests(void)
     s_limit.x1 = W;
 }
 
+static void paint_flat(const cz_shapo_surface_t *f, void *user)
+{
+    (void)user;
+    for (int y = f->clip.y0; y < f->clip.y1; y++)
+        for (int x = f->clip.x0; x < f->clip.x1; x++)
+            cz_shapo_row(f, y)[x] = f->scale == HI ? CZ_RED : CZ_BLUE;
+}
+
+/* Logical pixels of the window with any painted physical pixel; *mixed counts
+ * those painted only in part (drawn finer than the LCD can). */
+static int hi_changed(int x0, int y0, int w, int h, int *mixed)
+{
+    int n = 0;
+    for (int y = y0; y < y0 + h; y++)
+        for (int x = x0; x < x0 + w; x++) {
+            int c = 0;
+            for (int i = 0; i < HI * HI; i++)
+                c += s_hi[(y * HI + i / HI) * HI_STRIDE + x * HI + i % HI] != SENT;
+            n += c != 0;
+            if (mixed)
+                *mixed += c && c < HI * HI;
+        }
+    return n;
+}
+
+static void fill_window(void)
+{
+    fill_fb(SENT);
+    for (int i = 0; i < HI_STRIDE * H * HI; i++)
+        s_hi[i] = SENT;
+}
+
+static void hidpi_tests(void)
+{
+    s_cx.screen = (cz_gfx_t){ .fb = s_hi, .width = W, .height = H, .scale = HI, .stride = HI_STRIDE };
+    s_lcd.screen = (cz_gfx_t){ .fb = s_fb, .width = W, .height = H, .scale = 1, .stride = W };
+    s_cx.shadow = &s_lcd;
+    s_window = true;
+    s_clip = s_limit = cz_rect_xywh(0, 0, W, H);
+    int mixed;
+
+    /* a rectangle is at its logical place on both, exactly */
+    fill_window();
+    cz_shapo_t *s = cz_shapo_screen();
+    cz_shapo_fill_rect(s, 100, 50, 40, 20, CZ_RED, 255);
+    mixed = 0;
+    OK(hi_changed(100, 50, 40, 20, &mixed) == 800 && hi_changed(0, 0, W, H, NULL) == 800 && !mixed);
+    OK(fb_changed(100, 50, 40, 20) == 800 && fb_changed(0, 0, W, H) == 800);
+
+    /* an image: whole blocks, clipped alike */
+    u16 img[12];
+    for (int i = 0; i < 12; i++)
+        img[i] = (u16)(0x4000 + i);
+    fill_window();
+    s_clip = cz_rect_xywh(0, 0, 13, H);
+    cz_shapo_blit(s, 10, 20, img, 4, 3, NULL);
+    s_clip = s_limit;
+    OK(hi_changed(0, 0, W, H, NULL) == 9 && fb_changed(0, 0, W, H) == 9);
+    OK(s_fb[21 * W + 11] == img[5] && s_hi[42 * HI_STRIDE + 22] == img[5] && s_hi[43 * HI_STRIDE + 23] == img[5]);
+
+    /* raster passes see physical pixels and the scale */
+    fill_window();
+    cz_rect_t area = cz_rect_xywh(30, 40, 5, 6);
+    OK(cz_shapo_raster(s, &area, paint_flat, NULL));
+    OK(hi_changed(30, 40, 5, 6, NULL) == 30 && hi_changed(0, 0, W, H, NULL) == 30 && fb_changed(0, 0, W, H) == 30);
+    OK(s_hi[80 * HI_STRIDE + 60] == CZ_RED && s_fb[40 * W + 30] == CZ_BLUE);
+
+    /* curves use the finer pixels; lines keep their logical width */
+    fill_window();
+    cz_shapo_fill_circle(s, 160, 80, 20, CZ_RED, 255);
+    mixed = 0;
+    OK(hi_changed(140, 60, 41, 41, &mixed) == hi_changed(0, 0, W, H, NULL) && mixed > 0);
+    fill_window();
+    cz_shapo_line(s, 10, 30, 59, 30, CZ_RED);
+    cz_shapo_line(s, 80, 40, 80, 20, CZ_RED);
+    mixed = 0;
+    OK(hi_changed(10, 30, 50, 1, &mixed) == 50 && hi_changed(80, 20, 1, 21, &mixed) == 21 && !mixed);
+    OK(hi_changed(0, 0, W, H, NULL) == 71 && fb_changed(0, 0, W, H) == 71);
+    fill_window();
+    cz_shapo_draw_circle(s, 100, 80, 12, CZ_RED);
+    cz_shapo_draw_round_rect(s, 200, 60, 40, 30, 6, CZ_RED);
+    OK(hi_changed(88, 68, 25, 25, NULL) + hi_changed(200, 60, 40, 30, NULL) == hi_changed(0, 0, W, H, NULL));
+    OK(s_hi[2 * 80 * HI_STRIDE + 2 * 88] == CZ_RED && s_hi[2 * 80 * HI_STRIDE + 2 * 100] == SENT);
+    OK(s_hi[2 * 60 * HI_STRIDE + 2 * 220] == CZ_RED && s_hi[2 * 75 * HI_STRIDE + 2 * 220] == SENT);
+
+    /* text advances in logical pixels */
+    fill_window();
+    int x = cz_shapo_text(s, 10, 100, "PLA", CZ_SHAPO_FONT_UI, CZ_WHITE, NULL);
+    OK(hi_changed(10, 100, x - 10 + 2, 20, NULL) == hi_changed(0, 0, W, H, NULL) && fb_changed(10, 100, 40, 20) > 20);
+    s_window = false;
+    fill_window();
+    s = cz_shapo_screen();
+    OK(x == cz_shapo_text(s, 10, 100, "PLA", CZ_SHAPO_FONT_UI, CZ_WHITE, NULL));
+
+    /* a second window: a context obtained earlier paints the caller's screen */
+    s_window = true;
+    s_cx.shadow = NULL;
+    fill_window();
+    cz_shapo_fill_rect(s, 0, 0, W, H, CZ_RED, 255);
+    OK(hi_changed(0, 0, W, H, NULL) == W * H && fb_changed(0, 0, W, H) == 0 && s_hi[W * HI] == SENT);
+    s_window = false;
+}
+
 static void stl_and_3d_tests(void)
 {
     /* Archive list JSON parser */
@@ -374,6 +487,7 @@ int main(int argc, char **argv)
     (void)argv;
     model_tests();
     shapo_tests();
+    hidpi_tests();
     stl_and_3d_tests();
     printf("checks=%d fails=%d\n", checks, fails);
     return fails ? 1 : 0;

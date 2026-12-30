@@ -31,20 +31,17 @@ fn object(cx: &NativeCx<'_>, from: Value, key: PropertyKey) -> Option<ObjectId> 
 }
 
 /// Adds a command, unless the list is empty or nearly full: then webgl.js has something to do first.
-fn put(cx: &mut NativeCx<'_>, c: ObjectId, names: &Names, words: &[u32]) -> Option<()> {
+fn put(cx: &mut NativeCx<'_>, c: ObjectId, names: &Names, bytes: &[u8]) -> Option<()> {
     let (slot, n) = own(cx, c, names.n)?;
     let n = usize::try_from(n.as_int32()?).ok().filter(|&n| n > 0)?;
     let list = object(cx, Value::object(c), names.i)?;
     let (kind, buffer, at, len) = cx.typed_array_view(list)?;
-    if kind != ElementKind::Int32 || n + words.len() + SPARE > len? {
+    let count = bytes.len() / 4;
+    if kind != ElementKind::Int32 || n + count + SPARE > len? {
         return None;
     }
-    let mut bytes = [0u8; (LAST + 4) * 4];
-    for (to, word) in bytes.chunks_exact_mut(4).zip(words) {
-        to.copy_from_slice(&word.to_le_bytes());
-    }
-    cx.array_buffer_write(buffer, at + n * 4, &bytes[..words.len() * 4]).ok()?;
-    cx.heap_mut().set_slot(c, slot, Value::int32((n + words.len()) as i32));
+    cx.array_buffer_write(buffer, at + n * 4, bytes).ok()?;
+    cx.heap_mut().set_slot(c, slot, Value::int32((n + count) as i32));
     Some(())
 }
 
@@ -65,9 +62,12 @@ fn uniform(cx: &mut NativeCx<'_>, call: &NativeCall, names: &Names, u: Uniform) 
         return None;
     }
     let at = own(cx, place, names.at)?.1.as_int32().filter(|&at| at >= 0)?;
-    let mut words = [0u32; LAST + 4];
-    words[..4].copy_from_slice(&[u.op, at as u32, u.kind, 1]);
-    let to = &mut words[4..4 + u.each];
+    let mut bytes = [0u8; (LAST + 4) * 4];
+    for (dst, value) in bytes[..16].chunks_exact_mut(4).zip([u.op, at as u32, u.kind, 1]) {
+        dst.copy_from_slice(&value.to_le_bytes());
+    }
+    let end = 16 + u.each * 4;
+    let to = &mut bytes[16..end];
     match u.form {
         0 | 1 => {
             if u.form == 1 && call.arg(cx, 1).as_bool() != Some(false) {
@@ -77,23 +77,45 @@ fn uniform(cx: &mut NativeCx<'_>, call: &NativeCall, names: &Names, u: Uniform) 
             if kind != ElementKind::Float32 || len? != u.each {
                 return None;
             }
-            let bytes = cx.array_buffer_bytes(buffer)?.get(from..from + u.each * 4)?;
-            for (word, four) in to.iter_mut().zip(bytes.chunks_exact(4)) {
-                *word = u32::from_le_bytes([four[0], four[1], four[2], four[3]]);
-            }
+            to.copy_from_slice(cx.array_buffer_bytes(buffer)?.get(from..from + u.each * 4)?);
         }
         2 => {
-            for (i, word) in to.iter_mut().enumerate() {
-                *word = (call.arg(cx, i + 1).as_f64()? as f32).to_bits();
+            for (i, word) in to.chunks_exact_mut(4).enumerate() {
+                word.copy_from_slice(&(call.arg(cx, i + 1).as_f64()? as f32).to_le_bytes());
             }
         }
         _ => {
-            for (i, word) in to.iter_mut().enumerate() {
-                *word = call.arg(cx, i + 1).as_int32()? as u32;
+            for (i, word) in to.chunks_exact_mut(4).enumerate() {
+                word.copy_from_slice(&call.arg(cx, i + 1).as_int32()?.to_le_bytes());
             }
         }
     }
-    put(cx, c, names, &words[..4 + u.each])
+    put(cx, c, names, &bytes[..end])
+}
+
+fn integer(arg: Value) -> Option<i32> {
+    arg.as_int32().or_else(|| {
+        let f = arg.as_f64()?;
+        let n = f as i32;
+        (f == n as f64).then_some(n)
+    })
+}
+
+/// Form 4: drawArrays (three integers) or drawElements (four). Keep validation
+/// in gl.c. Negative byte offsets are rejected on the JS side before enqueue.
+fn draw(cx: &mut NativeCx<'_>, call: &NativeCall, names: &Names, op: u32, count: usize) -> Option<()> {
+    let c = object(cx, call.this(cx), names.core)?;
+    let mut bytes = [0u8; 20];
+    bytes[..4].copy_from_slice(&op.to_le_bytes());
+    let end = 4 + count * 4;
+    for (i, word) in bytes[4..end].chunks_exact_mut(4).enumerate() {
+        let v = integer(call.arg(cx, i))?;
+        if i == 3 && v < 0 {
+            return None;
+        }
+        word.copy_from_slice(&v.to_le_bytes());
+    }
+    put(cx, c, names, &bytes[..end])
 }
 
 /// (slow, core, name, length, form, op, kind, each): `slow` with a short way for the usual call.
@@ -107,7 +129,12 @@ pub(crate) fn quick(cx: &mut NativeCx<'_>, call: &NativeCall, first: usize) -> R
     }
     let [length, form, op, kind, each] = n;
     let key = cx.key_from_symbol(core);
-    let (Some(core_key), true) = (key, cx.is_callable(slow) && (0..=3).contains(&form) && (1..=LAST as i32).contains(&each)) else {
+    let valid = match form {
+        0..=3 => (1..=LAST as i32).contains(&each),
+        4 => matches!(each, 3 | 4),
+        _ => false,
+    };
+    let (Some(core_key), true) = (key, cx.is_callable(slow) && valid) else {
         return Err(Throw(cx.new_error(ErrorKind::Type, "Expected a function and a symbol").unwrap_or(Value::UNDEFINED)));
     };
     let none = || Throw(Value::UNDEFINED); // no memory
@@ -124,7 +151,12 @@ pub(crate) fn quick(cx: &mut NativeCx<'_>, call: &NativeCall, first: usize) -> R
     let names = Names { core: core_key, c: keys[0], at: keys[1], n: keys[2], i: keys[3] };
     let u = Uniform { op: op as u32, kind: kind as u32, each: each as usize, form };
     let body: Rc<HostFn> = Rc::new(move |cx, call| {
-        if uniform(cx, &call, &names, u).is_some() {
+        let written = if form == 4 {
+            draw(cx, &call, &names, u.op, u.each)
+        } else {
+            uniform(cx, &call, &names, u)
+        };
+        if written.is_some() {
             return Ok(Value::UNDEFINED);
         }
         let (slow, this) = (call.data(cx, 0), call.this(cx));

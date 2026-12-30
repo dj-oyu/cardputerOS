@@ -29,6 +29,7 @@ int  web_load_near(const char *url, const char *from);
 bool web_load_near_news(void);           /* some have come since the last call */
 /* For js.c: event 180 of page.js, and the operations 180-189 of loads.js. */
 enum { WEB_LOAD_EVENT = 180, WEB_LOAD_ASK = 180, WEB_LOAD_TAKE, WEB_LOAD_DROP, WEB_LOAD_WANT, WEB_LOAD_IMPORTS, WEB_LOAD_LAST = 189 };
+bool web_load_waits(void);               /* there is one for web_load_told() */
 bool web_load_told(i32 *ev);
 void web_load_call(i32 op, const i32 *a, const char *s, size_t sn, const char *t, size_t tn, web_reply_t *out);
 /* A script that has arrived and was not asked for yet, once each: name is what the engine will call it.  f NULL: is there

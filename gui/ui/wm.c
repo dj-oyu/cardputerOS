@@ -99,6 +99,7 @@ struct wm_win {
     int aw, ah;                  /* the app's logical screen (hidden status bar rows included): */
     bool reflow;                 /* 320x170, or as large as the window has room for */
     int lx, ly;                  /* reflow: the part of it the LCD mirrors */
+    bool panel;                  /* cz_ui_set_lcd_panel(): lcd is a 320x170 picture of its own, no shadow */
     int ws;                      /* its workspace */
     bool fullscreen;             /* the app hides its status bar: 170 rows, not 158 */
     bool minimized, maximized;
@@ -229,8 +230,26 @@ static cz_mutex_t wm_mx = CZ_MUTEX_INIT(wm_mx);
 static u16 sink_pix[APP_W * APP_H];
 static cz_gfx_ctx_t sink_ctx;
 
+/* A picture over a part of a window (cz_ui_set_over): scaled by the display's hardware as layers above the
+ * desktop's, or by draw_over() where that cannot be. */
+enum { OV_PIC = 1, OV_COVER, OV_CURSOR, OV_CUR_PX = 128 };
+static struct {
+    wm_win_t *w;                 /* NULL: none */
+    cz_ui_over_t o;
+    bool hw;                     /* the layers are shown, the mouse cursor is one of them */
+    bool ending;                 /* the window's next present is the page without it */
+    bool late;                   /* the layers go after the next frame */
+    cz_rect_t at;                /* where they are */
+    u32 *cur;                    /* OV_CUR_PX square */
+    int cur_pitch, cur_shape;    /* drawn in it, -1: none yet */
+    u32 frames, hw_frames;
+} ov;
+
 static void compose(cz_rect_t r);
 static void render_locked(void);
+static int index_of(const wm_win_t *w);
+static void over_drop(void);
+static void draw_over(const wm_win_t *w, const cz_rect_t *d);
 
 bool wm_active(void) { return wm.active; }
 bool wm_output_on(void) { return wm.active && wm.shown; }
@@ -615,6 +634,8 @@ static void draw_client(wm_win_t *w, const cz_rect_t *r)
                 o[x] = s[f >> 16];
         }
     }
+    if (w == ov.w && !ov.hw && same)
+        draw_over(w, &d);
     wm.composed_px += (u64)n * (u64)(d.y1 - d.y0);
 }
 
@@ -928,7 +949,7 @@ static void draw_cursor(const cz_rect_t *r)
     cz_rect_t c = cursor_rect(), d;
     const u8 *fill = wm.cur[wm.cur_shape].fill, *edge = wm.cur[wm.cur_shape].edge;
     int cw = wm.cur[wm.cur_shape].w;
-    if (!wm.cur_on || !fill || !cz_rect_intersect(&d, &c, r))
+    if (!wm.cur_on || ov.hw || !fill || !cz_rect_intersect(&d, &c, r))
         return;
     int st = wm.pitch / 2;
     for (int y = d.y0; y < d.y1; y++) {
@@ -1081,6 +1102,221 @@ static int show_front(void)
     return cz_hdmi_set_layer(0, &l);
 }
 
+/* ---- a picture over a window ---- */
+static cz_rect_t over_rect(void)
+{
+    cz_rect_t v = view_rect(ov.w);
+    return cz_rect_xywh(v.x0 + ov.o.x, v.y0 + ov.o.y - app_y0(ov.w) * ov.w->k, ov.o.dw, ov.o.dh);
+}
+
+static bool over_fits(const wm_win_t *w)         /* the window is shown pixel by pixel */
+{
+    return w->pix && w->vw == w->aw * w->k && w->vh == view_rows(w) * w->k;
+}
+
+/* The part d (physical) of the window, by the CPU: the picture on what is there, the cover on that. */
+static void draw_over(const wm_win_t *w, const cz_rect_t *d)
+{
+    cz_rect_t at = over_rect(), r;
+    (void)w;
+    if (!cz_rect_intersect(&r, &at, d))
+        return;
+    const cz_ui_over_t *o = &ov.o;
+    const u32 step = ((u32)o->w << 16) / (u32)o->dw;
+    for (int y = r.y0; y < r.y1; y++) {
+        u16 *to = wm.fb + (size_t)y * (size_t)(wm.pitch / 2) + r.x0;
+        const u8 *row = (const u8 *)o->px + o->skip + (size_t)((y - at.y0) * o->h / o->dh) * (size_t)o->pitch;
+        const u32 *c = o->cover ? (const u32 *)((const u8 *)o->cover + (size_t)(y - at.y0) * (size_t)o->cover_pitch) + (r.x0 - at.x0) : NULL;
+        u32 f = (u32)(r.x0 - at.x0) * step + step / 2;
+        for (int x = r.x0; x < r.x1; x++, f += step, to++) {
+            const u32 over[2] = { o->alpha ? ((const u32 *)row)[f >> 16] : 0, c ? *c++ : 0 };
+            if (!o->alpha)
+                *to = ((const u16 *)row)[f >> 16];
+            for (int i = o->alpha ? 0 : 1; i < 2; i++) {
+                u32 p = over[i], k = 255 - (p >> 24);
+                if (k == 255)
+                    continue;
+                u32 rr = (p >> 16 & 255) + (((*to >> 11) * 527 + 23) >> 6) * k / 255;
+                u32 g = (p >> 8 & 255) + (((*to >> 5 & 63) * 259 + 33) >> 6) * k / 255;
+                u32 b = (p & 255) + (((*to & 31) * 527 + 23) >> 6) * k / 255;
+                *to = CZ_RGB(CZ_MIN(rr, 255u), CZ_MIN(g, 255u), CZ_MIN(b, 255u));
+            }
+        }
+    }
+}
+
+/* Can the layers show it?  They are above all of the desktop, so nothing else may be there. */
+static bool over_hw(void)
+{
+    wm_win_t *w = ov.w;
+    if (!w || !visible(w) || !wm.shown || wm.frac || wm.lowres || wm.menu_open || w->sizing || !over_fits(w))
+        return false;
+    cz_rect_t at = over_rect(), u, all = { 0, 0, wm.W, bar_shown() ? work_h() : wm.H };
+    if (at.x0 < all.x0 || at.y0 < all.y0 || at.x1 > all.x1 || at.y1 > all.y1)
+        return false;
+    cz_rect_t m = { wov.r.x0 * wm.D, wov.r.y0 * wm.D, wov.r.x1 * wm.D, wov.r.y1 * wm.D };
+    if (wov.on && cz_rect_intersect(&u, &m, &at))
+        return false;
+    for (int i = index_of(w) + 1; i < wm.n; i++) {
+        cz_rect_t f = frame_rect(wm.order[i]);
+        if (visible(wm.order[i]) && cz_rect_intersect(&u, &f, &at))
+            return false;
+    }
+    cz_hdmi_info_t hi;
+    cz_hdmi_info(&hi);
+    if (strcmp(hi.method, "plane"))
+        return false;
+    if (!ov.cur) {
+        ov.cur = cz_hdmi_alloc(OV_CUR_PX, OV_CUR_PX, CZ_HDMI_ARGB8888, &ov.cur_pitch);
+        ov.cur_shape = -1;
+    }
+    return ov.cur != NULL;
+}
+
+static void over_picture(void)
+{
+    const cz_ui_over_t *o = &ov.o;
+    cz_hdmi_layer_t l = { .pixels = (u8 *)(uintptr_t)o->px + o->skip, .width = o->w, .height = o->h, .pitch = o->pitch,
+                          .format = o->alpha ? CZ_HDMI_ARGB8888 : CZ_HDMI_RGB565, .dst_x = ov.at.x0, .dst_y = ov.at.y0,
+                          .dst_w = o->dw, .dst_h = o->dh, .layer = OV_PIC, .alpha = 255 };
+    cz_hdmi_set_layer(OV_PIC, &l);
+}
+
+static void over_cursor(void)
+{
+    const int i = wm.cur_shape, w = wm.cur[i].w, h = wm.cur[i].h;
+    cz_rect_t c = cursor_rect(), r, all = { 0, 0, wm.W, wm.H };
+    if (!wm.cur_on || !wm.cur[i].fill || w > OV_CUR_PX || h > OV_CUR_PX || !cz_rect_intersect(&r, &c, &all)) {
+        cz_hdmi_set_layer(OV_CURSOR, NULL);
+        return;
+    }
+    if (ov.cur_shape != i) {
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {        /* white on black, multiplied with alpha */
+                u32 f = wm.cur[i].fill[y * w + x], e = wm.cur[i].edge[y * w + x], a = 255 - (255 - e) * (255 - f) / 255;
+                ov.cur[(size_t)y * (size_t)ov.cur_pitch / 4 + (size_t)x] = a << 24 | f << 16 | f << 8 | f;
+            }
+        cz_hdmi_flush(ov.cur, ov.cur_pitch, 0, h);
+        ov.cur_shape = i;
+    }
+    cz_hdmi_layer_t l = { .pixels = (u8 *)ov.cur + (size_t)(r.y0 - c.y0) * (size_t)ov.cur_pitch + (size_t)(r.x0 - c.x0) * 4,
+                          .width = r.x1 - r.x0, .height = r.y1 - r.y0, .pitch = ov.cur_pitch, .format = CZ_HDMI_ARGB8888,
+                          .dst_x = r.x0, .dst_y = r.y0, .layer = OV_CURSOR, .alpha = 255 };
+    cz_hdmi_set_layer(OV_CURSOR, &l);
+}
+
+static void over_layers(bool on)
+{
+    ov.hw = on;
+    ov.late = false;
+    if (!on) {
+        for (int n = OV_PIC; n <= OV_CURSOR; n++)
+            cz_hdmi_set_layer(n, NULL);
+        return;
+    }
+    ov.at = over_rect();
+    over_picture();
+    cz_hdmi_layer_t l = { .pixels = (void *)(uintptr_t)ov.o.cover, .width = ov.o.dw, .height = ov.o.dh, .pitch = ov.o.cover_pitch,
+                          .format = CZ_HDMI_ARGB8888, .dst_x = ov.at.x0, .dst_y = ov.at.y0, .layer = OV_COVER, .alpha = 255 };
+    cz_hdmi_set_layer(OV_COVER, ov.o.cover ? &l : NULL);
+    over_cursor();
+}
+
+/* Before a frame: something may be in front of the picture now, or not any more.  True: the layers go after it,
+ * when the desktop has the picture itself. */
+static bool over_look(void)
+{
+    if (!ov.w || !wm.active || !wm.shown)
+        return false;
+    const bool hw = over_hw();
+    cz_rect_t at = over_rect();
+    if (hw && (!ov.hw || memcmp(&at, &ov.at, sizeof at))) {
+        over_layers(true);
+        if (wm.cur_on)
+            compose(cursor_rect());
+    } else if (!hw && ov.hw) {
+        ov.hw = false;
+        compose(at);
+        if (wm.cur_on)
+            compose(cursor_rect());
+        return true;
+    }
+    return false;
+}
+
+static void over_drop(void)
+{
+    if (!ov.w) {
+        if (ov.late)
+            over_layers(false);
+        return;
+    }
+    const bool hw = ov.hw;
+    ov.ending = false;
+    cz_rect_t at = ov.w->used && ov.w->pix ? over_rect() : (cz_rect_t){ 0, 0, wm.W, wm.H };
+    ov.w = NULL;
+    if (hw) {
+        over_layers(false);
+        if (wm.cur_on)
+            compose(cursor_rect());
+    }
+    if (wm.shown)
+        compose(at);
+}
+
+bool wm_win_over_ready(wm_win_t *w) { return w && w->used && wm.active && wm.shown && visible(w) && over_fits(w); }
+
+void wm_win_over_last(wm_win_t *w)
+{
+    cz_mutex_lock(&wm_mx);
+    if (w && w == ov.w)
+        ov.ending = true;
+    cz_mutex_unlock(&wm_mx);
+}
+
+bool wm_win_set_over(wm_win_t *w, const cz_ui_over_t *o)
+{
+    if (!w || !w->used)
+        return false;
+    cz_mutex_lock(&wm_mx);
+    if (!o && ov.late)
+        render_locked();                         /* the frame that they wait for */
+    if (o || w == ov.w || ov.late)
+        over_drop();
+    bool ok = o && wm_win_over_ready(w) && o->w > 0 && o->h > 0 && o->dw > 0 && o->dh > 0 && o->x >= 0 && o->x + o->dw <= w->aw * w->k &&
+              o->y >= app_y0(w) * w->k && o->y + o->dh <= w->ah * w->k;
+    if (ok) {
+        ov.w = w;
+        ov.o = *o;
+        if (o->cover)
+            cz_hdmi_flush(o->cover, o->cover_pitch, 0, o->dh);
+        cz_hdmi_flush((const u8 *)o->px + o->skip, o->pitch, 0, o->h);
+        compose(over_rect());                    /* over_look() does the rest */
+    }
+    cz_mutex_unlock(&wm_mx);
+    return ok;
+}
+
+bool wm_win_over_frame(wm_win_t *w, const void *px)
+{
+    if (!w)
+        return false;
+    cz_mutex_lock(&wm_mx);
+    bool ok = w == ov.w && wm.active && wm.shown;
+    if (ok) {
+        ov.o.px = px;
+        cz_hdmi_flush((const u8 *)px + ov.o.skip, ov.o.pitch, 0, ov.o.h);
+        ov.frames++;
+        if (ov.hw) {
+            ov.hw_frames++;
+            over_picture();
+        } else if (visible(w))
+            compose(over_rect());
+    }
+    cz_mutex_unlock(&wm_mx);
+    return ok;
+}
+
 /* The buffer the next frame goes into. */
 static int back_buf(void) { return wm.nbuf > 1 ? (wm.front + 1) % wm.nbuf : wm.front; }
 
@@ -1091,6 +1327,7 @@ static int back_buf(void) { return wm.nbuf > 1 ? (wm.front + 1) % wm.nbuf : wm.f
  * across the yields: whoever changes the desktop waits for the frame). */
 static void render_locked(void)
 {
+    const bool late = over_look() || ov.late;
     if (!fr.n)
         return;
     if (!wm.active || !wm.fb || !wm.shown || !wm.outb[0]) {
@@ -1142,6 +1379,8 @@ static void render_locked(void)
         show_front();
         fr.flips++;
     }
+    if (late)
+        over_layers(false);
     u64 now = cz_time_us();
     fr.ph_us[PH_FLIP] += now - t2;
     memcpy(fr.hist[1], fr.hist[0], sizeof fr.hist[0]);
@@ -1267,6 +1506,19 @@ static void win_present(cz_gfx_ctx_t *c, const cz_rect_t *dirty)
         lr = w->lcd.screen.dirty;
         w->lcd.screen.dirty = cz_rect_xywh(0, 0, 0, 0);
     }
+    if (alive && w == ov.w && ov.ending && !cz_rect_empty(dirty)) {
+        cz_rect_t at = over_rect();
+        ov.w = NULL;
+        ov.ending = false;
+        ov.late = ov.hw;
+        ov.hw = false;                       /* the desktop has the cursor again */
+        if (wm.shown) {
+            compose(at);
+            if (wm.cur_on)
+                compose(cursor_rect());
+        } else if (ov.late)
+            over_layers(false);
+    }
     if (alive && !cz_rect_empty(dirty)) {
         int k = w->k, y0 = app_y0(w), rows = view_rows(w);
         cz_rect_t v = view_rect(w), r;
@@ -1287,7 +1539,7 @@ static void win_present(cz_gfx_ctx_t *c, const cz_rect_t *dirty)
         mirror(w, &lr);
 }
 
-static void sink_present(cz_gfx_ctx_t *c, const cz_rect_t *r) {}
+static void sink_present(cz_gfx_ctx_t *c, const cz_rect_t *r) {}      /* also of an LCD panel: wm_win_lcd_panel_done() shows it */
 
 /* ======================================================================
  * windows
@@ -1326,6 +1578,8 @@ static bool set_surface(wm_win_t *w, int k, int aw, int ah)
     u16 *p = cz_malloc((size_t)st * ah * k * 2);
     if (!p)
         return false;
+    if (w == ov.w)
+        over_drop();
     cz_color_t bg = w->reflow ? CZ_BLACK : cz_theme()->bg;
     for (int y = 0, last = -1; y < ah * k; y++) {
         int sy = w->pix ? y * ok / k : 0;
@@ -1363,7 +1617,7 @@ static bool set_surface(wm_win_t *w, int k, int aw, int ah)
     cz_rect_intersect(&c->screen.clip, &c->screen.clip, &c->limit);
     w->pix = p;
     w->k = k;
-    if (size && w->lcd_pix) {
+    if (size && w->lcd_pix && !w->panel) {
         shadow_detach(w);
         shadow_attach(w);
     }
@@ -1398,8 +1652,8 @@ static bool layout(wm_win_t *w)
         rows = view_rows(w);
         fit_view(w, aw, rows);
     }
-    w->lx = CZ_CLAMP(w->lx, 0, w->aw - APP_W);
-    w->ly = CZ_CLAMP(w->ly, 0, w->ah - APP_H);
+    w->lx = w->panel ? 0 : CZ_CLAMP(w->lx, 0, w->aw - APP_W);
+    w->ly = w->panel ? 0 : CZ_CLAMP(w->ly, 0, w->ah - APP_H);
     k = w->k;
     if (w->vw == aw * k && w->vh == rows * k)
         return fresh;
@@ -1421,17 +1675,19 @@ static void shadow_attach(wm_win_t *w)
 {
     if (w->lcd_pix || !wm.lcd_mirror)
         return;
-    u16 *p = cz_malloc((size_t)w->aw * w->ah * 2);
+    int sw = w->panel ? APP_W : w->aw, sh = w->panel ? APP_H : w->ah;
+    u16 *p = cz_malloc((size_t)sw * sh * 2);
     if (!p) {
         CZ_LOGW(WM_TAG, "no memory for the LCD copy of %s", w->app ? w->app->id : "?");
         return;
     }
     const cz_theme_t *t = cz_theme();
-    for (int i = 0; i < w->aw * w->ah; i++)
+    for (int i = 0; i < sw * sh; i++)
         p[i] = t->bg;
-    cz_gfx_ctx_init(&w->lcd, p, w->aw, w->ah, 1, NULL, NULL);
+    cz_gfx_ctx_init(&w->lcd, p, sw, sh, 1, w->panel ? sink_present : NULL, NULL);
     w->lcd_pix = p;
-    cz_gfx_ctx_set_shadow(&w->gctx, &w->lcd);
+    if (!w->panel)
+        cz_gfx_ctx_set_shadow(&w->gctx, &w->lcd);
 }
 
 static void shadow_detach(wm_win_t *w)
@@ -1492,6 +1748,8 @@ void wm_win_destroy(wm_win_t *w)
         return;
     cz_mutex_lock(&wm_mx);
     cz_rect_t f = frame_rect(w);
+    if (ov.w == w)
+        over_drop();
     unlink_win(w);
     if (wm.focus == w)
         wm.focus = NULL;
@@ -1581,7 +1839,7 @@ void wm_win_set_reflow(wm_win_t *w, bool on)
 
 void wm_win_set_lcd_view(wm_win_t *w, int x, int y)
 {
-    if (!w || !w->used)
+    if (!w || !w->used || w->panel)
         return;
     x = CZ_CLAMP(x, 0, w->aw - APP_W);
     y = CZ_CLAMP(y, 0, w->ah - APP_H);
@@ -1591,6 +1849,39 @@ void wm_win_set_lcd_view(wm_win_t *w, int x, int y)
     w->ly = y;
     if (w == wm.focus)
         lcd_full_mirror(w);
+}
+
+/* the LCD shows what the app draws for it, or the window again */
+void wm_win_set_lcd_panel(wm_win_t *w, bool on)
+{
+    if (!w || !w->used || w->panel == on)
+        return;
+    cz_mutex_lock(&wm_mx);
+    shadow_detach(w);
+    w->panel = on;
+    w->lx = w->ly = 0;
+    shadow_attach(w);
+    cz_mutex_unlock(&wm_mx);
+    ui_wm_redraw(w->owner);
+}
+
+/* the context for that picture; NULL: the LCD does not mirror (wm.lcd=0), or no memory */
+cz_gfx_ctx_t *wm_win_lcd_panel(wm_win_t *w)
+{
+    return w && w->used && w->panel && w->lcd_pix ? &w->lcd : NULL;
+}
+
+void wm_win_lcd_panel_done(wm_win_t *w)
+{
+    if (!wm_win_lcd_panel(w))
+        return;
+    cz_mutex_lock(&wm_mx);
+    cz_rect_t r = w->lcd.screen.dirty;
+    w->lcd.screen.dirty = cz_rect_xywh(0, 0, 0, 0);
+    bool focused = w == wm.focus;
+    cz_mutex_unlock(&wm_mx);
+    if (focused && !cz_rect_empty(&r))
+        mirror(w, &r);
 }
 
 /* wm.lcd=0: the LCD shows where the apps went, once, and is left alone */
@@ -1859,6 +2150,13 @@ void wm_win_set_full(wm_win_t *w, bool on)
     if (w && w->used && w->full != on)
         set_state(w, w->maximized, on);
 }
+
+void wm_win_set_max(wm_win_t *w, bool on)
+{
+    if (w && w->used && w->maximized != on)
+        set_state(w, on, w->full);
+}
+bool wm_win_is_max(const wm_win_t *w) { return w && w->used && w->maximized; }
 
 /* a client of cw x ch (physical), inside the work area */
 static void resize_win(wm_win_t *w, int cw, int ch)
@@ -2151,7 +2449,9 @@ static void cursor_shape(int shape)
         wm.cur_shape = shape;
         cz_rect_t now = cursor_rect();
         cz_rect_union(&r, &now);
-        if (wm.shown && wm.cur_on)
+        if (ov.hw)
+            over_cursor();
+        else if (wm.shown && wm.cur_on)
             compose(r);
     }
     cz_mutex_unlock(&wm_mx);
@@ -2169,7 +2469,9 @@ static void cursor_to(int x, int y, bool on)
     wm.cy = y;
     wm.cur_on = on;
     cz_rect_t now = on ? cursor_rect() : cz_rect_xywh(0, 0, 0, 0), u;
-    if (wm.shown) {
+    if (ov.hw) {
+        over_cursor();
+    } else if (wm.shown) {
         if (cz_rect_intersect(&u, &old, &now)) {
             cz_rect_union(&now, &old);              /* small moves: one repaint */
             compose(now);
@@ -2590,6 +2892,8 @@ void wm_power(bool on)
         return;
     cz_mutex_lock(&wm_mx);
     wm.shown = on;
+    if (!on && (ov.hw || ov.late))
+        over_layers(false);                         /* over_look() brings them back */
     if (on) {
         ui_status_get(&wm.st);
         compose(cz_rect_xywh(0, 0, wm.W, wm.H));   /* apps drew meanwhile */
@@ -2837,6 +3141,7 @@ int wm_restart(void)
         return -CZ_ENODEV;
     cz_mutex_lock(&wm_mx);
     int oldD = wm.D, oldW = wm.W, oldH = wm.H, oldk = def_k();
+    over_drop();
     wm.menu_open = false;
     cz_hdmi_set_layer(0, NULL);
     buffers_free();
@@ -2893,6 +3198,7 @@ void wm_stop(void)
     if (!wm.active)
         return;
     cz_mutex_lock(&wm_mx);
+    over_drop();
     wm.active = false;
     wm.shown = false;
     for (int i = 0; i < MAX_WIN; i++)
@@ -2916,6 +3222,8 @@ void wm_stop(void)
     cz_mutex_unlock(&wm_mx);
     cz_hdmi_set_layer(0, NULL);
     buffers_free();
+    cz_hdmi_free(ov.cur);
+    ov.cur = NULL;
     CZ_LOGI(WM_TAG, "desktop stopped");
 }
 
@@ -3091,6 +3399,9 @@ static int cmd_wm(cz_tty_t *tty, int argc, char **argv)
                   fr.frames, wm.nbuf, wm.nbuf > 1 ? "s" : "", fr.flips,
                   (unsigned long long)(fr.frames ? fr.us / fr.frames : 0), (unsigned long long)fr.us_max,
                   (unsigned long long)wm.composed_px);
+    if (ov.w)
+        cz_tty_printf(tty, "picture over %s: %dx%d for %dx%d, by %s, %u frames (%u by layers)\n", ov.w->app ? ov.w->app->id : "?", ov.o.w, ov.o.h,
+                      ov.o.dw, ov.o.dh, ov.hw ? "layers" : "the CPU", (unsigned)ov.frames, (unsigned)ov.hw_frames);
     cz_tty_printf(tty, "workspace %d of %d%s\n", wm.ws + 1, wm.nws, f ? "" : " (no window has the focus)");
     for (int i = wm.n - 1; i >= 0; i--) {
         wm_win_t *w = wm.order[i];

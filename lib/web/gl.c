@@ -6,6 +6,7 @@
 #include <cz/gl.h>
 #include <cz/kernel.h>
 #include <cz/mem.h>
+#include <cz/soc.h>
 #include <cz/hal.h>
 #include <cz/v3d.h>
 #include <stdio.h>
@@ -14,6 +15,7 @@
 #include "web.h"
 
 #ifdef CZ_OXIDE_SHELL
+#include "../../gui/webgl/gl_uniform_batch.h"
 #define CONTEXTS   16
 /* Of the buffers and textures of a context: the first, and the most after growing.  The C API has 56 MiB for
  * all that contexts want beyond their first 8, so a context asks for more only when it needs it. */
@@ -64,6 +66,7 @@ typedef struct {
     u32  budget;                 /* bytes */
     bool es;                     /* WebGL 2 command set */
     bool keep;                   /* preserveDrawingBuffer */
+    bool antialias;              /* requested on a disposable hardware drawing buffer */
     bool alpha;                  /* the target has it: RGBA8, else RGB565 */
     bool straight;               /* premultipliedAlpha: false */
     bool full;                   /* out of memory, and the log says so */
@@ -81,14 +84,21 @@ typedef struct {
     int  align;
     bool flip, premultiply;
     u32 *rgba;                   /* page_w x h, for the page */
+    u32  array;                  /* what is bound to GL_ARRAY_BUFFER */
+    i32  node;                   /* the canvas, once it has been shown */
+    bool put;                    /* rgba has a picture */
     u32  frames, draws, triangles;
     u64  draw_us, show_us;
 } context_t;
 
 static struct {
     context_t c[CONTEXTS];
+    context_t *presented;        /* last confirmed opaque PUT; invalidated by any canvas write */
+    i32 presented_node;
     context_t *frame;            /* the one between begin and end: they share the V3D's vertices */
     char *text;                  /* of the last answer */
+    bool putting;
+    struct { bool on; u32 n, mhz; u64 busy0, us, sum[32]; } gpu;      /* web.profile: what the V3D does in a frame */
 } G;
 
 static void fail(context_t *c, int error)
@@ -102,7 +112,39 @@ static void fail(context_t *c, int error)
 }
 
 /* ---- frames ---- */
-static void end_frame(context_t *c)
+static void gpu_look(void)
+{
+    if (!G.gpu.on)
+        return;
+    u32 ev[CZ_V3D_PERF_MAX], n[CZ_V3D_PERF_MAX], hz;
+    cz_v3d_stats_t st;
+    if (!cz_v3d_last_stats(&st))
+        return;
+    for (int i = cz_v3d_perf_read(ev, n); i-- > 0;)
+        if (ev[i] < CZ_ARRAY_SIZE(G.gpu.sum))
+            G.gpu.sum[ev[i]] += n[i];
+    G.gpu.us += st.render_us;
+    if (G.gpu.n++ % 16 == 0 && !cz_mbox_get_clock_rate_measured(CZ_CLK_V3D, &hz))
+        G.gpu.mhz = CZ_MAX(G.gpu.mhz, hz / 1000000);
+}
+
+static void gpu_say(void)
+{
+    if (!G.gpu.on)
+        return;
+    cz_v3d_perf_enable(false);
+    const cz_v3d_info_t *info = cz_v3d_get_info();
+    const u64 *s = G.gpu.sum, f = G.gpu.n, all = G.gpu.us * G.gpu.mhz * (info ? info->qpus_total : 0);
+    if (!f || !all)
+        return;
+    CZ_LOGI("web", "V3D: %u frames at %u MHz, busy %u us a frame, the last pass of each %u us; of the cycles of its QPUs, in 1/1000: "
+            "instructions %u, waiting for textures %u, for the scoreboard %u, for varyings %u, idle %u; %u quads, %u k instruction cache misses a frame",
+            (unsigned)f, (unsigned)G.gpu.mhz, (unsigned)((cz_v3d_busy_us() - G.gpu.busy0) / f), (unsigned)(G.gpu.us / f),
+            (unsigned)(s[16] * 1000 / all), (unsigned)(s[17] * 1000 / all), (unsigned)(s[18] * 1000 / all), (unsigned)(s[19] * 1000 / all),
+            (unsigned)(s[13] * 1000 / all), (unsigned)(s[3] / f), (unsigned)(s[21] / f / 1000));
+}
+
+static void end_frame(context_t *c, bool presenting)
 {
     if (!c->framed)
         return;
@@ -110,11 +152,17 @@ static void end_frame(context_t *c)
     if (G.frame == c)
         G.frame = NULL;
     u64 t = cz_time_us();
+    /* Only presentation of a non-preserved drawing buffer ends its depth
+     * lifetime. Switching canvases mid-turn must keep the previous depth. */
+    if (presenting && c->antialias && !c->framebuffer)
+        glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &(GLenum){GL_DEPTH});
     int rc = cz_gl_end_frame(c->gl, NULL);
     c->draw_us += cz_time_us() - t;
-    if (rc < 0)
+    gpu_look();
+    if (rc < 0) {
         CZ_LOGW("web", "webgl: a frame failed (%d)", rc);
-    else
+        fail(c, cz_gl_context_lost(c->gl) ? 0x9242 : GL_INVALID_OPERATION);
+    } else
         c->triangles += (u32)rc;
 }
 
@@ -157,7 +205,7 @@ static bool begin_frame(context_t *c, u32 bits)
 {
     if (!c->framed) {
         if (G.frame)
-            end_frame(G.frame);
+            end_frame(G.frame, false);
         int rc = cz_gl_begin_frame_wait(c->gl, 2000);
         if (rc < 0) {
             fail(c, cz_gl_context_lost(c->gl) ? 0x9242 : GL_OUT_OF_MEMORY);
@@ -298,7 +346,11 @@ static void uniform(context_t *c, int at, int kind, int count, const value_t *v)
 static void delete(context_t *c, int kind, u32 name)
 {
     switch (kind) {
-    case K_BUFFER: glDeleteBuffers(1, &name); return;
+    case K_BUFFER:
+        glDeleteBuffers(1, &name);
+        if (c->array == name)
+            c->array = 0;
+        return;
     case K_TEXTURE: glDeleteTextures(1, &name); return;
     case K_FRAMEBUFFER:
         glDeleteFramebuffers(1, &name);
@@ -416,6 +468,13 @@ static void one(context_t *c, int op, const value_t *v)
     case C_BUFFER:
         if (!buffer_target(c, v[0].i))
             return fail(c, GL_INVALID_ENUM);
+        /* The C API draws what it has gathered at each call, also if the buffer is bound already: three.js does that
+         * twice for each object, and all tiles are loaded and stored for it. */
+        if (v[0].i == GL_ARRAY_BUFFER) {
+            if (c->array == v[1].u)
+                return;
+            c->array = v[1].u;
+        }
         glBindBuffer(v[0].i, v[1].u);
         return;
     case C_FRAMEBUFFER:
@@ -546,10 +605,88 @@ static void one(context_t *c, int op, const value_t *v)
     }
 }
 
-/* With web.profile=1: how many of each command came. */
+/* With web.profile=1: how many of each command came, what they cost, and what of it was for nothing. */
 static u32 commands[C_COUNT];
+typedef struct { u32 buffer, form, offset; } place_t;        /* form: a hash of all else of an attribute */
+static struct {
+    u64 us[C_COUNT], gpu[C_COUNT];
+    u32 passes[C_COUNT];         /* so many of them had the V3D run, once or more */
+    u32 bound[2], again[2], pointers, pointers_again, uniforms_again;
+    u32 draws, small, moved, moved_only;     /* moved: other attributes than the draw before; only: other buffers or offsets of the same form */
+    u32 on;
+    place_t at[8], last[8];
+    u32 last_on, uploads, bytes;
+    struct { u32 key, value; } *seen;        /* uniforms */
+} M;
+#define SEEN 4096
+
+static u32 hash(u32 h, const void *p, size_t n)
+{
+    for (const u8 *b = p; n--; b++)
+        h = (h ^ *b) * 16777619u;
+    return h;
+}
+
+/* Before a command is done. */
+static void measure(const context_t *c, int op, const value_t *v, size_t n)
+{
+    if (op == C_BUFFER) {
+        const int k = v[0].i == GL_ELEMENT_ARRAY_BUFFER;
+        M.again[k] += M.bound[k] == v[1].u;
+        M.bound[k] = v[1].u;
+    } else if (op == C_ARRAY && v[0].u < 8) {
+        M.on = v[1].i ? M.on | 1u << v[0].u : M.on & ~(1u << v[0].u);
+    } else if (op == C_POINTER && v[0].u < 8) {
+        const place_t p = { M.bound[0], hash(2166136261u, v + 1, 16), v[5].u };
+        M.pointers++;
+        M.pointers_again += !memcmp(&p, &M.at[v[0].u], sizeof p);
+        M.at[v[0].u] = p;
+    } else if (op == C_UNIFORM) {
+        if (!M.seen && !(M.seen = cz_calloc(SEEN, sizeof *M.seen)))
+            return;
+        const u32 key = c->program << 12 | (v[0].u & 0xfff), value = hash(2166136261u, v + 1, (n - 1) * 4), i = (key * 2654435761u) >> 20;
+        M.uniforms_again += M.seen[i].key == key && M.seen[i].value == value;
+        M.seen[i].key = key, M.seen[i].value = value;
+    } else if (op == C_DRAW || op == C_ELEMENTS) {
+        bool moved = M.on != M.last_on, form = moved;
+        for (int i = 0; i < 8; i++)
+            if (M.on >> i & 1) {
+                moved |= memcmp(&M.at[i], &M.last[i], sizeof M.at[i]) != 0;
+                form |= M.at[i].form != M.last[i].form;
+            }
+        memcpy(M.last, M.at, sizeof M.last);
+        M.last_on = M.on;
+        M.draws++;
+        M.small += (op == C_DRAW ? v[2].i : v[1].i) <= 6;
+        M.moved += moved;
+        M.moved_only += moved && !form;
+    }
+}
+
+static void say_measured(void)
+{
+    const u32 f = G.gpu.n;
+    if (!f || !M.draws)
+        return;
+    static const struct { const char *name; int op; } what[] = { {"draw", C_DRAW}, {"elements", C_ELEMENTS}, {"buffer", C_BUFFER}, {"pointer", C_POINTER},
+        {"array", C_ARRAY}, {"uniform", C_UNIFORM}, {"clear", C_CLEAR}, {"program", C_USE}, {"texture", C_TEXTURE}, {"able", C_CAP} };
+    for (size_t i = 0; i < CZ_ARRAY_SIZE(what); i++) {
+        const int op = what[i].op;
+        if (M.us[op])
+            CZ_LOGI("web", "webgl %s: %u, %u us, V3D %u us in %u of them (a frame, of the last)", what[i].name, (unsigned)(commands[op] / f),
+                    (unsigned)(M.us[op] / f), (unsigned)(M.gpu[op] / f), (unsigned)(M.passes[op] / f));
+    }
+    CZ_LOGI("web", "webgl: %u frames; draws %u, up to 6 vertices %u, attributes elsewhere than in the one before %u, of the same form %u; the same as before: buffers %u, of indices %u, "
+            "pointers %u of %u, uniforms %u of %u; %u uploads to buffers, %u KB", (unsigned)f, (unsigned)M.draws, (unsigned)M.small, (unsigned)M.moved, (unsigned)M.moved_only,
+            (unsigned)M.again[0], (unsigned)M.again[1], (unsigned)M.pointers_again, (unsigned)M.pointers, (unsigned)M.uniforms_again, (unsigned)commands[C_UNIFORM],
+            (unsigned)M.uploads, (unsigned)(M.bytes >> 10));
+}
+
 static void say_commands(void)
 {
+    say_measured();
+    cz_free(M.seen);
+    memset(&M, 0, sizeof M);
     char line[320];
     int at = 0;
     for (int i = 0; i < C_COUNT && at < (int)sizeof line - 20; i++)
@@ -560,19 +697,77 @@ static void say_commands(void)
     memset(commands, 0, sizeof commands);
 }
 
+/* A command can begin at an unaligned byte in the scripts' queue. Keep
+ * the local snapshot, but let the freestanding compiler inline the loads
+ * for fixed-size arguments and the common matrix payloads. The caller
+ * has already checked the complete span against the command list. */
+static inline void command_words(value_t *v, const char *s, size_t words)
+{
+    switch (words) {
+    case 1:  __builtin_memcpy(v, s,  4); return;
+    case 2:  __builtin_memcpy(v, s,  8); return;
+    case 3:  __builtin_memcpy(v, s, 12); return;
+    case 4:  __builtin_memcpy(v, s, 16); return;
+    case 5:  __builtin_memcpy(v, s, 20); return;
+    case 6:  __builtin_memcpy(v, s, 24); return;
+    case 7:  __builtin_memcpy(v, s, 28); return;
+    case 8:  __builtin_memcpy(v, s, 32); return;
+    case 9:  __builtin_memcpy(v, s, 36); return;
+    case 16: __builtin_memcpy(v, s, 64); return;
+    default: memcpy(v, s, 4 * words); return;
+    }
+}
+
+/* Consume only a validated prefix of consecutive float setters. The
+ * command buffer belongs to this synchronous script call. No descriptor
+ * survives it. Leave other kinds and malformed commands for run(), which
+ * reports errors in their original order. */
+static size_t float_run(const char *s, size_t i, size_t n)
+{
+    cz_webgl_uniform_t items[16];
+    unsigned used = 0;
+    while (used < CZ_ARRAY_SIZE(items) && n - i >= 4) {
+        value_t h[4];
+        __builtin_memcpy(h, s + 4*i, sizeof(h));
+        unsigned kind = h[2].u, count = h[3].u;
+        if (h[0].u != C_UNIFORM || !((kind >= 1 && kind <= 4) ||
+            kind == 9 || kind == 10 || kind == 16)) break;
+        size_t each = numbers_of(kind);
+        if (!count || count > 2048 / each || count * each > n - i - 4) break;
+        items[used++] = (cz_webgl_uniform_t){
+            .loc=h[1].i, .kind=kind, .count=count, .data=s + 4*(i+4)
+        };
+        i += 4 + count * each;
+    }
+    if (used) {
+        commands[C_UNIFORM] += used;
+        cz_webgl_uniform_batch(items, used);
+    }
+    return i;
+}
+
 /* 1: the canvas looks different now. */
 static int run(context_t *c, const char *s, size_t n)
 {
     value_t v[3 + 16 * 128];
+    const bool look = web_prof_begin() != 0;
+    u64 t = 0, busy = 0;
     n /= 4;
     for (size_t i = 0; i < n;) {
         u32 op;
-        memcpy(&op, s + 4 * i++, 4);
+        __builtin_memcpy(&op, s + 4 * i++, 4);
         if (op >= C_COUNT || values[op] > n - i)
             break;
+        if (op == C_UNIFORM && !look) {      /* web.profile looks at each of them */
+            size_t next = float_run(s, i-1, n);
+            if (next != i-1) {
+                i = next;
+                continue;
+            }
+        }
         size_t k = values[op];
         commands[op]++;
-        memcpy(v, s + 4 * i, 4 * k);
+        command_words(v, s + 4 * i, k);
         i += k;
         if (op == C_UNIFORM) {   /* where, what, how many; the numbers */
             size_t each = numbers_of(v[1].u);
@@ -581,12 +776,24 @@ static int run(context_t *c, const char *s, size_t n)
                 fail(c, GL_INVALID_VALUE);
                 break;
             }
-            memcpy(v + 3, s + 4 * i, 4 * each * v[2].u);
+            command_words(v + 3, s + 4 * i, each * v[2].u);
             i += each * v[2].u;
-            uniform(c, v[0].i, v[1].i, v[2].i, v + 3);
-            continue;
+            k += each * v[2].u;
         }
-        one(c, (int)op, v);
+        if (look) {
+            measure(c, (int)op, v, k);
+            t = cz_time_us(), busy = cz_v3d_busy_us();
+        }
+        if (op == C_UNIFORM)
+            uniform(c, v[0].i, v[1].i, v[2].i, v + 3);
+        else
+            one(c, (int)op, v);
+        if (look) {
+            const u64 ran = cz_v3d_busy_us() - busy;
+            M.us[op] += cz_time_us() - t;
+            M.gpu[op] += ran;
+            M.passes[op] += ran != 0;
+        }
         if ((op == C_DRAW || op == C_ELEMENTS || op == C_DRAW_ALL || op == C_ELEMENTS_ALL || op == C_COPY || op == C_COPY_PART || op == C_COMPILE || op == C_LINK || op == C_MIPMAP) && web_js_poll())
             break;
     }
@@ -736,6 +943,7 @@ static void data_once(context_t *c, int kind, bool given, const char *s, size_t 
 
 static void data(context_t *c, int kind, bool given, const char *s, size_t n, const i32 *v)
 {
+    if (kind == DATA_BUFFER || kind == DATA_BUFFER_PART) M.uploads++, M.bytes += (u32)n;
     fine(c);
     do data_once(c, kind, given, s, n, v); while (more_memory(c));
 }
@@ -1134,23 +1342,51 @@ static void fit(const context_t *c, u32 *to, u32 *px)
 }
 
 /* The page wants colours multiplied with alpha, and none above it. */
-static void tame(const context_t *c, u32 *px)
+void web_gl_tame(u32 *px, int n, bool straight)
 {
-    for (int x = 0; x < c->w; x++) {
+    for (int x = 0; x < n; x++) {
         u32 p = px[x], a = p >> 24;
         if (a == 255)
             continue;
         u32 r = p & 255, g = p >> 8 & 255, b = p >> 16 & 255;
-        if (c->straight)
+        if (straight)
             r = (r * a + 127) / 255, g = (g * a + 127) / 255, b = (b * a + 127) / 255;
         px[x] = a << 24 | CZ_MIN(b, a) << 16 | CZ_MIN(g, a) << 8 | CZ_MIN(r, a);
     }
 }
 
-/* The end of a turn: what has been drawn becomes the picture of the canvas. */
-static void show(context_t *c, i32 node)
+#include "gl_present.h"
+
+/* The page can also write a canvas outside its WebGL context. */
+void web_gl_canvas_changed(void)
 {
-    end_frame(c);
+    G.presented = NULL;
+}
+
+/* The existing page buffer is also the reference for the previous PUT.
+ * Compare before overwriting and keep unchanged rows outside the upload.
+ * An identical frame still sends one row to preserve canvas notification. */
+static void changed_rows(context_t *c, const u16 *from, int *top, int *rows)
+{
+    u32 line[TARGET];
+    int first = c->h, last = 0;
+    size_t bytes = (size_t)c->page_w * 4;
+    for (int y = 0; y < c->h; ++y) {
+        u32 *row = c->rgba + (size_t)y * c->page_w;
+        web_gl_present565(line, from + (size_t)y * c->w, c->w, c->page_w, 1);
+        if (!memcmp(row, line, bytes)) continue;
+        memcpy(row, line, bytes);
+        if (first == c->h) first = y;
+        last = y;
+    }
+    *top = first == c->h ? 0 : first;
+    *rows = last - *top + 1;
+}
+
+/* The end of a turn: what has been drawn becomes the picture of the canvas. */
+static void show(context_t *c, i32 node, bool presenting)
+{
+    end_frame(c, presenting);
     fine(c);                     /* for the log, if the page does not ask */
     if (!c->drawn)
         return;
@@ -1161,27 +1397,68 @@ static void show(context_t *c, i32 node)
         return;
     u64 t = cz_time_us();
     web_prof_at(WEB_AT_COPY);
-    for (int y = 0; y < c->h; y++) {
-        u32 px[TARGET + 1];
-        if (from4) {
+    c->node = node;
+    if (web_layer_show(&(web_gl_picture_t){ node, c->w, c->h, c->page_w, c->straight, from, (const u32 *)(const void *)from4 })) {
+        G.presented = NULL;      /* the page gets the layer's last picture later, not from c->rgba */
+        c->shown = true;
+        c->show_us += cz_time_us() - t;
+        web_prof_at(WEB_AT_SHOWN);
+        return;
+    }
+    int top = 0, rows = c->h;
+    if (from && G.presented == c && G.presented_node == node) {
+        changed_rows(c, from, &top, &rows);
+    } else if (from) {
+        web_gl_present565(c->rgba, from, c->w, c->page_w, c->h);
+    } else {
+        for (int y = 0; y < c->h; ++y) {
+            u32 px[TARGET + 1];
             memcpy(px, from4 + (size_t)y * (size_t)c->w * 4, (size_t)c->w * 4);
-            tame(c, px);
-        } else {
-            u16 line[TARGET];    /* the target is not in the cache: pixel by pixel it takes several times as long */
-            memcpy(line, from + (size_t)y * (size_t)c->w, (size_t)c->w * 2);
-            for (int x = 0; x < c->w; x++) {
-                u32 p = line[x], r = p >> 11, g = p >> 5 & 63, b = p & 31;
-                px[x] = 0xff000000u | (b << 3 | b >> 2) << 16 | (g << 2 | g >> 4) << 8 | (r << 3 | r >> 2);
-            }
+            web_gl_tame(px, c->w, c->straight);
+            fit(c, c->rgba + (size_t)y * (size_t)c->page_w, px);
         }
-        fit(c, c->rgba + (size_t)y * (size_t)c->page_w, px);
     }
     char at[64];
-    int l = snprintf(at, sizeof at, "%d %d 0 0 %d %d 0 0", c->page_w, c->h, c->page_w, c->h);
+    int l = snprintf(at, sizeof at, "%d %d 0 0 %d %d 0 %d", c->page_w, rows, c->page_w, rows, top);
     web_reply_t out;
     web_prof_at(WEB_AT_PUT);
-    web_js_host(WEB_DOM_PUT, (i32[]){node, 1, 0}, (const char *)c->rgba, (size_t)c->page_w * (size_t)c->h * 4, at, (size_t)l, &out);
+    c->put = true;
+    G.putting = true;
+    web_js_host(WEB_DOM_PUT, (i32[]){node, 1, 0}, (const char *)(c->rgba + (size_t)top * (size_t)c->page_w),
+                (size_t)c->page_w * (size_t)rows * 4, at, (size_t)l, &out);
+    G.putting = false;
+    G.presented = from && out.number == 1 ? c : NULL;
+    G.presented_node = node;
     c->show_us += cz_time_us() - t;
+}
+
+bool web_gl_putting(void) { return G.putting; }
+
+static const context_t *only(void)
+{
+    const context_t *c = NULL;
+    for (int i = 0; i < CONTEXTS; i++)
+        if (G.c[i].gl) {
+            if (c)
+                return NULL;
+            c = &G.c[i];
+        }
+    return c && c->put ? c : NULL;
+}
+
+bool web_gl_last(web_gl_picture_t *p)
+{
+    const context_t *c = only();
+    if (c)
+        *p = (web_gl_picture_t){ c->node, c->w, c->h, c->page_w, c->straight, c->alpha ? NULL : (const u16 *)c->rgba, c->alpha ? c->rgba : NULL };
+    return c != NULL;
+}
+
+void web_gl_kept(u32 *to)
+{
+    const context_t *c = only();
+    if (c)
+        memcpy(to, c->rgba, (size_t)c->page_w * (size_t)c->h * 4);
 }
 
 /* ---- contexts ---- */
@@ -1195,9 +1472,14 @@ static int start(const i32 *a, const char *s, size_t sn)
     while (i < CONTEXTS && G.c[i].gl)
         i++;
     if (a[0] == 0)               /* could there be one? */
-        return i < CONTEXTS ? 0 : -1;
+        return i == CONTEXTS ? -1 : ((a[2] & 16) && !cz_is_emulated() ? 1 : 0);
     if (i == CONTEXTS || a[0] < 0 || a[1] <= 0 || a[0] > TARGET || a[1] > TARGET || more[0] <= 0 || more[1] <= 0)
         return -1;
+    if (!G.gpu.on && !cz_is_emulated() && web_prof_begin()) {
+        G.gpu.on = true;
+        G.gpu.busy0 = cz_v3d_busy_us();
+        cz_v3d_perf_enable(true);
+    }
     context_t *c = &G.c[i];
     memset(c, 0, sizeof *c);
     c->page_w = a[0];
@@ -1205,7 +1487,7 @@ static int start(const i32 *a, const char *s, size_t sn)
     c->w = (a[0] + WIDE - 1) / WIDE * WIDE, c->h = a[1];
     c->es = (a[2] & 8) != 0;
     c->keep = a[2] & 1, c->alpha = a[2] & 2, c->straight = a[2] & 4;
-    c->gl = !c->rgba ? NULL : c->alpha ? cz_gl_create_rgba(c->w, c->h) : cz_gl_create(c->w, c->h);
+    c->gl = !c->rgba ? NULL : c->alpha ? cz_gl_create_rgba(c->w, c->h) : cz_gl_create_cached(c->w, c->h);
     if (!c->gl) {
         cz_free(c->rgba);
         c->rgba = NULL;
@@ -1222,6 +1504,9 @@ static int start(const i32 *a, const char *s, size_t sn)
     c->stencil_mask = ~0u;
     c->align = 4;
     /* The C API starts as a desktop GL for sketches. */
+    c->antialias = (a[2] & 16) && !c->keep && !cz_is_emulated();
+    if (c->antialias)
+        glEnable(GL_MULTISAMPLE);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
     glDepthFunc(GL_LESS);
@@ -1232,10 +1517,11 @@ static int start(const i32 *a, const char *s, size_t sn)
 /* The canvas has another size: a target for it, empty.  False: the old one stays, and is stretched. */
 static bool resize(context_t *c, const i32 *v)
 {
+    web_gl_canvas_changed();
     c->cw = CZ_MAX(1, v[0]), c->ch = CZ_MAX(1, v[1]);
     int w = (v[2] + WIDE - 1) / WIDE * WIDE;
     bool other = v[2] > 0 && v[3] > 0 && v[2] <= TARGET && v[3] <= TARGET;
-    end_frame(c);
+    end_frame(c, false);
     if (other) {
         u32 *rgba = cz_malloc((size_t)v[2] * (size_t)v[3] * 4);
         other = rgba && !cz_gl_resize(c->gl, w, v[3]);
@@ -1243,6 +1529,7 @@ static bool resize(context_t *c, const i32 *v)
             cz_free(c->rgba);
             c->rgba = rgba;
             c->page_w = v[2], c->w = w, c->h = v[3];
+            c->put = false;
         } else
             cz_free(rgba);
     }
@@ -1316,7 +1603,7 @@ void web_gl_call(i32 op, const i32 *a, const char *s, size_t sn, const char *t, 
             web_prof_at(WEB_AT_GL_END);
             return;
         }
-        show(c, a[1]);
+        show(c, a[1], a[2] == 0);    /* -1 takes a snapshot mid-turn */
         web_prof_at(WEB_AT_GL_END);
         return;
     }
@@ -1334,11 +1621,12 @@ void web_gl_shown(void)
 void web_gl_end(void)
 {
     if (web_prof_begin()) say_commands();
+    gpu_say();
     for (int i = 0; i < CONTEXTS; i++) {
         context_t *c = &G.c[i];
         if (!c->gl)
             continue;
-        end_frame(c);
+        end_frame(c, false);
         if (c->frames)
             CZ_LOGI("web", "webgl: %dx%d for %dx%d, %u frames, %u draws, %u triangles; a frame: %u us of GL, %u us to the page",
                     c->w, c->h, c->cw, c->ch, (unsigned)c->frames, (unsigned)c->draws, (unsigned)c->triangles,

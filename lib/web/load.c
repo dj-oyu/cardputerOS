@@ -469,6 +469,7 @@ int web_load_near(const char *url, const char *from)
     return 0;
 }
 
+bool web_load_waits(void) { return L.ntold != 0; }
 bool web_load_told(i32 *ev)
 {
     while (L.ntold) {

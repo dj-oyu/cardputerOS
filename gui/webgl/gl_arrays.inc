@@ -41,6 +41,7 @@ static void arrays_destroy(cz_gl_ctx_t *c)
 #ifndef CZ_USER_LIB
     cz_free(c->runs);
     cz_free(c->batch_indices);
+    if (!c->lost) cz_free(c->batch_packed);
     if (!c->lost) cz_free(c->compact);
 #endif
     for (unsigned i = 0; i < ARR_BUFFERS; ++i)
@@ -214,7 +215,13 @@ void glGenBuffers(int n, u32 *buffers)
 
 void glBindBuffer(int target, u32 name)
 {
-    if (!outside()) return;
+    /* The array binding only feeds the next pointer setter. Element
+     * indices are already copied, so rebinding cannot change a draw. */
+#ifndef CZ_USER_LIB
+    if ((target != GL_ARRAY_BUFFER && target != GL_ELEMENT_ARRAY_BUFFER) ||
+        !pending_vbo(g_ctx))
+#endif
+        if (!outside()) return;
     gl_buffer_t **binding = arrays_binding(target);
     if (!binding) return;
     gl_buffer_t *b = name ? arrays_find(name) : NULL;
@@ -481,7 +488,10 @@ void glDisableClientState(int array) { arrays_client(array, false); }
 
 static void arrays_enable_attrib(u32 index, bool enabled)
 {
-    if (!outside()) return;
+#ifndef CZ_USER_LIB
+    if (!pending_vbo(g_ctx) || !pack_pending(g_ctx))
+#endif
+        if (!outside()) return;
     if (index >= ARR_ATTRIBUTES) { gl_error(GL_INVALID_VALUE); return; }
     gl_arrays_t *a = &g_ctx->arrays;
     a->stream.buffer = NULL;
@@ -768,6 +778,7 @@ static bool append_indices(cz_gl_ctx_t *c, unsigned first, unsigned count,
                            const u8 *indices, size_t width)
 {
     if (c->batch_count >= c->vert_max || count > c->vert_max - c->batch_count) return false;
+    if (c->packed_words) return pack_append(c, first, count, indices, width);
     /* stage_inputs can fetch declared inputs even if optimized away.
      * Do not defer any client array past the call that supplied it. */
     if (!c->batch_indexed) {

@@ -18,7 +18,7 @@ priv fn save_call(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, arg: Ve
     if arg[3] == 0 || arg[3] > MAX_ROWS { answer(REFUSED, ""); return }
     show_boards(mut p)
     let clip = base.Rect { x: arg[1].to_f32() / scr.scale, y: arg[2].to_f32() / scr.scale, w: scr.w / scr.scale, h: arg[3].to_f32() / scr.scale }
-    let bm = paint_part(mut p, mut db, clip, scr)
+    let bm = paint_part(mut p, mut db, clip, Screen { w: scr.w, h: scr.h, scale: scr.scale, dots: 1.0 })
     match try paint.jpeg_encode(move bm, QUALITY) {
         .Ok(file) => answer_bytes(px(p.tree.page.h + p.dock, scr), file)
         .Err(_) => answer(REFUSED, "")
@@ -30,7 +30,7 @@ priv fn paint_part(mut p: Page, mut db: fonts.FontDb, clip: base.Rect, s: Screen
     let cache = paint.Cache.new()
     cache.shown = std.mem.replace(mut p.shown, Map.new())
     cache.shown_pixels = p.shown_pixels
-    let bm = paint.render_with(mut cache, p.tree, p.doc, p.styles, mut db, p.images, paint.Options { clip, scale: s.scale })
+    let bm = paint.render_with(mut cache, p.tree, p.doc, p.styles, mut db, p.images, paint.Options { clip, scale: s.scale * s.dots })
     p.shown = std.mem.replace(mut cache.shown, Map.new())
     p.shown_pixels = cache.shown_pixels
     move bm

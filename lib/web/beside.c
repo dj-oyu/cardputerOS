@@ -75,6 +75,7 @@ bool web_side_post(i32 op, const i32 *a, const char *s, size_t sn, const char *t
     return side_post(B.q, op, a, s, sn, t, tn);
 }
 
+void web_side_kick(void) { side_kick(B.q); }
 void web_side_call(void (*fn)(void *), void *arg) { side_call(B.q, fn, arg); }
 
 /* At home there is nobody to wait for and nothing in the queue (web_side_run() empties it first): what the scripts want is

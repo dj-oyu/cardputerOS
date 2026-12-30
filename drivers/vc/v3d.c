@@ -144,9 +144,12 @@
 #define VC4_PIXEL_BGR565_DITHERED     1u     /* payload bits 8..9           */
 #define VC4_PIXEL_BGR565              2u     /* not dithered                */
 
-/* Tile geometry: 64x64 tiles over at most 320x170 -> 5x3 = 15 tiles. */
+/* Linked draws cover up to 512x512. Four samples halve each tile axis.
+ * At this size only the single-pass resolve can use the 32x32 grid:
+ * no loads or Z spill, just coordinates, branch and resolved store. */
 #define V3D_TILE_PX       64
-#define V3D_MAX_TILES     64
+#define V3D_MAX_TILES     (16u * 16u)
+_Static_assert(38u + V3D_MAX_TILES * (3u + 5u + 1u) <= 4096u, "MSAA resolve RCL");
 #define PK_LOAD_GENERAL    29u
 #define V3D_TSDA_BYTES    48u    /* Linux vc4_validate.c: 48 B per tile      */
 #define V3D_TILE_ENTRY_BYTES 32u /* 32 B per entry; branch target = base + i*32 */
@@ -517,7 +520,9 @@ static int v3d_ensure_memory(void)
     g_shader_rec = cz_dma_alloc(256, 16);
     g_verts = cz_dma_alloc((size_t)g_verts_cap * sizeof(cz_v3d_gl_vertex_t), 32);
     g_gl_recs = cz_dma_alloc(CZ_V3D_GL_MAX_DRAWS * V3D_GL_REC_BYTES, 16);
-    g_gl_unif = cz_dma_alloc(CZ_V3D_GL_MAX_DRAWS * V3D_GL_UNIF_WORDS * sizeof(u32), 16);
+    _Static_assert(CZ_V3D_GL_MAX_DRAWS * V3D_GL_UNIF_WORDS <= CZ_V3D_LINKED_FIFO_WORDS,
+                   "fixed function uniform streams");
+    g_gl_unif = cz_dma_alloc(CZ_V3D_LINKED_FIFO_WORDS * sizeof(u32), 16);
     bool codes = true;
     for (u32 k = 0; k < V3D_GL_CODES; k++)
         codes &= (g_gl_code[k] = cz_dma_alloc(V3D_VS_MAX_WORDS * sizeof(u64), 64)) != NULL;
@@ -980,9 +985,24 @@ static int linked_stage(const cz_v3d_linked_draw_t *d, const sl_native_code_t *s
     return 0;
 }
 
+/* Shared clip-space vertices leave only the viewport in the two vertex
+ * FIFOs. The fragment stage may still take a contiguous uniform slice.
+ * All other token streams require the full resolver for each range. */
+static bool linked_simple_fifos(const sl_native_t *p)
+{
+    if (p->vs.count != 2 || p->cs.count != 2 ||
+        p->vs.input[0] != SL_NATIVE_WIDTH || p->vs.input[1] != SL_NATIVE_HEIGHT ||
+        p->cs.input[0] != SL_NATIVE_WIDTH || p->cs.input[1] != SL_NATIVE_HEIGHT ||
+        !p->fs.count || p->fs.count > 64 || p->fs.input[0] > 64 - p->fs.count)
+        return false;
+    for (unsigned i = 1; i < p->fs.count; ++i)
+        if (p->fs.input[i] != p->fs.input[0] + i) return false;
+    return true;
+}
+
 static int linked_record(const cz_v3d_linked_draw_t *d)
 {
-    _Static_assert(3 * SL_NATIVE_INPUTS <= CZ_V3D_GL_MAX_DRAWS * V3D_GL_UNIF_WORDS,
+    _Static_assert(3 * SL_NATIVE_INPUTS <= CZ_V3D_LINKED_FIFO_WORDS,
                    "linked uniform streams");
     _Static_assert(CZ_V3D_LINKED_MAX_RANGES <= CZ_V3D_GL_MAX_DRAWS, "shader records");
     g_gl_draws = 0;
@@ -1018,6 +1038,28 @@ static int linked_record(const cz_v3d_linked_draw_t *d)
         if (!rc) rc = linked_stage(&draw, &p->cs, 1, 24, r, fifo + vs);
         if (!rc) rc = linked_stage(&draw, &p->fs, 2, 0, r, fifo + vs + cs);
         if (rc) return rc;
+        /* The first range validated all three stages, adapted the FS tail
+         * and cleaned the code. Patch FIFO addresses in cached memory so
+         * subsequent records never read back from the uncached DMA pool. */
+        if (!i && n > 1 && linked_simple_fifos(p)) {
+            u32 record[V3D_GL_REC_BYTES / sizeof(u32)];
+            memcpy(record, g_gl_recs, sizeof(record));
+            u32 width = v3d_f32_bits((float)(d->vp_w ? d->vp_w : d->width));
+            u32 height = v3d_f32_bits((float)(d->vp_h ? d->vp_h : d->height));
+            for (unsigned j = 1; j < n; ++j) {
+                const u32 *values = d->ranges[j].fragment_uniforms;
+                if (!values) return -CZ_EINVAL;
+                u32 *u = g_gl_unif + j * g_gl_stride;
+                u[0] = u[vs] = width;
+                u[1] = u[vs+1] = height;
+                memcpy(u + vs + cs, values + p->fs.input[0], p->fs.count * sizeof(u32));
+                record[20/4] = V3D_BUS(u);
+                record[32/4] = V3D_BUS(u + vs);
+                record[8/4] = V3D_BUS(u + vs + cs);
+                memcpy(g_gl_recs + j * V3D_GL_REC_BYTES, record, sizeof(record));
+            }
+            break;
+        }
     }
     unsigned vertices = d->indices ? d->vertex_count : d->count;
     if (v3d_cached(d->vertices))
@@ -1381,6 +1423,26 @@ static void v3d_bcl_gl_draws(v3d_cl_t *cl, const cz_v3d_frame_t *f,
          * particular do not restart binning, clear tiles or reset depth. */
         unsigned n = linked ? linked->range_count : 0;
         unsigned first = d->first;
+        if (n && !linked->indices) {
+            /* These two packets have no reserved bytes. Emit every field
+             * once, without first clearing the payload or reading the one
+             * known attribute selector back from the DMA record. */
+            enum { PAIR_BYTES = 5 + 10 };
+            if (!cl_space(cl, n * PAIR_BYTES)) return;
+            u8 *dst = cl->p + cl->pos;
+            for (unsigned j = 0; j < n; ++j, dst += PAIR_BYTES) {
+                unsigned count = linked->ranges[j].count;
+                dst[0] = PK_SHADER_STATE_GL;
+                cl_p32(dst, 1, V3D_BUS(g_gl_recs + (i+j) * V3D_GL_REC_BYTES) | 1u);
+                dst[5] = PK_ARRAY_PRIM;
+                dst[6] = (u8)d->mode;
+                cl_p32(dst, 7, count);
+                cl_p32(dst, 11, first);
+                first += count;
+            }
+            cl->pos += n * PAIR_BYTES;
+            continue;
+        }
         for (unsigned j = 0; j < (n ? n : 1); ++j) {
             unsigned count = n ? linked->ranges[j].count : d->count;
             u8 *sh = cl_pkt(cl, PK_SHADER_STATE_GL, 4);
@@ -1950,7 +2012,7 @@ static int submit_internal(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out,
         return -CZ_EINVAL;
     }
     if (f->w <= 0 || f->h <= 0 || (!g_target && !f->out_rgb565) ||
-        (f->msaa4 && ((f->draws && !linked) || g_target || f->w > CZ_LCD_WIDTH || f->h > CZ_LCD_HEIGHT)) ||
+        (f->msaa4 && (g_target || (!linked && (f->draws || f->w > CZ_LCD_WIDTH || f->h > CZ_LCD_HEIGHT)))) ||
         (g_target ? (f->w > CZ_LCD_WIDTH || f->h > (int)CZ_V3D_TARGET_MAX_H)
                   : (f->w > 512 || f->h > 512)))
         return -CZ_EINVAL;
@@ -2965,8 +3027,8 @@ int cz_v3d_submit_linked(const cz_v3d_linked_draw_t *d)
     const cz_v3d_batch_t *t = d->texture;
     if (d->depth_func > 8 || d->stencil_words > 3 || d->sample_index > 4 ||
         (d->stencil_words && !d->reload_depth) ||
-        (d->msaa4 && (d->sample_index || d->rgba || d->retain || d->source_over || d->depth_out ||
-                      d->width > CZ_LCD_WIDTH || d->height > CZ_LCD_HEIGHT))) return -CZ_EINVAL;
+        (d->msaa4 && (d->sample_index || d->retain || d->source_over || d->depth_out ||
+                      d->reload_depth || d->stencil_words))) return -CZ_EINVAL;
     if (d->faces > 3 || (d->reload_depth && (!d->depth || !d->depth_out || !d->packed_depth)))
         return -CZ_EINVAL;
     if ((d->vp_x || d->vp_y || d->vp_w || d->vp_h) &&

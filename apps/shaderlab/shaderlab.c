@@ -95,7 +95,10 @@ static bool handle_key(int code)
 static void shaderlab_main(void *arg)
 {
     void *mem = cz_malloc(lab_size());
-    if (!mem) {
+    u16 *pixels = cz_malloc(LAB_W * LAB_H * sizeof(u16));   /* a desktop window has another scale */
+    if (!mem || !pixels) {
+        cz_free(mem);
+        cz_free(pixels);
         cz_ui_message("Shader Lab", "Not enough memory");
         return;
     }
@@ -116,10 +119,9 @@ static void shaderlab_main(void *arg)
             if (dt > 0)
                 fps10 += (10000000 / dt - fps10) / 8;
         }
-        const cz_rect_t area = cz_rect_xywh(0, CZ_UI_APP_Y, LAB_W, LAB_H);
         lab_stats_t st;
-        const int us = render(lab, &ui.scene, ui.cores, cz_gfx()->fb + CZ_UI_APP_Y * CZ_LCD_WIDTH, &st);
-        cz_gfx_invalidate(&area);
+        const int us = render(lab, &ui.scene, ui.cores, pixels, &st);
+        cz_gfx_blit(0, CZ_UI_APP_Y, LAB_W, LAB_H, pixels);
         if (ui.hud)
             draw_hud(us < 0 ? 0 : us, fps10);
         cz_gfx_present();
@@ -136,6 +138,7 @@ static void shaderlab_main(void *arg)
         if (wait < 0)
             last = cz_time_us();
     }
+    cz_free(pixels);
     cz_free(mem);
 }
 CZ_APP(shaderlab, .title = "Shader Lab", .main = shaderlab_main, .glyph = 'S', .color = CZ_RGB(230, 90, 60),

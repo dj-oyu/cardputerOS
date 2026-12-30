@@ -45,6 +45,8 @@ struct cz_gl_ctx {
     u32 pending_rgb; /* packed opaque attribute 1, zero when current[] is up to date */
     struct uniform_runs *runs;
     bool batch_indexed;
+    float *batch_packed;
+    unsigned packed_words, packed_capacity;
     u32 *batch_indices; /* private normalized indices for gathered VBO draws */
 #endif
 #endif

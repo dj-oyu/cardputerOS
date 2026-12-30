@@ -79,6 +79,8 @@ priv struct Board {
     tainted: bool = false
     /// The page has not got the picture yet.
     fresh: bool = true
+    /// DOM_LAYER: 1 black, 2 white, 3 nothing instead of it.
+    mask: u32 = 0
 }
 
 priv fn board_at(p: Page, n: base.NodeId) -> Option<u64> {
@@ -564,11 +566,21 @@ priv fn draw_all(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, mut b: B
 }
 
 /// Gives the page the pixels of those that changed.
+/// All black (1), white (2), or nothing (3).
+priv fn plain_picture(w: u32, h: u32, how: u32) -> raster.Bitmap {
+    let px: Vec<u8> = std.Vec.filled(w.to_u64() * h.to_u64() * 4, if how == 2 { 255 } else { 0 })
+    if how == 1 {
+        let i: u64 = 3
+        while i < px.len() { px[i] = 255; i += 4 }
+    }
+    raster.Bitmap { w, h, px: move px }
+}
+
 priv fn show_boards(mut p: Page) {
     for b in mut p.boards {
         if !b.fresh || !p.doc.is_inclusive_ancestor(p.doc.root, b.node) { continue }
         b.fresh = false
-        let pic = paint.Picture.Pixels(surface_picture(b.to))
+        let pic = paint.Picture.Pixels(if b.mask == 0 { surface_picture(b.to) } else { plain_picture(b.to.c.w, b.to.c.h, b.mask) })
         if p.images.by_node.lookup(b.node.ix) is .Some(ix) { let _ = p.shown.remove(ix); p.images.items[ix] = move pic } else { let _ = p.images.add_node(b.node, move pic) }
     }
 }
@@ -616,6 +628,24 @@ priv fn canvas_call(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, arg: 
         if p.doc.is_inclusive_ancestor(p.doc.root, n) { p.new_sizes = true }
         let w = shown.w; let h = shown.h
         answer(1, "$w $h")
+        return true
+    }
+    if op == DOM_LAYER {
+        if arg[2] == 4 {
+            let _ = freshen(mut p, mut db, mut have_cjk, scr)
+            let at = if n.ix.to_u64() < p.tree.of_node.len() { p.tree.of_node[n.ix] } else { layout.NONE }
+            if at == layout.NONE { answer(0, ""); return true }
+            let r = p.tree.page_rect(at)
+            let b = p.tree.boxes[at].border
+            let e = p.tree.boxes[at].padding
+            let x = r.x + b.l + e.l; let y = r.y + b.t + e.t
+            let w = r.w - b.l - b.r - e.l - e.r; let h = r.h - b.t - b.b - e.t - e.b
+            answer(1, "$x $y $w $h")
+        } else if board_at(p, n) is .Some(i) {
+            p.boards[i].mask = arg[2]
+            p.boards[i].fresh = true
+            answer(1, "")
+        } else { answer(0, "") }
         return true
     }
     if op < DOM_PAINT || op > DOM_PUT { return false }

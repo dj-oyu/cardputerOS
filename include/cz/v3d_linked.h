@@ -78,7 +78,9 @@ typedef struct {
     unsigned count;
 } cz_v3d_linked_range_t;
 
-enum { CZ_V3D_LINKED_MAX_RANGES = 512 };
+/* Shared with the fixed function records. Reserve 128 words per range
+ * on average for the two matrix streams and fragment uniforms. */
+enum { CZ_V3D_LINKED_MAX_RANGES = 1024, CZ_V3D_LINKED_FIFO_WORDS = 128 * 1024 };
 
 static inline unsigned cz_v3d_linked_stage_stride(const sl_native_code_t *s)
 {
@@ -92,7 +94,7 @@ static inline unsigned cz_v3d_linked_range_limit(const sl_native_t *p)
         p->fs.count > SL_NATIVE_INPUTS) return 0;
     unsigned words = cz_v3d_linked_stage_stride(&p->cs) + cz_v3d_linked_stage_stride(&p->vs)
                    + cz_v3d_linked_stage_stride(&p->fs);
-    unsigned capacity = CZ_V3D_GL_MAX_DRAWS * (CZ_V3D_GL_UNIF_BYTES / 4u) / words;
+    unsigned capacity = CZ_V3D_LINKED_FIFO_WORDS / words;
     return capacity < CZ_V3D_LINKED_MAX_RANGES ? capacity : CZ_V3D_LINKED_MAX_RANGES;
 }
 

@@ -6,6 +6,8 @@ extern int cz__gl_elf_submit(u32 *, const char *, const cz_v3d_linked_draw_t *, 
 #else
 #include "gl_project.inc"
 #include "gl_project_guard.inc"
+#include <cz/smp.h>
+#include "gl_project_jobs.inc"
 /* CPU-readable and GPU-readable indices, charged to the owning context.
  * Cache entries are hints. Never assume a client kept memory unchanged
  * between calls, even when both pointer and index are identical. */
@@ -25,6 +27,7 @@ struct layer_compact {
     layer_projection projection;
     unsigned epoch;
     bool matched, valid;
+    struct project_queue *jobs;
     unsigned limit;
     u16 indices[];
 };
@@ -280,9 +283,7 @@ static inline struct projected_ref projected_at(struct layer_compact *p, const u
     return slot->ref;
 }
 
-static inline bool project_triangle(cz_gl_ctx_t *c, struct layer_compact *p,
-                                    const u8 *src, const u8 *indices, bool exact,
-                                    struct projected_ref v[3])
+static inline void projection_update(cz_gl_ctx_t *c, struct layer_compact *p)
 {
     if (c->projection_dirty) {
         c->projection_dirty = false;
@@ -294,6 +295,13 @@ static inline bool project_triangle(cz_gl_ctx_t *c, struct layer_compact *p,
         p->projection.cx = c->w / 2;
         p->projection.cy = c->h / 2;
     }
+}
+
+static inline bool project_triangle(cz_gl_ctx_t *c, struct layer_compact *p,
+                                    const u8 *src, const u8 *indices, bool exact,
+                                    struct projected_ref v[3])
+{
+    projection_update(c, p);
     if (!p->valid) return false;
     v[0] = projected_at(p, src, indices, exact);
     v[1] = projected_at(p, src, indices + 2, exact);
@@ -311,10 +319,45 @@ static inline bool projected_outside(const struct projected_ref v[3])
            (v[0].outside & v[1].outside & v[2].outside);
 }
 
+/* Workers produce private streams. Join only in draw order, translating
+ * local indices into the layer prefix without reading back its vertices. */
+static void project_drain(cz_gl_ctx_t *c)
+{
+    struct layer_compact *p = c->compact;
+    struct project_queue *q = p->jobs;
+    if (!q || !q->count) return;
+    q->first_stream = c->layer_stream + p->vertices*LAYER_WORDS;
+    project_run(q);
+    unsigned n = p->vertices, accepted = 0;
+    u16 *out = p->indices + c->batch_count;
+    for (unsigned i = 0; i*q->span < q->count; ++i) {
+        const struct project_block *block = &q->blocks[i];
+        if (!block->count) continue;
+        if (i)
+            memcpy(c->layer_stream + n*LAYER_WORDS, block->stream,
+                   block->vertices * LAYER_WORDS * sizeof(float));
+        unsigned j = 0;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+        for (; j+8 <= block->count; j+=8)
+            vst1q_u16(out+j, vaddq_u16(vld1q_u16(block->indices+j), vdupq_n_u16(n)));
+#endif
+        for (; j < block->count; ++j) out[j] = n + block->indices[j];
+        out += block->count;
+        accepted += block->count / 3;
+        n += block->vertices;
+    }
+    c->native.rejected_triangles += q->count - accepted;
+    c->submitted += q->count - accepted;
+    c->batch_count += 3*accepted;
+    c->batch_calls += accepted;
+    p->vertices = p->base = n;
+    q->count = 0;
+}
+
 /* Once projected, vertex identity depends only on screen XY and RGB.
  * Keep the viewport centre out of the lookup. On a miss, apply the same
  * quarter-subpixel bias as layer_pack before conversion to float. */
-static bool append_projected(cz_gl_ctx_t *c, const u8 *indices)
+static __attribute__((noinline)) bool append_projected_slow(cz_gl_ctx_t *c, const u8 *indices)
 {
     struct layer_compact *p = c->compact;
     if (c->batch_count + 3 > p->limit ||
@@ -329,6 +372,23 @@ static bool append_projected(cz_gl_ctx_t *c, const u8 *indices)
         unsigned last = CZ_MAX(ids[0], CZ_MAX(ids[1], ids[2]));
         src = arrays_address(attr->buffer, attr->pointer, 6, 0, (last + 1u) * 6u);
         if (!src) return false;
+    }
+    if (p->jobs && c->batch_count) {
+        struct project_queue *q = p->jobs;
+        unsigned need = 3*(q->count+1);
+        if (q->count == PROJECT_LIMIT || c->batch_count + need > p->limit ||
+            p->vertices + need > c->layer_capacity) {
+            project_drain(c);
+            if (c->batch_count + 3 > p->limit ||
+                p->vertices + 3 > c->layer_capacity) return false;
+        }
+        if (!q->count)
+            q->room = CZ_MIN(p->limit - c->batch_count, c->layer_capacity - p->vertices) / 3;
+        bool changed = c->projection_dirty;
+        projection_update(c, p);
+        if (p->valid && project_push(q, &p->projection, src, indices, c->arrays.current[1], changed, c->pending_rgb))
+            return true;
+        project_drain(c);
     }
     struct projected_ref v[3];
     if (!project_triangle(c, p, src, indices, true, v)) return false;
@@ -394,6 +454,21 @@ static bool append_projected(cz_gl_ctx_t *c, const u8 *indices)
     c->batch_count += 3;
     ++c->batch_calls;
     return true;
+}
+
+/* A queued prefix already reserved worst-case space for all three
+ * vertices of every remaining face. Do not cross a transform change or
+ * a VBO range check on this path. */
+static bool append_projected(cz_gl_ctx_t *c, const u8 *indices)
+{
+    struct project_queue *q = c->compact->jobs;
+    if (q && q->count && q->count < q->room && !c->projection_dirty &&
+        !c->arrays.attrib[0].buffer) {
+        if (project_push(q, &c->compact->projection,
+                         (const u8 *)c->arrays.attrib[0].pointer, indices,
+                         c->arrays.current[1], false, c->pending_rgb)) return true;
+    }
+    return append_projected_slow(c, indices);
 }
 
 static bool compact_append(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
@@ -464,7 +539,15 @@ static bool compact_reserve(cz_gl_ctx_t *c)
     if (c->compact) return true;
     unsigned limit = c->layer_capacity > LAYER_CAPACITY ? 32768 : 16384;
     for (;;) {
-        c->compact = cz_malloc(sizeof(*c->compact) + limit * sizeof(u16));
+        size_t bytes = sizeof(*c->compact) + limit * sizeof(u16);
+        c->compact = cz_malloc(bytes + sizeof(struct project_queue));
+        if (c->compact) {
+            c->compact->jobs = (struct project_queue *)((u8 *)c->compact + bytes);
+            c->compact->jobs->count = 0;
+        } else {
+            c->compact = cz_malloc(bytes);
+            if (c->compact) c->compact->jobs = NULL;
+        }
         if (c->compact) {
             c->compact->vertices = 0;
             c->compact->limit = limit;
@@ -478,6 +561,7 @@ static bool compact_reserve(cz_gl_ctx_t *c)
 static bool compact_begin(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
 {
     if (!compact_reserve(c)) return false;
+    if (c->compact->jobs) c->compact->jobs->count = 0;
     c->compact->matched = layer_projection_match(c, sg_current());
     if (c->compact->matched) {
         c->projection_dirty = true;
@@ -671,6 +755,7 @@ static bool layer_continue_pixels(cz_gl_ctx_t *c, sg_binary *next)
 
     struct layer_compact *p = c->compact;
     for (unsigned i = 0; i < n; ++i) p->indices[i] = i;
+    if (p->jobs) p->jobs->count = 0;
     p->vertices = p->base = n;
     p->run = 0;
     p->hit[0] = (struct layer_hit){0};

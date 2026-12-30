@@ -17,7 +17,8 @@
  *     screen from +x; text strings are UTF-8.
  *
  * Screen context: cz_shapo_screen() re-targets onto the current cz_gfx
- * frame buffer and clips to the UI clip ∩ limit, and marks everything it
+ * frame buffer (at the scale of a HiDPI window, and on the LCD's copy of it
+ * as well; coordinates stay logical) and clips to the UI clip ∩ limit, and marks everything it
  * paints dirty for cz_gfx_present().  Wrapped contexts draw purely into the
  * caller's memory and touch nothing else. */
 #pragma once
@@ -45,11 +46,16 @@ void cz_shapo_unwrap(cz_shapo_t *s);
 
 /* Synchronous RGB565 raster pass. The callback borrows the surface only
  * until it returns. Write inside clip (absolute, half-open) and do not
- * retarget the context. Stride is in pixels. No intermediate image. */
+ * retarget the context. Stride is in pixels. No intermediate image.
+ * On the screen, pixels and clip are PHYSICAL: `scale` of them per logical
+ * pixel of `area` (1 on the LCD and for wraps). The callback scales what it
+ * draws. It runs once more for the LCD's copy of a desktop window, so it
+ * must not advance any state. */
 typedef struct {
     u16 *pixels;
     int stride;
     cz_rect_t clip;
+    int scale;
 } cz_shapo_surface_t;
 typedef void (*cz_shapo_paint_t)(const cz_shapo_surface_t *, void *);
 bool cz_shapo_raster(cz_shapo_t *s, const cz_rect_t *area, cz_shapo_paint_t paint, void *user);

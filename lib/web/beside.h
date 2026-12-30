@@ -12,6 +12,7 @@ int  web_side_run(int (*entry)(void), bool wanted);
 /* For the scripts, on any core.  post: core 0 does it some time, before the next call; false: call instead.  call: fn(arg)
  * on core 0, on the thread that called web_side_run(). */
 bool web_side_post(i32 op, const i32 *a, const char *s, size_t sn, const char *t, size_t tn);
+void web_side_kick(void);                /* on a worker: core 0 is to look now, not when there is more */
 void web_side_call(void (*fn)(void *), void *arg);
 /* The short way for the scripts at home: true, and they are core 0 until web_side_leave(). */
 bool web_side_enter(void);

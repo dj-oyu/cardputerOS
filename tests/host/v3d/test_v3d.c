@@ -1252,6 +1252,31 @@ static void test_linked_ranges(cz_v3d_linked_draw_t d)
     }
     CHECK(find_pkt(pk, count, 64, at) < 0 && find_pkt(pk, count, 5, at) == at,
           "flush only at the end");
+    /* Shared clip-space stream, viewport-only vertex FIFOs and two
+     * adjacent colour words. The second record needs its own addresses. */
+    static sl_native_t simple;
+    simple = *d.program;
+    simple.vs.count = simple.cs.count = simple.fs.count = 2;
+    simple.vs.input[0] = simple.cs.input[0] = SL_NATIVE_WIDTH;
+    simple.vs.input[1] = simple.cs.input[1] = SL_NATIVE_HEIGHT;
+    simple.fs.input[0] = 0;
+    simple.fs.input[1] = 1;
+    cz_v3d_linked_draw_t shared = d;
+    shared.program = &simple;
+    CHECK(!cz_v3d_submit_linked(&shared), "viewport-only multi-draw");
+    for (unsigned i = 0; i < 2; ++i) {
+        const u8 *rec = cz_v3d_gl_record(i, NULL);
+        const u32 *fifo = cz_v3d_gl_draw_uniforms(i, NULL);
+        CHECK(rec && fifo && u32_to_f32(fifo[0]) == (d.vp_w ? d.vp_w : d.width) &&
+              u32_to_f32(fifo[1]) == (d.vp_h ? d.vp_h : d.height) &&
+              fifo[4] == fifo[0] && fifo[5] == fifo[1] &&
+              fifo[8] == words[i][0] && fifo[9] == words[i][1] &&
+              rd_u32(rec, 20) == CZ_DMA_BUS(fifo) && rd_u32(rec, 32) == CZ_DMA_BUS(fifo+4) &&
+              rd_u32(rec, 8) == CZ_DMA_BUS(fifo+8), "shared-vertex range FIFOs");
+    }
+    ranges[1].fragment_uniforms = NULL;
+    CHECK(cz_v3d_submit_linked(&shared) == -CZ_EINVAL, "missing second colour FIFO");
+    ranges[1].fragment_uniforms = words[1];
     u16 idx[] = {2,1,0, 3,4,5, 5,4,6};
     d.indices = idx;
     d.vertex_count = 7;
@@ -1302,6 +1327,40 @@ static void test_linked_ranges(cz_v3d_linked_draw_t d)
           "full linked batch including BCL beyond 4 KiB");
     ++d.range_count;
     CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "reject excess ranges before array access");
+
+    /* A large linked batch clears and resolves once, with Z in tile memory.
+     * Check both the browser's partial bottom tile and a full 16x16 grid. */
+    static _Alignas(64) u32 surface[512 * 512];
+    d.width = 512;
+    d.out = (u16 *)surface;
+    d.msaa4 = true;
+    d.range_count = 654;
+    d.count = d.range_count * 3;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "reject multisample Z spill");
+    d.depth_out = NULL;
+    for (unsigned rgba = 0; rgba < 2; ++rgba) {
+        d.rgba = rgba;
+        d.height = rgba ? 512 : 255;
+        unsigned rows = (d.height + 31) / 32, tiles = 16 * rows;
+        CHECK(!cz_v3d_submit_linked(&d), "large linked 4x resolve");
+        cl = cz_v3d_bcl_bytes(&n);
+        CHECK(n > 4096 && cl[0] == 112 && cl[13] == 16 && cl[14] == rows && (cl[15] & 1),
+              "4x binning grid");
+        u32 base = rd_u32(cl, 1);
+        CHECK(base - rd_u32(cl, 9) >= tiles * 48 && rd_u32(cl, 5) >= tiles * 32,
+              "tile state and bin capacity");
+        cl = cz_v3d_rcl_bytes(&n);
+        CHECK(n == 37 + 9 * tiles && cl[14] == 113 && rd_u16(cl, 21) == d.height &&
+              (cl[23] & 13) == (rgba ? 5 : 9), "4x resolve surface");
+        for (unsigned i = 0; i < tiles; ++i) {
+            const u8 *t = cl + 35 + i * 9;
+            CHECK(t[0] == 115 && t[1] == i % 16 && t[2] == i / 16 && t[3] == 17 &&
+                  rd_u32(t, 4) == base + i * 32 && t[8] == (i + 1 == tiles ? 25 : 24),
+                  "one resolve per tile, EOF only at the end");
+        }
+    }
+    d.width = 511;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "require padded resolve stride");
 }
 
 static void test_linked_draw(void)

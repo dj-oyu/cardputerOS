@@ -73,7 +73,7 @@ CZ_APP(myapp, .title = "My App", .glyph = 'M', .color = CZ_RGB(40, 160, 255),
 | Hardware apps | `.available = fn` in `CZ_APP(...)`: `bool fn(void)`. When it returns false, the launcher and the fallback menu leave the app out and `app list` marks it "(no hardware)". `app <id>` still starts it, so it should show a notice. `cz_app_listed(app)` combines this with `CZ_APP_F_HIDDEN`. Camera and Level use it for the Cardputer Zero Lite |
 | App flags | `CZ_APP_F_HIDDEN` (not in launcher), `CZ_APP_F_FULLSCREEN` (no status bar), `CZ_APP_F_BACKGROUND_TICK` (ticks while the screen is off), `CZ_APP_F_RAW_HOME` (Fn+K = `CZ_KEY_HOME` with `CZ_MOD_FN` is delivered as a normal key; Fn+Esc and a HOME key without Fn still go home; set by terminal and ssh), `CZ_APP_F_TEXT_INPUT` (the app types text all the time: no arrows without Fn; set by terminal and python) |
 | Arrows without Fn | While the foreground app takes no text, the UI turns F Z X C (no Shift/Ctrl/Alt/Sym/Fn) into Up Left Down Right, `ch` 0; Aa + key gives the letter. Decided at the press, repeats and release follow it. Not for keys of a USB keyboard (`src = CZ_KEY_SRC_EXT`): it has arrows, so its letters stay letters (also in the desktop's root menu). `cz_ui_set_text_input(true)` while an app reads text (returns the previous state; `cz_ui_input()` and the ssh session do it), `cz_ui_nav_keys_active()`. Setting `input.nav_keys` (default 1) |
-| Misc | `cz_ui_set_title`, `cz_ui_set_fullscreen(bool)` (no status bar), `cz_ui_set_window_full(bool)` (the HDMI window over the whole monitor), `cz_ui_set_reflow(bool)`, `cz_ui_should_quit()` (poll it in long loops), `cz_ui_request_redraw()`, `cz_ui_request_tick()` (one `CZ_UI_EV_TICK` to the foreground app: something changed, draw the difference), `cz_ui_inject_key()` |
+| Misc | `cz_ui_set_title`, `cz_ui_set_fullscreen(bool)` (no status bar), `cz_ui_set_window_full(bool)` (the HDMI window over the whole monitor), `cz_ui_set_window_max(bool)` (maximised), `cz_ui_set_reflow(bool)`, `cz_ui_set_lcd_panel(bool)` with `cz_ui_lcd_begin()` / `cz_ui_lcd_end()` (a picture of its own on the LCD beside an HDMI window), `cz_ui_should_quit()` (poll it in long loops), `cz_ui_request_redraw()`, `cz_ui_request_tick()` (one `CZ_UI_EV_TICK` to the foreground app: something changed, draw the difference), `cz_ui_inject_key()` |
 | Theme | `cz_theme()` → bg fg accent dim sel_bg sel_fg bar_bg bar_fg warn panel border ok; `cz_theme_select(CZ_THEME_DARK/CONTRAST)`, `cz_theme_set_accent(i)`, `cz_theme_accent(i)`, `cz_theme_accent_name(i)` |
 
 Widget keys: Up/Down (wrap), PgUp/PgDn and Left/Right page, End, a letter jumps to the next
@@ -230,6 +230,17 @@ window, all at the same time.
   * While an edge is dragged the old picture stays at the top left; the app gets its new size on release.
   * The LCD shows a 320x170 part of the shadow, chosen with `cz_ui_set_lcd_view(x, y)`. The terminal follows its
     cursor; an open dialog moves it to the middle of the window.
+  * `cz_ui_set_window_max(true)` opens such a window maximised, also after plugging in again (the Web app).
+* **A picture over a window** (`cz_ui_set_over()`, `cz_ui_over_frame()`; the Web app's WebGL). A small picture that changes often, and a cover above it, are planes 1 and 2 above the desktop's plane 0; the
+  HVS enlarges the picture, so a frame costs a flush and one mailbox call. Plane 3 is then the mouse cursor. As planes are above all of the desktop, they are only used while nothing else is in front of the picture
+  (menu, another window, a message) and `wm.scale` is a whole number; else, and in QEMU, `draw_over()` composes the same with the CPU (nearest pixels). `over_look()` decides before each frame. The `wm` command says
+  which it is. `cz_ui_over_last()` lets it go together with the app's next present. Hidden with the output, a new size, the end of the window or of the desktop.
+* **A panel on the LCD** (`cz_ui_set_lcd_panel(true)`; the Web app). The window then has no shadow, so nothing is drawn twice, and
+  the LCD does not mirror it. Its 320x170 picture is what the app last drew between `cz_ui_lcd_begin()` and
+  `cz_ui_lcd_end()`; the window manager shows it whenever the window has the focus. `begin` answers false on the LCD
+  alone and with `wm.lcd=0`. Dialogs are on the monitor only. Kernel apps only.
+* **ShapoGFX** (`cz/shapo.h`) draws at the window's own resolution and into the shadow, as `cz_gfx` does. `cz_shapo_raster()` gives its
+  callback physical pixels, with `scale` of them for a logical one, and may call it twice.
   * `cz_ui_message` / `cz_ui_confirm` are centred in the larger screen and follow a resize while open. Menus,
     input boxes and hand-made layouts expect 320x170: turn it off for them.
   * `cz_gfx_save` keeps the screen's size, so clips that reached its edge follow a new size on `cz_gfx_restore`.

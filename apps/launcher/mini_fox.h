@@ -29,8 +29,9 @@ static void fox_sprite(const cz_shapo_surface_t *fb,int id,const float *b,
 {
     const mini_texture_t *tex=&fox_tex[id];
     float a=b[9],s=b[10];
-    int tr[]={0,0,(int)(16*fox_x(b[7]+a*dx-s*dy)),(int)(16*fox_y(b[8]+s*dx+a*dy)),
-              (int)(w*16*fox_scale),(int)(h*16*fox_scale),(int)(4096*a),(int)(4096*s),0};
+    const int k=fb->scale;
+    int tr[]={0,0,(int)(16*k*fox_x(b[7]+a*dx-s*dy)),(int)(16*k*fox_y(b[8]+s*dx+a*dy)),
+              (int)(w*16*k*fox_scale),(int)(h*16*k*fox_scale),(int)(4096*a),(int)(4096*s),0};
     cz_rect_t c=fb->clip;
     cz_sprite_project(fb->pixels,fb->stride,c.x0,c.y0,c.x1,c.y1,
                       pixels+tex->offset,tex->w,tex->h,tr,0);
@@ -49,7 +50,7 @@ static void fox_layers(const cz_shapo_surface_t *fb,void *user)
     const float *paw=p->bones[5];
     if(p->lift>0) {
         cz_shapo_surface_t behind=*fb;
-        behind.clip.y1=CZ_MIN(behind.clip.y1,121);
+        behind.clip.y1=CZ_MIN(behind.clip.y1,121*fb->scale);
         if(behind.clip.y0<behind.clip.y1)
             fox_sprite(&behind,FOX_ARM,paw,0,(120-paw[8])*.5f,14,128-(int)paw[8]);
     }

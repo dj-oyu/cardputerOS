@@ -216,6 +216,11 @@ Many large sites use more of a browser than there is: they are shown, but their 
 | **R** | load the page again, asking the server whether what is kept still holds |
 | **Esc** | in a field: leave it; stop loading; else the page before, and from the first page out of the app |
 
+With an HDMI monitor the page is shown there only, in a maximised window with room for a page of 960x479 pixels at 1080p instead of 320x147, so sites lay themselves out as on a computer.
+The built-in screen shows the title and address of the page, the chosen link, what is being loaded, how far down you are, and the keys. Make the window smaller (Alt + Enter), or unplug the monitor, and the page fits itself to the new size without being loaded again.
+If drawing is too slow: `cfg set web.sharp 0` draws at half the resolution (from the next start of the app).
+Animations with WebGL are drawn small (512 pixels at most) and enlarged by the display's hardware; `cfg set web.layers 0` puts them into the page as before.
+
 A blue bar under a box or at the lower edge of the screen shows that there is more beside it. **L** moves the box of which most is in sight (or that with the chosen link) until its end, and then the page;
 **J** goes the same way back. The horizontal wheel of a mouse does the same. A link or field you choose comes into sight by itself. Where a page itself hides what is beside the screen, there is nothing to move to.
 
@@ -225,7 +230,7 @@ Notices and bars that a page fixes to the lower edge of the screen are at the en
 While you type, all letters go to the field. Ctrl+J turns the Japanese input method on, if the kernel has it. A list opens with Enter; Up/Down change it directly.
 Before a password goes out unencrypted, and before a form is sent a second time (R, Esc), the app asks. Files cannot be sent.
 
-Saved pages go to `/sd/web`, named after the title; nothing is written over. For a JPEG of the whole page its pictures are loaded first (40 at most); it is 320 pixels wide, from the left edge of the page, and at most 65,500 high.
+Saved pages go to `/sd/web`, named after the title; nothing is written over. For a JPEG of the whole page its pictures are loaded first (40 at most); it is as wide as the page is shown (320 pixels on the built-in screen), from its left edge, and at most 65,500 high.
 In the shell, `web markdown [main] [FILE]` and `web jpeg [view] [FILE]` save the page that is open in the app.
 `web read ADDRESS [links]` prints the main text of a page without opening the app, with its scripts run but without your cookies; `links` keeps the addresses of links. It does not work while the app is open.
 
@@ -1985,6 +1990,9 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `web.render_core` | 1 | the same for laying out and drawing the page |
 | `web.images` | 1 | pictures near what the [Web](#web) app shows: 1 come by themselves, 0 only with the key I (less data) |
 | `web.ask_kb` | 48 | how much text of a page the key A of the [Web](#web) app sends, 4-192 KB |
+| `web.sharp` | 1 | on an HDMI monitor the [Web](#web) app draws at the monitor's full resolution; 0: coarser and faster |
+| `web.layers` | 1 | on an HDMI monitor the display's hardware enlarges a WebGL picture that moves on a page that stands still; 0: it is painted into the page |
+| `web.ahead` | 1 | while such a picture moves, the scripts compute the next frame before the last one is drawn; 0: they wait for it |
 | `web.fonts` | 1 | fonts of pages in the [Web](#web) app: 0 none, 1 icons only, 2 all (slower, wider text) |
 | `web.profile` | 0 | 1: the log says where the time of a page's scripts goes |
 | `web.cache` | 2 | what the [Web](#web) app keeps of pages: 0 nothing, 1 while it is open, 2 also on the card |
@@ -2303,6 +2311,8 @@ monitor turns off with the built-in screen (`power.sleep_s`) and comes back with
 history is kept; an SSH host is told the new size. In a window smaller than a new one the text shrinks. The
 built-in screen has room for 53 columns only, so it shows the part around the cursor. To enlarge
 the text instead, like the other apps do: `cfg set term.reflow 0`, then open the app again.
+
+**Web.** Pages use the whole monitor, and the built-in screen only says what is shown ([Web](#web)).
 
 **Workspaces.** The desktop has four workspaces, like JWM's desktops: each keeps its own windows,
 and the task bar lists the windows of the one shown. The boxes left of the window buttons (the

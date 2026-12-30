@@ -9,8 +9,9 @@ import subprocess
 import threading
 import time
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 
-from czlib import test, check, read_png
+from czlib import test, check, read_png, Skip
 from test_net import _net_session, _wait_ip
 
 SITE = os.path.join(os.path.dirname(__file__), "..", "host", "web", "site")
@@ -166,6 +167,22 @@ class _Site(http.server.SimpleHTTPRequestHandler):
                        b"<div style='position: fixed; bottom: 0; left: 0; right: 0; background: #fc0'><a href=/second.html>Bar</a> with much to say about cookies</div>"
                        b"<div style='position: fixed; inset: 0; background: #000c; color: #fff'>Dialog</div>"
                        b"<script>addEventListener('click', () => { document.body.append('more'); console.log('BAR', document.querySelector('a').getBoundingClientRect().top > 900); })</script>")
+        elif p == "/window":                        # as wide as the window: three columns or one; says what changes
+            self.reply(b"""<!doctype html><title>Window</title><style>body { margin: 0; background: #fff } main { display: grid; grid-template-columns: repeat(3, 1fr) }
+                section { height: 100px; border: 1px solid #000 } @media (max-width: 600px) { main { display: block } }</style><main></main>
+                <script>const wide = matchMedia("(min-width: 600px)"), say = w => console.log("SIZE", w, innerWidth, innerHeight, visualViewport.width, screen.width, wide.matches);
+                for (let i = 0; i < 60; i++) document.querySelector("main").insertAdjacentHTML("beforeend", `<section>Section ${i} <a href="#${i}">link ${i}</a></section>`);
+                say("load"); addEventListener("resize", () => say("resize")); wide.onchange = e => console.log("MEDIA", e.matches);
+                addEventListener("click", e => console.log("PRESS", e.target.textContent, e.clientX, e.clientY));</script>""")
+        elif p == "/layer":                         # WebGL that draws the same again and again, below other things; keys: n more text, t turned, p stands still or goes on
+            self.reply(b"""<!doctype html><title>Layer</title><style>body { margin: 0; background: #fff; height: 3000px } canvas { position: absolute; left: 100px; top: 40px; width: 600px; height: 300px }
+                #a { position: absolute; left: 150px; top: 80px; width: 100px; height: 60px; background: #ff0 } #b { position: absolute; left: 400px; top: 80px; width: 100px; height: 60px; background: rgba(0, 0, 255, .5) }
+                #c { position: absolute; left: 50px; top: 250px; font: 30px/40px sans-serif; color: #fff }</style><canvas width=200 height=100></canvas><div id=a></div><div id=b></div><div id=c>Text above the canvas</div>
+                <script>const c = document.querySelector("canvas"), gl = c.getContext("webgl", { alpha: false }); let n = 0, said = 0, still = false;
+                function draw() { gl.disable(gl.SCISSOR_TEST); gl.clearColor(1, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.enable(gl.SCISSOR_TEST); gl.scissor(0, 0, 100, 100);
+                    gl.clearColor(0, 1, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); if (++n % 20 == 0 && Date.now() > said + 2000) { said = Date.now(); console.log("FRAMES", n); } if (!still) requestAnimationFrame(draw); }
+                addEventListener("keydown", e => { if (e.key == "n") document.querySelector("#a").textContent = "News"; if (e.key == "t") c.style.transform = "rotate(10deg)";
+                    if (e.key == "p") { still = !still; console.log("STILL", still); if (!still) draw(); } }); draw();</script>""")
         elif p.startswith("/wide"):                 # with ?js: scripts, which say what they see
             script = ("""<script>const say = w => { const r = document.querySelector("#far").getBoundingClientRect();
                 console.log("WIDE", w, scrollX, Math.round(r.left), document.elementFromPoint(r.left + 5, r.top + 5)?.id, document.documentElement.scrollLeft); };
@@ -489,6 +506,114 @@ def web_floats(ctx):
     return "a bar behind the end, a dialog hidden and shown"
 
 
+@test("hdmi", "web")
+def web_hdmi(ctx):
+    """With a monitor the page has the maximised window and the LCD only says what it is: the size for scripts and media queries, a press,
+    scrolling that paints only what is new, a smaller window, the monitor unplugged and plugged in again (web-hdmi-*.png)."""
+    if not ctx.czrun_has("--hdmi"):
+        raise Skip("czrun has no --hdmi")
+    with _Browser(ctx, "web-hdmi", extra={"hdmi": "1920x1080", "mouse": "tablet"}) as b:
+        def pictures(name):
+            hdmi, lcd = (ctx.artifact(f"web-hdmi-{name}{x}.png") for x in ("", "-lcd"))
+            check(b.g.hshot(hdmi, 1) is not None, "no picture on the monitor")
+            b.g.shot(lcd)
+            return read_png(hdmi), read_png(lcd)
+
+        def light(png):
+            w, h, rows = png
+            return sum(rows[y][x * 3] > 200 for y in range(24, h, 4) for x in range(0, w, 4)) * 16 / (w * (h - 24))
+        m = b.open("/window", r"SIZE load (\d+) (\d+) (\d+) (\d+) (\w+)")
+        w, h = int(m.group(1)), int(m.group(2))
+        check(w == 960 and h > 450 and m.group(3) == m.group(4) == "960" and m.group(5) == "true", f"size: {m.group(0)}")
+        time.sleep(1.5)
+        page, lcd = pictures("top")
+        check(light(page) > 0.8 and light(lcd) < 0.2, f"page on the monitor {light(page):.2f}, on the LCD {light(lcd):.2f}")
+        b.g.mouse("at 1300 100")                      # the third column; the title bar has 44 pixels
+        m = b.do(lambda: b.g.mouse("click"), r"PRESS (.*) (\d+) (\d+)")
+        check("Section 2" in m.group(1) and m.group(2) == "650" and m.group(3) == "28", f"press: {m.group(0)}")
+        b.key("DOWN"), b.key("DOWN"), b.key("DOWN"), b.key("UP")
+        time.sleep(0.5)
+        moved, _ = pictures("moved")
+        b.key("h", PAGE)                             # nothing floats here: the same page, all of it painted
+        whole, _ = pictures("whole")
+        check(moved[2] != page[2], "Down did not scroll")
+        rows = [y for y in range(44, 1000) if moved[2][y] != whole[2][y]]
+        check(not rows, f"scrolled is not as painted at once: rows {rows[:5]}")
+        # a window of the usual size, by the title bar
+        def dclick():
+            b.g.mouse("at 560 12")
+            b.g.mouse("dclick")
+        m = b.do(dclick, r"SIZE resize (\d+) (\d+) .* false[\s\S]*MEDIA false")
+        check(m.group(1) == "320" and m.group(2) == "147", f"small window: {m.group(0)}")
+        pictures("small")
+        b.g.hdmi_plug(False)
+        time.sleep(3)
+        lcd = ctx.artifact("web-hdmi-unplugged-lcd.png")
+        b.g.shot(lcd)
+        check(light(read_png(lcd)) > 0.7, "the page is not on the LCD without a monitor")
+        b.do(lambda: b.g.hdmi_plug(True), r"SIZE resize 960 [\s\S]*MEDIA true")
+        time.sleep(1)
+        page, lcd = pictures("again")
+        check(light(page) > 0.8 and light(lcd) < 0.2, "plugged in again")
+        check(not b.g.faulted(), f"fault: {b.g.faulted()}")
+    return f"{w}x{h} on the monitor, 320x147 on the LCD"
+
+
+@test("layer", "web")
+def web_layer(ctx):
+    """On a monitor the pictures of WebGL do not go through the page (lib/web/layer.c; without planes the desktop puts them together): the same is seen
+    as with web.layers=0, also below other elements, after scrolling, under the menu and a changed page; a turned canvas stays in the page (web-layer-*.png)."""
+    if not ctx.czrun_has("--hdmi"):
+        raise Skip("czrun has no --hdmi")
+
+    starting = threading.Lock()
+
+    def session(name, on):
+        with starting:                               # one card is made at a time
+            browser = _Browser(ctx, name, extra={"hdmi": "1920x1080"})
+        with browser as b:
+            b.g.cmd(f"cfg set web.layers {int(on)}")
+            def picture(what):
+                path = ctx.artifact(f"{name}-{what}.png")
+                b.key("p", "STILL true")             # or half a frame may be on it: the emulated monitor has one buffer
+                check(b.g.hshot(path, 1) is not None, "no picture on the monitor")
+                b.key("p", "STILL false")
+                return read_png(path)[2]
+            def settle(act):
+                m0 = b.g.mark()
+                act()
+                if on:
+                    check(b.g.wait(r"layer: \d+x\d+ for \d+x\d+ of the window, with a cover", 40, start=m0), f"no layer: {b.g.since(m0)[-600:]!r}")
+                check(b.g.wait(r"FRAMES \d+", 40, start=b.g.mark()), "no more frames")
+                time.sleep(1)
+            settle(lambda: b.open("/layer", r"FRAMES \d+", 60))
+            out = [picture("start")]
+            if on:
+                wm = b.g.cmd("wm")
+                check(re.search(r"picture over web: 200x100 for 1200x600, by the CPU, \d+ frames", wm), f"the desktop has no picture: {wm!r}")
+            settle(lambda: [settle(lambda: b.key("DOWN")) for _ in range(2)] and b.key("DOWN"))
+            out.append(picture("scrolled"))
+            settle(lambda: b.key("n"))
+            out.append(picture("news"))
+            b.key("t")
+            check(b.g.wait(r"FRAMES \d+", 40, start=b.g.mark()), "no more frames")
+            time.sleep(1.5)
+            out.append(picture("turned"))
+            if on:
+                check("picture over" not in b.g.cmd("wm"), "a turned canvas is no layer")
+                m0 = b.g.mark()
+                b.g.cmd("app quit web")
+                check(b.g.wait(r"scripts began \d+ turns while the last was still being drawn", 10, start=m0), "no frame began before the last was drawn (web.ahead)")
+            check(not b.g.faulted(), f"fault: {b.g.faulted()}")
+        return out
+    with ThreadPoolExecutor(2) as pool:
+        with_layers, without = pool.map(lambda on: session("web-layer" if on else "web-layer-off", on), (True, False))
+    for what, x, y in zip(("start", "scrolled", "news", "turned"), with_layers, without):                   # the seam of the colours is soft in the page only: 400
+        far = sum(max(abs(p - q) for p, q in zip(x[j][i * 3:i * 3 + 3], y[j][i * 3:i * 3 + 3])) > 24 for j in range(60, 1000, 3) for i in range(0, 1920, 3))
+        check(far < 700, f"{what}: {far} of 200000 points are others than without layers")
+    return "the same with and without layers"
+
+
 @test("sideways", "web")
 def web_sideways(ctx):
     """J and L move a box that is wider inside, then the page; a chosen link or field comes into sight; scripts and the mouse agree about what is where."""
@@ -742,6 +867,20 @@ def web_scripts(ctx):
         check(m.group(2) == "0", b.g.since(m0)[-1500:])
         check(not b.g.faulted(), f"fault: {b.g.faulted()}")
     return f"{m.group(1)} checks inside the page, {m.group(3)} us an operation"
+
+
+@test("fields", "web")
+def web_fields(ctx):
+    """Named properties past the 255 cache sites of one function (js/fields.js), then the same page filling its memory."""
+    _scripts(ctx)
+    checks = None
+    with _Browser(ctx, "web-fields") as b:
+        for kind in ("", "?objects", "?strings", "?shapes", "?ropes", "?buffers"):
+            m = b.open("/fields.html" + kind, r"fields: (ok \((\d+) checks\)|FAILED .*)", 40)
+            check(m.group(2), f"{kind}: {m.group(0)}")
+            checks = checks or m.group(2)
+        check(not b.g.faulted(), f"fault: {b.g.faulted()}")
+    return f"{checks} checks inside the page"
 
 
 @test("fetch", "web")

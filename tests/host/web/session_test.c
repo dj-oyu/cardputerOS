@@ -25,7 +25,7 @@ void cz_breathe(void) { }
 #define W 320
 #define H 147
 
-typedef struct { int op; unsigned arg; const char *file, *fragment; const char *shot; unsigned left, how; const char *node; } step_t;     /* node: the end of a link's address */
+typedef struct { int op; unsigned arg; const char *file, *fragment; const char *shot; unsigned left, how; const char *node; unsigned rows; } step_t;     /* node: the end of a link's address */
 /* For op 6: n[0] the operation; R(i): the node register i holds.  `to` >= 0: the answer goes there. */
 typedef struct { unsigned n[4]; const char *s, *t; int rc; const char *text; int to; } dom_t;
 #define R(i) (0xfffff000u + (i))
@@ -46,7 +46,9 @@ static char g_html[65536];
 static int g_live;
 static char g_title[128], g_urls[4096];
 static unsigned char g_px[4][W * H * 4];
-static int g_draws;
+static int g_draws, g_bars;
+static unsigned char g_large[1300 * 800 * 4];     /* the last picture, of any size */
+static size_t g_nlarge;
 static int g_card, g_cards, g_japanese;   /* a font on the card (the bold letters); how often it and the Japanese one were read */
 static unsigned g_sum[16];       /* of each picture */
 
@@ -78,11 +80,11 @@ int32_t czweb_next(uint32_t *arg, size_t n)
     arg[0] = s->arg;
     arg[1] = s->left;
     arg[2] = s->how;
-    arg[3] = ~0u;
+    arg[3] = s->op == 2 ? s->rows : ~0u;
     for (int i = 0; s->node && i < g_nx; i++)
         if (strstr(g_x[i].url, s->node)) arg[3] = g_x[i].id;
     if (s->op && s->op != 2 && s->op != 6 && s->op != 9) g_nx = 0;
-    if (s->op == 10) { g_links = 0; g_urls[0] = 0; }
+    if (s->op == 10 || s->op == 11) { g_links = 0; g_urls[0] = 0; }
     if (s->op == 6) {
         const dom_t *d = &g_dom[s->arg];
         for (int i = 0; i < 4; i++) arg[i] = d->n[i] >= 0xfffff000u && d->n[i] != ~0u ? g_reg[d->n[i] & 7] : d->n[i];
@@ -138,7 +140,7 @@ int32_t czweb_about(uint32_t what, uint8_t *out, size_t n)
 }
 
 int32_t czweb_wide(int32_t w, int32_t slides) { g_wide = w; g_slides = slides; return 0; }
-int32_t czweb_slid(int32_t yes) { g_slid[g_nslid++ % 32] = yes; return 0; }
+int32_t czweb_slid(int32_t yes) { if (g_steps[g_at - 1].op == 2) g_bars = yes; else g_slid[g_nslid++ % 32] = yes; return 0; }
 int32_t czweb_page(int32_t height, int32_t at, const uint8_t *title, size_t n)
 {
     g_height = height;
@@ -164,6 +166,7 @@ static void again_drawn(const char *how, const unsigned char *px);
 int32_t czweb_pixels(const uint8_t *px, size_t n)
 {
     if (n == sizeof g_px[0]) memcpy(g_px[g_draws % 4], px, n);
+    if (n <= sizeof g_large) memcpy(g_large, px, g_nlarge = n);
     unsigned sum = 2166136261u;
     for (size_t i = 0; i < n; i++) sum = (sum ^ px[i]) * 16777619u;
     if (g_draws < 16) g_sum[g_draws] = sum;
@@ -295,6 +298,31 @@ int main(int argc, char **argv)
     check(g_japanese == 1, "and the kernel's for what it lacks");
     check(g_cards == 1 && memcmp(g_px[0], g_px[2], sizeof bare) == 0, "it is read once, and still there after a page with fonts");
     g_card = 0;
+
+    /* Another screen while the page is open (OP_SIZE), and parts of a picture. */
+    strcpy(g_html, "<title>T</title><style>body{margin:0}p{margin:0;height:20px;background:#fff}#a{display:block;height:900px;background:linear-gradient(red,blue)}"
+                   "@media (min-width:600px){p{height:50px;background:#00ff00}}</style><p></p><a id=a href=http://site.test/a>words</a>");
+    static const step_t sizes[] = { { 1, 0, "@html", NULL, NULL }, { 2, 0, NULL, NULL, NULL }, { 11, 640, NULL, NULL, NULL, 300, 1 }, { 2, 0, NULL, NULL, NULL }, { 0 } };
+    static const step_t back[] = { { 1, 0, "@html", NULL, NULL }, { 2, 0, NULL, NULL, NULL }, { 11, 640, NULL, NULL, NULL, 300, 2 }, { 2, 0, NULL, NULL, NULL },
+        { 11, W, NULL, NULL, NULL, H, 1 }, { 2, 0, NULL, NULL, NULL }, { 2, 40, NULL, NULL, NULL }, { 2, 40, NULL, NULL, NULL, 0, 100, NULL, 30 }, { 0 } };
+    for (g_live = 0; g_live < 2; g_live++) {
+        check(run(sizes) == 1 && g_height == 950 && g_nlarge == 640 * 300 * 4 && g_links == 1, "a page on another screen is laid out for that");
+        check(g_large[0] == 0 && g_large[1] == 255 && g_large[100 * 640 * 4] > 200, "with its media queries");
+        check(run(back) == 1 && g_height == 920, "and back");
+        check(!memcmp(g_px[0], g_px[2], sizeof g_px[0]), "as it was, from two dots for a pixel");
+        int off = g_nlarge == W * 30 * 4 ? 0 : 999;
+        for (size_t i = 0; off < 999 && i < g_nlarge; i++) off = abs(g_large[i] - g_px[3][100 * W * 4 + i]) > off ? abs(g_large[i] - g_px[3][100 * W * 4 + i]) : off;
+        check(off <= 1, "some rows are those of the whole picture, but for the rounding of the gradient");
+        printf("     off by %d\n", off);
+    }
+    g_live = 0;
+    /* A box that moves sideways, on the second screen: its bar wants a whole picture. */
+    strcpy(g_html, "<style>body{margin:0;height:2000px}div{margin-top:300px;overflow-x:auto;width:200px}p{width:900px;height:50px;margin:0}</style><div><p>wide</p></div>");
+    static const step_t unbarred[] = { { 1, 0, "@html", NULL, NULL }, { 2, 0, NULL, NULL, NULL }, { 2, 40, NULL, NULL, NULL, 0, 107, NULL, 40 }, { 0 } };
+    static const step_t barred[] = { { 1, 0, "@html", NULL, NULL }, { 2, 170, NULL, NULL, NULL }, { 2, 210, NULL, NULL, NULL, 0, 107, NULL, 40 }, { 0 } };
+    check(run(unbarred) == 1 && g_slides == 1 && !g_bars && g_nlarge == W * 40 * 4, "rows while no box that moves is in sight");
+    check(run(barred) == 1 && g_bars && g_nlarge == W * H * 4, "all of it when one is");
+    run(page);
 
     static const step_t pics[] = { { 1, 0, "index.html", NULL, NULL }, { 2, 0, NULL, NULL, NULL }, { 3, 0, NULL, NULL, NULL }, { 2, 0, NULL, NULL, "images" }, { 0 } };
     int before = g_height;

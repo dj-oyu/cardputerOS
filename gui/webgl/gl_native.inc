@@ -22,7 +22,7 @@ gl_native_stats cz_webgl_probe_native(cz_gl_ctx_t *c, bool reference)
  * complete record interval even for a merge: the next call may overrun. */
 static bool extend_stream(cz_gl_ctx_t *c, unsigned first, unsigned count)
 {
-    if (c->stencil || c->msaa4 || c->batch_count >= c->vert_max ||
+    if (c->stencil || (c->msaa4 && !resolve_candidate(c)) || c->batch_count >= c->vert_max ||
         count > c->vert_max - c->batch_count)
         return false;
     if (first != c->batch_first + c->batch_count) {
@@ -150,6 +150,38 @@ static bool native_wide_inputs(sg_binary *b, u32 mask, const u8 rows[32],
     return true;
 }
 
+#include "gl_pretransform.inc"
+
+/* Evaluate the expensive part once per input vertex. The ordinary queue
+ * is idle while draining a packed batch, including during GPU execution.
+ * The original stream remains available for fallback. */
+static bool native_share_vertices(cz_gl_ctx_t *c, sg_binary *b, cz_v3d_linked_draw_t *d)
+{
+    if (!c->buffers_only || c->nverts || d->program != b->native ||
+        d->indices || d->instance || d->texture_count || d->direct ||
+        d->vertices == (const float *)c->queue || d->line_width ||
+        d->program->sprites || d->program->vary > 8 ||
+        d->program->vs.words < 100 || d->count < 96) return false;
+    unsigned stride = CZ_MAX(8u, 4u + d->program->vary) * sizeof(float);
+    if (d->count > c->vert_max * sizeof(*c->queue) / stride) return false;
+    float *shared = (float *)c->queue;
+    if (!gl_pretransform(b, d, shared)) return false;
+    if (!b->shared_vertex) {
+        sl_native_t *p = cz_malloc(sizeof(*p));
+        if (!p) return false;
+        *p = *d->program;
+        if (!sl_native_prevertex(p, false)) {
+            cz_free(p);
+            return false;
+        }
+        b->shared_vertex = p;
+    }
+    d->program = b->shared_vertex;
+    d->vertices = shared;
+    d->vertex_stride = stride;
+    return true;
+}
+
 static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_t width)
 {
     cz_gl_ctx_t *c = g_ctx;
@@ -184,9 +216,9 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
     int st = c->stencil ? texture_stencil_slot(c) : -1;
     bool msaa = c->msaa4 && !im;
     /* The resolved MS store has no way to restore individual samples. */
-    if (msaa && c->rgba_default) return false;
+    if (msaa && c->rgba_default && !c->buffers_only) return false;
     bool retained = msaa && (!c->solid || c->blend || st >= 0 || sample_active(c) ||
-                             (w & 7) || w > CZ_LCD_WIDTH || h > CZ_LCD_HEIGHT);
+                             (w & 7));
     bool partial = c->viewport[0] || c->viewport[1] || c->viewport[2] != w || c->viewport[3] != h;
     unsigned over = 0;
     if (c->blend) {
@@ -447,12 +479,17 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
         for (unsigned i = 0; i < 32; ++i)
             if (!(spill & (1u << i))) rows[i] = row++;
     }
-    const float *stream = indices || points || expand || spill ? NULL :
-                          native_stream(c, b, first, count, &vertex_stride);
+    const float *stream = NULL;
+    if (c->draining && c->packed_words) {
+        stream = c->batch_packed;
+        vertex_stride = c->packed_words * sizeof(float);
+    } else if (!indices && !points && !expand && !spill) {
+        stream = native_stream(c, b, first, count, &vertex_stride);
+    }
     /* With stable program, textures and draw state the tile list preserves
      * triangle order (including depth testing). Keep contiguous records
      * zero-copy. Small split VBOs and indexed draws gather once on flush. */
-    bool small = count <= 6 && !im && !msaa && !c->stencil && !spill &&
+    bool small = count <= 36 && !im && (!msaa || resolve_candidate(c)) && !c->stencil && !spill &&
                  !c->draining && c->mode == GL_TRIANGLES && !c->arrays.instance;
     if (small && !stream && append_indices(c, first, count, indices, width)) return true;
     if (!im && stream && !c->draining &&
@@ -512,6 +549,13 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
         if (points) count *= 6;
         stream = packed;
     }
+    /* Browser surfaces without retained samples may downgrade before the
+     * first store if a state change or a capacity limit split the batch.
+     * Keep depth for the remainder of the frame in that case. */
+    if (retained && c->buffers_only && !sample_active(c)) {
+        c->msaa4 = msaa = retained = false;
+    }
+    if (msaa && c->rgba_default && retained) return false;
     struct uniform_runs *runs = c->draining ? c->runs : NULL;
     bool ranged = runs && runs->n;
     if (!ranged && !msaa && st < 0 && !expand && !over && !im && !partial && !c->force_qpu && !c->scissor && vertex_stride == 32 && !points && count == 6 && !textures && !c->depth_test &&
@@ -542,6 +586,7 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
     };
     if (c->scissor && !cz_v3d_linked_scissor(&d, c->box)) return true;
     if (retained) return native_samples(c,b,&d,slot,st);
+    if (ranged && !im && st < 0 && !c->layer) native_share_vertices(c, b, &d);
     /* GL images are bottom-up, the rasterizer writes top-down. Avoid
      * quantizing the low colour bits and alpha during the row reversal. */
     float *surface = NULL;
@@ -642,9 +687,9 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
     unsigned calls = c->draining ? c->batch_calls : 1;
     c->native.draws += calls;
     c->native.submits += passes;
-    if (stream != (const float *)c->queue) c->native.direct += calls;
-    c->native.cs = program->cs.words;
-    c->native.vs = program->vs.words;
-    c->native.fs = program->fs.words;
+    if (stream != (const float *)c->queue && !c->packed_words) c->native.direct += calls;
+    c->native.cs = d.program->cs.words;
+    c->native.vs = d.program->vs.words;
+    c->native.fs = d.program->fs.words;
     return true;
 }
