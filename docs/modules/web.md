@@ -178,7 +178,9 @@ a script asks for an answer. The finished picture goes onto the canvas like `put
   pixels as it copies it). A larger canvas shows it stretched, `gl.viewport` and `gl.scissor` are converted, and scripts see the size they asked for; `gl_FragCoord` counts the pixels of the smaller picture.
   Without memory for a large target it is a quarter as large. A canvas that gets another size gets an empty target of that size (`cz_gl_resize`), and textures, buffers and programs stay.
 * The width: the V3D stores rows of whole 16 bytes, so the C API draws targets of other widths on the CPU. That is right but slow, for textures and renderbuffers too.
-* Colour: RGBA8 with `alpha` (the default; `premultipliedAlpha: false` is multiplied as it is copied, and colours above alpha are cut to it), RGB565 with `alpha: false`. `antialias` is reported false.
+* Colour: RGBA8 with `alpha` (the default; `premultipliedAlpha: false` is multiplied as it is copied, and colours above alpha are cut to it), RGB565 with `alpha: false`. On hardware, `antialias` defaults to true and requests four samples for a drawing buffer without preservation.
+  The emulator, preserved buffers and contexts downgraded to a single sample report false.
+  Presentation can discard depth for a non-preserved buffer. A canvas snapshot cannot.
 * Fast (V3D from the vertex to the pixel): triangles, points and lines, also several draws with a depth test in a frame, part viewports, usual blending, mipmaps, cube maps and texture framebuffers;
   [webgl.md](webgl.md) lists the conditions, and what does not meet them is drawn on the CPU, about 100 times as slow. `gl.c` cuts triangles into draws of 3072 vertices, so that scripts can be stopped, unless there is a depth test and all
   attributes come from one buffer in one step: then up to 65535 go in one draw.
@@ -443,3 +445,11 @@ Seen in QEMU on a PC, 2026-12-28; the time is from the fetched page to its boxes
 On the device (run 86 in [HW_BRINGUP.md](../HW_BRINGUP.md)): layout 0.4-0.6 s and 1.4 s for these two, 5-11 ms to draw a simple page and up to 58 ms for a long
 table, 13-37 us an operation of a script, 19 ms for a canvas frame of 40 circles, no more wakeups with an open page than on the home screen. The tests' pages pass there.
 Not checked there: keys and mouse by hand, current.
+
+### Animation and collection intervals
+
+The page runtime uses Oxide's compact allocation policy with a growth
+factor of 1.0. After collection it can allocate up to another live set
+before the next collection, subject to the existing heap cap. This can
+increase memory use between collections. The shell and other runtimes
+keep their own policies.

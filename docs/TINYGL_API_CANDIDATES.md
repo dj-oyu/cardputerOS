@@ -257,6 +257,18 @@ each GLSL function and format once, so they are what the next program will miss.
   `lib/web` now drops those (V3D busy 75 -> 24 ms a frame). What is left for this order: 32 real changes of the buffer a frame, all of the same layout, 22 ms of the V3D. The scripts are the
   longer part now, so less urgent than first written. Cheap by itself: `glBindBuffer(GL_ARRAY_BUFFER)` of what is bound need not submit, and neither need the call as such, as it changes no pointer. Intent: pages with one buffer for each object, as three.js makes them; a shader record of its own for each range would do. Next to it: render only the tiles that the binner
   has something in, when a pass has to keep the rest.
+- [x] C44. `GL_MULTISAMPLE` at speed on an RGB565 surface larger than the panel, with the batches of C41/C43, for `antialias: true` of WebGL (the default of a context; three.js asks for it often).
+  Traced 2026-12-30 on the device with cubictime.ru at 512x255: enabled once after `cz_gl_create`, the picture is right (the gaps of 0.18 pixels between its boxes become faint lines; with one sample they are
+  scattered dark dots, which an exact renderer shows at the same places), but a frame takes 7700 ms of GL instead of 17.7. `gl_native.inc` keeps the samples apart (`retained`) for every surface above 320x170 and
+  `gl_c43.inc` leaves out `msaa4`, so each of about 640 draws goes alone, once for each sample. What is asked: one clear, compatible opaque draws with depth and one resolve in a single 4x pass when the frame fits
+  one submission; falling back to one sample, or an error the caller can see, where it does not. Then `lib/web` sets it from the context's attributes. RGBA8 surfaces (`alpha: true`) second.
+  The hardware path is there (`msaa4`, 32-pixel tiles, resolved as they are stored): `v3d.c` refuses it for a frame wider than 320 or higher than 170, and GL then does the four samples itself.
+
+C44 verified on hardware. RGB565 and RGBA8 opaque batches on the default
+surface can resolve once up to 512x512. The 512x255 clock with preservation
+disabled took 12.555 ms at 1x and 12.822 ms at 4x (44 pairs, one submission).
+The site itself requests preservation and currently receives 1x. See HW_BRINGUP
+for the separate retained-sample baseline and performance counters.
 
 C43 driver verification on the GL branch with the same browser before and after:
 `webgltest matrix` small-vbo (430 draws across 86 groups) went from 86 submissions to one.

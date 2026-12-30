@@ -765,14 +765,18 @@ ranges remain direct. Small indexed and split ranges retain indices
 until the batch drains. Updating numeric uniforms on a compatible
 program snapshots the old vertex and fragment words only when new
 vertices have been queued. Repeated setters between draws share that
-snapshot. A single tile list references successive shader records with
+snapshot. A float vector, scalar or matrix setter that repeats the exact
+words already stored in both active stages leaves the current range
+open. This preserves signed zero and NaN payloads. Adjacent triangles
+can then share a vertex shader invocation within a tile. Each tile
+still processes its own geometry. A single tile list references successive shader records with
 their own uniform FIFOs. The optional per-context scratch space holds
-32,768 words and up to 512 descriptors. The program's FIFO requirements
+32,768 words (131,072 on first allocation with MSAA) and up to 1,024 descriptors. The program's FIFO requirements
 can lower this limit. Allocation failure or reaching capacity drains the
 previous work before the setter takes effect. Raster state changes,
 sampler updates, buffer mutations, glGetError and readback can still end
 a batch. Programs with uniform blocks, dynamic LOD or layer selectors,
-and draws using stencil or multisampling retain the old barriers.
+and draws using stencil retain the old barriers.
 On the kernel default surface, changing the ARRAY or ELEMENT buffer
 binding alone keeps the queued records. An attribute pointer, constant
 or enable change materializes the pending VBO records with the old
@@ -786,9 +790,82 @@ inputs under their original uniform values.
 
 Run `webgltest matrix` to compare two and three mat4 transforms and 430
 small draws per case. It checks pixels and prints route and submission
-counts. The small-both case moves the same triangle 430 times while
+counts. The small-uniform case repeats each tint twice and checks that
+430 draws produce 215 shader records on hardware. The small-both case moves the same triangle 430 times while
 alternating its colour. It also checks the trailing setter, readback
 and the next frame. `webgltest fast` also tests index lifetime and range errors.
+
+### CPU work per WebGL draw
+
+The browser checks the bounds of each command. Fixed-size copies cover
+common command arguments. Up to 16 consecutive floating-point uniform
+commands share one binding check and one snapshot of pending geometry.
+The private adapter reads payloads from the synchronous command buffer,
+including unaligned values. Locations, conversions, errors and assignment
+order still apply to each setter. An integer setter, malformed command
+or any other operation ends the run. No pointer escapes the call.
+The normal interruption check still runs after draws. Linked programs
+map each valid uniform location directly to its declaration, including
+all array elements. Block members have no location. The setter still
+validates program ownership, types, counts and element offsets.
+
+When appending up to 36 vertices to an already packed batch, the
+frontend snapshots indices, checks the last accessible element for
+every enabled array, then copies float fields using one descriptor per
+attribute. Disabled arrays use the current constant. Unsupported inputs
+return to the generic gather before the draw is published.
+
+For ranged V3D submissions whose vertex stages only read the viewport
+and whose fragment inputs form one contiguous slice, the first resolved
+record serves as a template in cacheable memory. Subsequent records
+get independent FIFO addresses and values. Non-indexed linked ranges
+emit the shader and array primitive packets together. The host V3D
+suite checks packet order, independent FIFO bindings and missing data.
+
+### Opaque WebGL canvas presentation
+
+Opaque contexts use a cacheable RGB565 surface with V3D cache maintenance.
+The browser expands the completed image into RGBA with NEON on AArch64.
+For padded widths the original fixed-point horizontal filter works in
+place, keeping the last eight source pixels separately. Transparent
+contexts keep the premultiplied filtering and full upload path.
+
+The last confirmed visible opaque PUT supplies a reference for the same
+context and DOM node. Compare each converted row with that reference
+and send the full-width band from the first to the last changed row.
+Even an unchanged picture sends one row to retain the canvas notification.
+A canvas write, resize, failed or detached PUT, context change or page
+teardown invalidates reuse. The reference uses the existing RGBA buffer.
+This reduces the data sent to the browser engine, not the LCD transfer.
+
+The WebGL page test covers a batch crossing 16 setters with an invalid
+setter and a valid tail. The webgl_store host suite compares RGB565
+expansion and resampling with a scalar reference for widths 1 through 512.
+
+### Sharing vertex expressions across tiles
+
+VC4 can execute a vertex program again when a primitive spans tiles.
+For ranged, untextured triangle batches on a kernel buffers-only surface,
+the frontend recognises a Lambert vertex stage with two position matrices,
+a normal matrix, ambient light and one to four directional lights. It
+checks the scalar IR for every position and RGB output. The result of
+this check is cached for the lifetime of the linked program.
+
+For a match (at least 96 vertices and 100 VS words), the CPU evaluates
+clip coordinates and lighting once per submitted vertex. A repeated
+normal can reuse lighting within one uniform range. Workers split the
+stream on range boundaries, using up to two groups at 1,024 vertices
+and four at 2,048. The original input stays intact. The idle software
+queue holds eight floats per vertex, including one padding word.
+V3D reads these records for binning and rendering. The short QPU
+programs still perform the perspective divide and viewport transform
+and the original fragment shader runs unchanged. No result survives
+the draw. Other stages, unsupported state and allocation failures use
+the original path. CPU and QPU floating-point rounding can differ.
+
+The host vsnative suite checks the IR match, negative cases, partition
+boundaries, repeated normals and the QPU output layout for zero to
+eight varyings.
 
 ### Per-draw uniforms in GL layers
 
@@ -981,3 +1058,47 @@ in-place edits without a setter, rebinding, colour changes and VBO updates
 through `glBufferSubData`. The internal counters `reuse_hits` and
 `reuse_checks` count direct references and new records respectively.
 They do not count the mandatory source reads or hardware cache hits.
+
+### Single-pass multisampling (C44)
+
+On hardware, a buffer-only context can batch opaque triangles after a
+full clear on an aligned default surface up to 512 by 512. With depth
+writes, clear depth to 1 and invalidate GL_DEPTH at presentation if its
+contents are no longer needed. This drains the batch with depth tests
+active, without a depth store. The V3D bins 32 by 32 tiles and resolves
+four samples when storing the final colour. This works with RGB565 and
+RGBA8. The linked FIFO holds 131,072 words shared across the ranges.
+
+A resolved colour cannot restore individual samples. When a browser
+batch needs retained samples before it can resolve, the linked path
+can switch to one sample for the context. Check GL_MULTISAMPLE after
+submission. Retained RGB565 coverage remains a separate path. The
+hardware matrix test checks 654 draws with changing uniforms and VBOs,
+solid centres, partially covered edges and a single submission.
+
+### Vertex JIT uniform operands
+
+For coordinate and vertex programs, defer eligible uniform reads to the
+first use. If a scalar is needed only by one floating multiply, add or
+subtract, consume one FIFO token directly on that instruction. The other
+operand can use either register bank. With an A-bank source the FIFO uses
+port B. When both operands need distinct reads, emit the other load first
+and keep the descriptor sequence in hardware read order. The feedback
+path retains the existing instruction selection.
+
+This preserves intermediate matrix-vector results, subtraction order and
+the existing uniform layout. Reassociating matrix products could change
+rounding. The vsnative test executes both streams for all 16 lanes,
+including a separate normal transform, repeated reads and subtraction.
+
+### Browser draw command encoding
+
+The Oxide binding in `lib/oxide/page_gl.rs` writes ordinary integer
+`drawArrays` and `drawElements` calls into the existing WebGL command list.
+The list still goes through validation in `lib/web/gl.c`. The JavaScript
+methods handle list startup, rollover, argument coercion and negative
+element offsets. Uniforms use the same byte encoder, so matrix and vector
+payloads from Float32Array views need no intermediate array of integers.
+
+The WebGL page test includes negative element offsets, misaligned
+attributes and a draw count with an observable conversion.

@@ -163,6 +163,7 @@ typedef struct web_reply { const char *text; size_t len; double number; i32 kind
 enum { WEB_NUMBER = 0, WEB_TEXT, WEB_NOTHING };
 enum { WEB_GL_NEW = 113, WEB_GL_RUN, WEB_GL_DATA, WEB_GL_ASK, WEB_GL_READ, WEB_GL_SHOW };     /* as in webgl.js and page.rs */
 void web_gl_call(i32 op, const i32 *a, const char *s, size_t sn, const char *t, size_t tn, web_reply_t *out);
+void web_gl_canvas_changed(void);
 void web_gl_shown(void);         /* the app takes the picture: the next frame starts empty */
 void web_gl_end(void);           /* the page goes: all contexts too */
 #define WEB_GL_SIDE 512                  /* the largest picture, each way */

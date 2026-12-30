@@ -15,6 +15,7 @@
 #include "web.h"
 
 #ifdef CZ_OXIDE_SHELL
+#include "../../gui/webgl/gl_uniform_batch.h"
 #define CONTEXTS   16
 /* Of the buffers and textures of a context: the first, and the most after growing.  The C API has 56 MiB for
  * all that contexts want beyond their first 8, so a context asks for more only when it needs it. */
@@ -65,6 +66,7 @@ typedef struct {
     u32  budget;                 /* bytes */
     bool es;                     /* WebGL 2 command set */
     bool keep;                   /* preserveDrawingBuffer */
+    bool antialias;              /* requested on a disposable hardware drawing buffer */
     bool alpha;                  /* the target has it: RGBA8, else RGB565 */
     bool straight;               /* premultipliedAlpha: false */
     bool full;                   /* out of memory, and the log says so */
@@ -91,6 +93,8 @@ typedef struct {
 
 static struct {
     context_t c[CONTEXTS];
+    context_t *presented;        /* last confirmed opaque PUT; invalidated by any canvas write */
+    i32 presented_node;
     context_t *frame;            /* the one between begin and end: they share the V3D's vertices */
     char *text;                  /* of the last answer */
     bool putting;
@@ -140,7 +144,7 @@ static void gpu_say(void)
             (unsigned)(s[13] * 1000 / all), (unsigned)(s[3] / f), (unsigned)(s[21] / f / 1000));
 }
 
-static void end_frame(context_t *c)
+static void end_frame(context_t *c, bool presenting)
 {
     if (!c->framed)
         return;
@@ -148,12 +152,17 @@ static void end_frame(context_t *c)
     if (G.frame == c)
         G.frame = NULL;
     u64 t = cz_time_us();
+    /* Only presentation of a non-preserved drawing buffer ends its depth
+     * lifetime. Switching canvases mid-turn must keep the previous depth. */
+    if (presenting && c->antialias && !c->framebuffer)
+        glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &(GLenum){GL_DEPTH});
     int rc = cz_gl_end_frame(c->gl, NULL);
     c->draw_us += cz_time_us() - t;
     gpu_look();
-    if (rc < 0)
+    if (rc < 0) {
         CZ_LOGW("web", "webgl: a frame failed (%d)", rc);
-    else
+        fail(c, cz_gl_context_lost(c->gl) ? 0x9242 : GL_INVALID_OPERATION);
+    } else
         c->triangles += (u32)rc;
 }
 
@@ -196,7 +205,7 @@ static bool begin_frame(context_t *c, u32 bits)
 {
     if (!c->framed) {
         if (G.frame)
-            end_frame(G.frame);
+            end_frame(G.frame, false);
         int rc = cz_gl_begin_frame_wait(c->gl, 2000);
         if (rc < 0) {
             fail(c, cz_gl_context_lost(c->gl) ? 0x9242 : GL_OUT_OF_MEMORY);
@@ -688,6 +697,55 @@ static void say_commands(void)
     memset(commands, 0, sizeof commands);
 }
 
+/* A command can begin at an unaligned byte in the scripts' queue. Keep
+ * the local snapshot, but let the freestanding compiler inline the loads
+ * for fixed-size arguments and the common matrix payloads. The caller
+ * has already checked the complete span against the command list. */
+static inline void command_words(value_t *v, const char *s, size_t words)
+{
+    switch (words) {
+    case 1:  __builtin_memcpy(v, s,  4); return;
+    case 2:  __builtin_memcpy(v, s,  8); return;
+    case 3:  __builtin_memcpy(v, s, 12); return;
+    case 4:  __builtin_memcpy(v, s, 16); return;
+    case 5:  __builtin_memcpy(v, s, 20); return;
+    case 6:  __builtin_memcpy(v, s, 24); return;
+    case 7:  __builtin_memcpy(v, s, 28); return;
+    case 8:  __builtin_memcpy(v, s, 32); return;
+    case 9:  __builtin_memcpy(v, s, 36); return;
+    case 16: __builtin_memcpy(v, s, 64); return;
+    default: memcpy(v, s, 4 * words); return;
+    }
+}
+
+/* Consume only a validated prefix of consecutive float setters. The
+ * command buffer belongs to this synchronous script call. No descriptor
+ * survives it. Leave other kinds and malformed commands for run(), which
+ * reports errors in their original order. */
+static size_t float_run(const char *s, size_t i, size_t n)
+{
+    cz_webgl_uniform_t items[16];
+    unsigned used = 0;
+    while (used < CZ_ARRAY_SIZE(items) && n - i >= 4) {
+        value_t h[4];
+        __builtin_memcpy(h, s + 4*i, sizeof(h));
+        unsigned kind = h[2].u, count = h[3].u;
+        if (h[0].u != C_UNIFORM || !((kind >= 1 && kind <= 4) ||
+            kind == 9 || kind == 10 || kind == 16)) break;
+        size_t each = numbers_of(kind);
+        if (!count || count > 2048 / each || count * each > n - i - 4) break;
+        items[used++] = (cz_webgl_uniform_t){
+            .loc=h[1].i, .kind=kind, .count=count, .data=s + 4*(i+4)
+        };
+        i += 4 + count * each;
+    }
+    if (used) {
+        commands[C_UNIFORM] += used;
+        cz_webgl_uniform_batch(items, used);
+    }
+    return i;
+}
+
 /* 1: the canvas looks different now. */
 static int run(context_t *c, const char *s, size_t n)
 {
@@ -697,12 +755,19 @@ static int run(context_t *c, const char *s, size_t n)
     n /= 4;
     for (size_t i = 0; i < n;) {
         u32 op;
-        memcpy(&op, s + 4 * i++, 4);
+        __builtin_memcpy(&op, s + 4 * i++, 4);
         if (op >= C_COUNT || values[op] > n - i)
             break;
+        if (op == C_UNIFORM && !look) {      /* web.profile looks at each of them */
+            size_t next = float_run(s, i-1, n);
+            if (next != i-1) {
+                i = next;
+                continue;
+            }
+        }
         size_t k = values[op];
         commands[op]++;
-        memcpy(v, s + 4 * i, 4 * k);
+        command_words(v, s + 4 * i, k);
         i += k;
         if (op == C_UNIFORM) {   /* where, what, how many; the numbers */
             size_t each = numbers_of(v[1].u);
@@ -711,7 +776,7 @@ static int run(context_t *c, const char *s, size_t n)
                 fail(c, GL_INVALID_VALUE);
                 break;
             }
-            memcpy(v + 3, s + 4 * i, 4 * each * v[2].u);
+            command_words(v + 3, s + 4 * i, each * v[2].u);
             i += each * v[2].u;
             k += each * v[2].u;
         }
@@ -1290,10 +1355,38 @@ void web_gl_tame(u32 *px, int n, bool straight)
     }
 }
 
-/* The end of a turn: what has been drawn becomes the picture of the canvas. */
-static void show(context_t *c, i32 node)
+#include "gl_present.h"
+
+/* The page can also write a canvas outside its WebGL context. */
+void web_gl_canvas_changed(void)
 {
-    end_frame(c);
+    G.presented = NULL;
+}
+
+/* The existing page buffer is also the reference for the previous PUT.
+ * Compare before overwriting and keep unchanged rows outside the upload.
+ * An identical frame still sends one row to preserve canvas notification. */
+static void changed_rows(context_t *c, const u16 *from, int *top, int *rows)
+{
+    u32 line[TARGET];
+    int first = c->h, last = 0;
+    size_t bytes = (size_t)c->page_w * 4;
+    for (int y = 0; y < c->h; ++y) {
+        u32 *row = c->rgba + (size_t)y * c->page_w;
+        web_gl_present565(line, from + (size_t)y * c->w, c->w, c->page_w, 1);
+        if (!memcmp(row, line, bytes)) continue;
+        memcpy(row, line, bytes);
+        if (first == c->h) first = y;
+        last = y;
+    }
+    *top = first == c->h ? 0 : first;
+    *rows = last - *top + 1;
+}
+
+/* The end of a turn: what has been drawn becomes the picture of the canvas. */
+static void show(context_t *c, i32 node, bool presenting)
+{
+    end_frame(c, presenting);
     fine(c);                     /* for the log, if the page does not ask */
     if (!c->drawn)
         return;
@@ -1306,34 +1399,36 @@ static void show(context_t *c, i32 node)
     web_prof_at(WEB_AT_COPY);
     c->node = node;
     if (web_layer_show(&(web_gl_picture_t){ node, c->w, c->h, c->page_w, c->straight, from, (const u32 *)(const void *)from4 })) {
+        G.presented = NULL;      /* the page gets the layer's last picture later, not from c->rgba */
         c->shown = true;
         c->show_us += cz_time_us() - t;
         web_prof_at(WEB_AT_SHOWN);
         return;
     }
-    for (int y = 0; y < c->h; y++) {
-        u32 px[TARGET + 1];
-        if (from4) {
+    int top = 0, rows = c->h;
+    if (from && G.presented == c && G.presented_node == node) {
+        changed_rows(c, from, &top, &rows);
+    } else if (from) {
+        web_gl_present565(c->rgba, from, c->w, c->page_w, c->h);
+    } else {
+        for (int y = 0; y < c->h; ++y) {
+            u32 px[TARGET + 1];
             memcpy(px, from4 + (size_t)y * (size_t)c->w * 4, (size_t)c->w * 4);
             web_gl_tame(px, c->w, c->straight);
-        } else {
-            u16 line[TARGET];    /* the target is not in the cache: pixel by pixel it takes several times as long */
-            memcpy(line, from + (size_t)y * (size_t)c->w, (size_t)c->w * 2);
-            for (int x = 0; x < c->w; x++) {
-                u32 p = line[x], r = p >> 11, g = p >> 5 & 63, b = p & 31;
-                px[x] = 0xff000000u | (b << 3 | b >> 2) << 16 | (g << 2 | g >> 4) << 8 | (r << 3 | r >> 2);
-            }
+            fit(c, c->rgba + (size_t)y * (size_t)c->page_w, px);
         }
-        fit(c, c->rgba + (size_t)y * (size_t)c->page_w, px);
     }
     char at[64];
-    int l = snprintf(at, sizeof at, "%d %d 0 0 %d %d 0 0", c->page_w, c->h, c->page_w, c->h);
+    int l = snprintf(at, sizeof at, "%d %d 0 0 %d %d 0 %d", c->page_w, rows, c->page_w, rows, top);
     web_reply_t out;
     web_prof_at(WEB_AT_PUT);
     c->put = true;
     G.putting = true;
-    web_js_host(WEB_DOM_PUT, (i32[]){node, 1, 0}, (const char *)c->rgba, (size_t)c->page_w * (size_t)c->h * 4, at, (size_t)l, &out);
+    web_js_host(WEB_DOM_PUT, (i32[]){node, 1, 0}, (const char *)(c->rgba + (size_t)top * (size_t)c->page_w),
+                (size_t)c->page_w * (size_t)rows * 4, at, (size_t)l, &out);
     G.putting = false;
+    G.presented = from && out.number == 1 ? c : NULL;
+    G.presented_node = node;
     c->show_us += cz_time_us() - t;
 }
 
@@ -1377,7 +1472,7 @@ static int start(const i32 *a, const char *s, size_t sn)
     while (i < CONTEXTS && G.c[i].gl)
         i++;
     if (a[0] == 0)               /* could there be one? */
-        return i < CONTEXTS ? 0 : -1;
+        return i == CONTEXTS ? -1 : ((a[2] & 16) && !cz_is_emulated() ? 1 : 0);
     if (i == CONTEXTS || a[0] < 0 || a[1] <= 0 || a[0] > TARGET || a[1] > TARGET || more[0] <= 0 || more[1] <= 0)
         return -1;
     if (!G.gpu.on && !cz_is_emulated() && web_prof_begin()) {
@@ -1392,7 +1487,7 @@ static int start(const i32 *a, const char *s, size_t sn)
     c->w = (a[0] + WIDE - 1) / WIDE * WIDE, c->h = a[1];
     c->es = (a[2] & 8) != 0;
     c->keep = a[2] & 1, c->alpha = a[2] & 2, c->straight = a[2] & 4;
-    c->gl = !c->rgba ? NULL : c->alpha ? cz_gl_create_rgba(c->w, c->h) : cz_gl_create(c->w, c->h);
+    c->gl = !c->rgba ? NULL : c->alpha ? cz_gl_create_rgba(c->w, c->h) : cz_gl_create_cached(c->w, c->h);
     if (!c->gl) {
         cz_free(c->rgba);
         c->rgba = NULL;
@@ -1409,6 +1504,9 @@ static int start(const i32 *a, const char *s, size_t sn)
     c->stencil_mask = ~0u;
     c->align = 4;
     /* The C API starts as a desktop GL for sketches. */
+    c->antialias = (a[2] & 16) && !c->keep && !cz_is_emulated();
+    if (c->antialias)
+        glEnable(GL_MULTISAMPLE);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
     glDepthFunc(GL_LESS);
@@ -1419,10 +1517,11 @@ static int start(const i32 *a, const char *s, size_t sn)
 /* The canvas has another size: a target for it, empty.  False: the old one stays, and is stretched. */
 static bool resize(context_t *c, const i32 *v)
 {
+    web_gl_canvas_changed();
     c->cw = CZ_MAX(1, v[0]), c->ch = CZ_MAX(1, v[1]);
     int w = (v[2] + WIDE - 1) / WIDE * WIDE;
     bool other = v[2] > 0 && v[3] > 0 && v[2] <= TARGET && v[3] <= TARGET;
-    end_frame(c);
+    end_frame(c, false);
     if (other) {
         u32 *rgba = cz_malloc((size_t)v[2] * (size_t)v[3] * 4);
         other = rgba && !cz_gl_resize(c->gl, w, v[3]);
@@ -1504,7 +1603,7 @@ void web_gl_call(i32 op, const i32 *a, const char *s, size_t sn, const char *t, 
             web_prof_at(WEB_AT_GL_END);
             return;
         }
-        show(c, a[1]);
+        show(c, a[1], a[2] == 0);    /* -1 takes a snapshot mid-turn */
         web_prof_at(WEB_AT_GL_END);
         return;
     }
@@ -1527,7 +1626,7 @@ void web_gl_end(void)
         context_t *c = &G.c[i];
         if (!c->gl)
             continue;
-        end_frame(c);
+        end_frame(c, false);
         if (c->frames)
             CZ_LOGI("web", "webgl: %dx%d for %dx%d, %u frames, %u draws, %u triangles; a frame: %u us of GL, %u us to the page",
                     c->w, c->h, c->cw, c->ch, (unsigned)c->frames, (unsigned)c->draws, (unsigned)c->triangles,

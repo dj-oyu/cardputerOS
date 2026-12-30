@@ -63,6 +63,11 @@ typedef struct {
     char active[SG_NAME + 3];   /* array reflection includes the [0] suffix */
     int first, offset[2];       /* locations are per element, offsets per word */
 } sg_uniform;
+#ifndef CZ_USER_LIB
+typedef struct {
+    unsigned pos, normal, model, projection, rotation, ambient, colour, direction, lights;
+} pre_layout;
+#endif
 typedef struct {
     sg_ir vs, fs;
     gl_tf_layout_t tf;
@@ -70,6 +75,8 @@ typedef struct {
     struct { const sl_block_t *decl; unsigned binding; } block[8];
     u8 block_map[2][8];
     sg_uniform uniforms[2 * SG_SYMBOLS];
+    /* Uniform locations are dense even when block members have no location. */
+    u8 location_index[SG_LOCATIONS];
     int base, count, locations, attrs;
     u32 *scratch;
     u32 *values[2];
@@ -78,8 +85,10 @@ typedef struct {
     u8 from[32];
     sl_native_t *native, *sprite;
 #ifndef CZ_USER_LIB
-    sl_native_t *mrt[3], *hdr, *sample_mask;
+    sl_native_t *mrt[3], *hdr, *sample_mask, *shared_vertex;
     unsigned mrt_failed;
+    pre_layout pre;
+    bool pre_checked, pre_match;
 #endif
     bool sprite_tried;
 #ifdef CZ_USER_LIB
@@ -350,6 +359,7 @@ static void sg_free_binary(sg_binary *b)
 #else
     for (int i = 0; i < 3; ++i) cz_free(b->mrt[i]);
     cz_free(b->hdr);
+    cz_free(b->shared_vertex);
     gl_release(b->sample_mask, false);
 #endif
     cz_free(b->native);
@@ -745,7 +755,11 @@ static const char *sg_link(sg_program *p, sg_binary *b)
                     if (s->is_array) strcat(u->active, "[0]");
                     u->offset[0] = u->offset[1] = -1;
                     u->first = s->block ? -1 : b->locations;
-                    if (!s->block) b->locations += s->count;
+                    if (!s->block) {
+                        _Static_assert(2 * SG_SYMBOLS <= 256, "uniform index fits in a byte");
+                        memset(b->location_index + b->locations, j, s->count);
+                        b->locations += s->count;
+                    }
                 }
                 u->offset[k] = s->result - 1;
             }
@@ -1095,12 +1109,10 @@ static bool shader_get(int pname, int *out)
 static sg_uniform *sg_location(sg_binary *b, int loc, int *element)
 {
     if (b && loc >= b->base && loc - b->base < b->locations) {
-        for (int i = b->count - 1; i >= 0; --i) {
-            sg_uniform *u = &b->uniforms[i];
-            if (u->first < 0 || loc - b->base < u->first) continue;
-            *element = loc - b->base - u->first;
-            return u;
-        }
+        int offset = loc - b->base;
+        sg_uniform *u = &b->uniforms[b->location_index[offset]];
+        *element = offset - u->first;
+        return u;
     }
     gl_error(GL_INVALID_OPERATION);
     return NULL;
@@ -1110,12 +1122,41 @@ static sg_uniform *sg_location(sg_binary *b, int loc, int *element)
  * integers in their original representation, including values beyond 2^24. */
 #ifndef CZ_USER_LIB
 #include "gl_uniform_runs.inc"
-#endif
-static void sg_set(int loc, int type, int count, const void *value)
+#include "gl_uniform_batch.h"
+/* Common single vectors and matrices. Compare raw words even when the
+ * source is not naturally aligned. No reads beyond the last component. */
+static inline bool same_uniform(const u32 *dst, const void *src, unsigned words)
 {
-    if (!sg_ready() || loc == -1) return;
+    const u8 *p = src;
+    while (words >= 2) {
+        u64 a, b;
+        __builtin_memcpy(&a, dst, sizeof(a));
+        __builtin_memcpy(&b, p, sizeof(b));
+        if (a != b) return false;
+        words -= 2;
+        dst += 2;
+        p += 8;
+    }
+    if (!words) return true;
+    u32 tail;
+    __builtin_memcpy(&tail, p, sizeof(tail));
+    return *dst == tail;
+}
+#endif
+
+/* The binding and program cannot change between consecutive setters.
+ * The first effective change captures all preceding geometry. */
+typedef struct {
+    cz_gl_ctx_t *ctx;
+    sg_binary *binary;
+    bool saved;
+} sg_updates;
+
+static void sg_write(sg_updates *group, int loc, int type, int count, const void *value)
+{
+    if (loc == -1) return;
     if (count < 0 || (count && !value)) { gl_error(GL_INVALID_VALUE); return; }
-    sg_binary *b = sg_current();
+    sg_binary *b = group ? group->binary : sg_current();
     int element;
     sg_uniform *u = sg_location(b, loc, &element);
     if (!u) return;
@@ -1138,12 +1179,32 @@ static void sg_set(int loc, int type, int count, const void *value)
             b->units[u->offset[1] + element + i] = (unsigned)units[i];
         return;
     }
+    int width = sg_width(type);
 #ifndef CZ_USER_LIB
-    if (!save_uniform_run(g_ctx, b) && !gl_sync()) return;
+    /* Rebinding the same matrix or colour must not split a pending draw
+     * range. Compare the actual words in both stages, including signed
+     * zero and NaN payloads. Integers and booleans use converted storage. */
+    cz_gl_ctx_t *c = group ? group->ctx : g_ctx;
+    bool pending = !group || !group->saved;
+    if (pending && c->batch_count && !boolean && !sg_integer(type)) {
+        bool same = true;
+        for (int k = 0; k < 2; ++k) {
+            if (u->offset[k] < 0) continue;
+            const u32 *dst = b->values[k] + u->offset[k] + width * element;
+            if (!same_uniform(dst, value, width * count)) {
+                same = false;
+                break;
+            }
+        }
+        if (same) return;
+    }
+    if (pending) {
+        if (!save_uniform_run(c, b) && !gl_sync()) return;
+        if (group) group->saved = true;
+    }
 #else
     if (!gl_sync()) return;
 #endif
-    int width = sg_width(type);
     for (int k = 0; k < 2; ++k) {
         if (u->offset[k] < 0) continue;
         int start = u->offset[k] + width * element;
@@ -1151,15 +1212,21 @@ static void sg_set(int loc, int type, int count, const void *value)
         if (boolean) {
             /* Shared stage IR represents boolean true as a full bit mask. */
             for (int i = 0; i < width * count; ++i) {
-                bool on = sg_unsigned(type) ? ((const unsigned *)value)[i] != 0 :
-                          sg_integer(type) ? ((const int *)value)[i] != 0 :
-                                           ((const float *)value)[i] != 0.0f;
+                /* The browser command stream need not be float-aligned. */
+                u32 word;
+                __builtin_memcpy(&word, (const u8 *)value + sizeof(word)*i, sizeof(word));
+                bool on = sg_integer(type) ? word != 0 : (word & 0x7fffffffu) != 0;
                 dst[i] = on ? ~0u : 0;
             }
             continue;
         }
         if (!sg_integer(type)) {
-            memcpy(dst, value, sizeof(u32) * width * count);
+            switch (width * count) {
+            case 3: __builtin_memcpy(dst, value, 12); break;
+            case 9: __builtin_memcpy(dst, value, 36); break;
+            case 16: __builtin_memcpy(dst, value, 64); break;
+            default: memcpy(dst, value, sizeof(u32) * width * count); break;
+            }
             continue;
         }
         /* Signed ints use numeric floats in the original IR. Unsigned
@@ -1173,6 +1240,32 @@ static void sg_set(int loc, int type, int count, const void *value)
         }
     }
 }
+
+static void sg_set(int loc, int type, int count, const void *value)
+{
+    if (sg_ready()) sg_write(NULL, loc, type, count, value);
+}
+
+#ifndef CZ_USER_LIB
+void cz_webgl_uniform_batch(const cz_webgl_uniform_t *items, unsigned n)
+{
+    cz_gl_ctx_t *c = g_ctx;
+    if (!n || !c) return;
+    if (c->in_begin) { gl_error(GL_INVALID_OPERATION); return; }
+    sg_updates group = {.ctx=c, .binary=sg_bound_binary(c)};
+    for (unsigned i = 0; i < n; ++i) {
+        const cz_webgl_uniform_t *v = &items[i];
+        int type = v->kind;
+        /* Matrix-2 uses 10 in the web command queue, SG_SAMPLER in GL. */
+        if (type == 10) type = SG_MAT2;
+        else if ((type < 1 || type > 4) && type != SG_MAT3 && type != SG_MATRIX) {
+            gl_error(GL_INVALID_VALUE);
+            continue;
+        }
+        sg_write(&group, v->loc, type, v->count, v->data);
+    }
+}
+#endif
 
 static void sg_read(unsigned id, int loc, float *fv, int *iv)
 {
