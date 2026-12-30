@@ -795,6 +795,28 @@ counts. The small-uniform case repeats each tint twice and checks that
 alternating its colour. It also checks the trailing setter, readback
 and the next frame. `webgltest fast` also tests index lifetime and range errors.
 
+### CPU work per WebGL draw
+
+The browser takes a bounded local copy of each command before calling
+GL. Fixed-size copies cover common command arguments and matrix payloads.
+The normal interruption check still runs after draws. Linked programs
+map each valid uniform location directly to its declaration, including
+all array elements. Block members have no location. The setter still
+validates program ownership, types, counts and element offsets.
+
+When appending up to 36 vertices to an already packed batch, the
+frontend snapshots indices, checks the last accessible element for
+every enabled array, then copies float fields using one descriptor per
+attribute. Disabled arrays use the current constant. Unsupported inputs
+return to the generic gather before the draw is published.
+
+For ranged V3D submissions whose vertex stages only read the viewport
+and whose fragment inputs form one contiguous slice, the first resolved
+record serves as a template in cacheable memory. Subsequent records
+get independent FIFO addresses and values. Non-indexed linked ranges
+emit the shader and array primitive packets together. The host V3D
+suite checks packet order, independent FIFO bindings and missing data.
+
 ### Sharing vertex expressions across tiles
 
 VC4 can execute a vertex program again when a primitive spans tiles.

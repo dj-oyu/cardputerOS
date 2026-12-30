@@ -42,25 +42,76 @@ static bool pack_pending(cz_gl_ctx_t *c)
     return true;
 }
 
+/* Resolve the shader layout once per small draw. pack_append has already
+ * checked the largest element of every enabled VBO, including its stride
+ * and component width. Use the same index snapshot for the actual reads.
+ * Converted formats, missing components and matrix inputs use stage_inputs. */
+static bool pack_float_batch(cz_gl_ctx_t *c, const sg_binary *b, const unsigned *elements,
+                             unsigned count)
+{
+    unsigned words = c->packed_words;
+    float *base = c->batch_packed + c->batch_count * words;
+    memset(base, 0, count * words * sizeof(float));
+    for (int i = 0; i < b->vs.symbols_n; ++i) {
+        const sg_symbol *s = &b->vs.symbols[i];
+        if (s->kind != SG_ATTR) continue;
+        if ((unsigned)s->location >= ARR_ATTRIBUTES || s->type < 1 || s->type > 4 ||
+            s->result < 1 || (unsigned)(s->result - 1 + s->type) > words) return false;
+        const gl_array_source_t *a = &c->arrays.attrib[s->location];
+        const u8 *src;
+        size_t stride;
+        float current[4];
+        if (a->enabled) {
+            if (a->type != GL_FLOAT || a->components < s->type) return false;
+            src = a->buffer->bytes + a->pointer;
+            stride = a->stride;
+        } else {
+            if (!arrays_attrib(s->location, 0, current)) return false;
+            src = (const u8 *)current;
+            stride = 0;
+        }
+        float *field = base + (s->result - 1);
+        for (unsigned j = 0; j < count; ++j) {
+            float *dst = field + j * words;
+            const u8 *p = src + stride * elements[j];
+            /* VBO offsets need not be naturally aligned. */
+            switch (s->type) {
+            case 1: __builtin_memcpy(dst, p, 4); break;
+            case 2: __builtin_memcpy(dst, p, 8); break;
+            case 3: __builtin_memcpy(dst, p, 12); break;
+            case 4: __builtin_memcpy(dst, p, 16); break;
+            }
+        }
+    }
+    return true;
+}
+
 /* append_indices has checked the remaining capacity and index storage.
  * Publish the draw only after all its attributes have been validated. */
 static bool pack_append(cz_gl_ctx_t *c, unsigned first, unsigned count,
                         const u8 *indices, size_t width)
 {
+    enum { PACK_LOCAL = 36 };
+    unsigned elements[PACK_LOCAL];
     unsigned last = first + count - 1;
     if (indices) {
         last = 0;
         for (unsigned i = 0; i < count; ++i) {
             unsigned element = arrays_index(indices, width, i);
+            if (count <= PACK_LOCAL) elements[i] = element;
             if (element > last) last = element;
         }
+    } else if (count <= PACK_LOCAL) {
+        for (unsigned i = 0; i < count; ++i) elements[i] = first + i;
     }
     for (unsigned j = 0; j < ARR_ATTRIBUTES; ++j) {
         const gl_array_source_t *a = &c->arrays.attrib[j];
         if (a->enabled && (!a->buffer || a->divisor || !arrays_element(a, last))) return false;
     }
-    if (!pack_vertices(c, sg_current(), c->batch_count, c->packed_words,
-                       first, count, indices, width)) return false;
+    sg_binary *b = sg_current();
+    bool packed = count <= PACK_LOCAL && pack_float_batch(c, b, elements, count);
+    if (!packed && !pack_vertices(c, b, c->batch_count, c->packed_words,
+                                  first, count, indices, width)) return false;
     c->batch_count += count;
     ++c->batch_calls;
     return true;

@@ -75,6 +75,8 @@ typedef struct {
     struct { const sl_block_t *decl; unsigned binding; } block[8];
     u8 block_map[2][8];
     sg_uniform uniforms[2 * SG_SYMBOLS];
+    /* Uniform locations are dense even when block members have no location. */
+    u8 location_index[SG_LOCATIONS];
     int base, count, locations, attrs;
     u32 *scratch;
     u32 *values[2];
@@ -753,7 +755,11 @@ static const char *sg_link(sg_program *p, sg_binary *b)
                     if (s->is_array) strcat(u->active, "[0]");
                     u->offset[0] = u->offset[1] = -1;
                     u->first = s->block ? -1 : b->locations;
-                    if (!s->block) b->locations += s->count;
+                    if (!s->block) {
+                        _Static_assert(2 * SG_SYMBOLS <= 256, "uniform index fits in a byte");
+                        memset(b->location_index + b->locations, j, s->count);
+                        b->locations += s->count;
+                    }
                 }
                 u->offset[k] = s->result - 1;
             }
@@ -1103,12 +1109,10 @@ static bool shader_get(int pname, int *out)
 static sg_uniform *sg_location(sg_binary *b, int loc, int *element)
 {
     if (b && loc >= b->base && loc - b->base < b->locations) {
-        for (int i = b->count - 1; i >= 0; --i) {
-            sg_uniform *u = &b->uniforms[i];
-            if (u->first < 0 || loc - b->base < u->first) continue;
-            *element = loc - b->base - u->first;
-            return u;
-        }
+        int offset = loc - b->base;
+        sg_uniform *u = &b->uniforms[b->location_index[offset]];
+        *element = offset - u->first;
+        return u;
     }
     gl_error(GL_INVALID_OPERATION);
     return NULL;
@@ -1119,6 +1123,28 @@ static sg_uniform *sg_location(sg_binary *b, int loc, int *element)
 #ifndef CZ_USER_LIB
 #include "gl_uniform_runs.inc"
 #endif
+#ifndef CZ_USER_LIB
+/* Common single vectors and matrices. Compare raw words even when the
+ * source is not naturally aligned. No reads beyond the last component. */
+static inline bool same_uniform(const u32 *dst, const void *src, unsigned words)
+{
+    const u8 *p = src;
+    while (words >= 2) {
+        u64 a, b;
+        __builtin_memcpy(&a, dst, sizeof(a));
+        __builtin_memcpy(&b, p, sizeof(b));
+        if (a != b) return false;
+        words -= 2;
+        dst += 2;
+        p += 8;
+    }
+    if (!words) return true;
+    u32 tail;
+    __builtin_memcpy(&tail, p, sizeof(tail));
+    return *dst == tail;
+}
+#endif
+
 static void sg_set(int loc, int type, int count, const void *value)
 {
     if (!sg_ready() || loc == -1) return;
@@ -1156,7 +1182,7 @@ static void sg_set(int loc, int type, int count, const void *value)
         for (int k = 0; k < 2; ++k) {
             if (u->offset[k] < 0) continue;
             const u32 *dst = b->values[k] + u->offset[k] + width * element;
-            if (memcmp(dst, value, sizeof(u32) * width * count)) {
+            if (!same_uniform(dst, value, width * count)) {
                 same = false;
                 break;
             }
@@ -1182,7 +1208,12 @@ static void sg_set(int loc, int type, int count, const void *value)
             continue;
         }
         if (!sg_integer(type)) {
-            memcpy(dst, value, sizeof(u32) * width * count);
+            switch (width * count) {
+            case 3: __builtin_memcpy(dst, value, 12); break;
+            case 9: __builtin_memcpy(dst, value, 36); break;
+            case 16: __builtin_memcpy(dst, value, 64); break;
+            default: memcpy(dst, value, sizeof(u32) * width * count); break;
+            }
             continue;
         }
         /* Signed ints use numeric floats in the original IR. Unsigned

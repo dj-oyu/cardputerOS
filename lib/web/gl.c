@@ -566,6 +566,27 @@ static void say_commands(void)
     memset(commands, 0, sizeof commands);
 }
 
+/* A command can begin at an unaligned byte in the scripts' queue. Keep
+ * the local snapshot, but let the freestanding compiler inline the loads
+ * for fixed-size arguments and the common matrix payloads. The caller
+ * has already checked the complete span against the command list. */
+static inline void command_words(value_t *v, const char *s, size_t words)
+{
+    switch (words) {
+    case 1:  __builtin_memcpy(v, s,  4); return;
+    case 2:  __builtin_memcpy(v, s,  8); return;
+    case 3:  __builtin_memcpy(v, s, 12); return;
+    case 4:  __builtin_memcpy(v, s, 16); return;
+    case 5:  __builtin_memcpy(v, s, 20); return;
+    case 6:  __builtin_memcpy(v, s, 24); return;
+    case 7:  __builtin_memcpy(v, s, 28); return;
+    case 8:  __builtin_memcpy(v, s, 32); return;
+    case 9:  __builtin_memcpy(v, s, 36); return;
+    case 16: __builtin_memcpy(v, s, 64); return;
+    default: memcpy(v, s, 4 * words); return;
+    }
+}
+
 /* 1: the canvas looks different now. */
 static int run(context_t *c, const char *s, size_t n)
 {
@@ -573,12 +594,12 @@ static int run(context_t *c, const char *s, size_t n)
     n /= 4;
     for (size_t i = 0; i < n;) {
         u32 op;
-        memcpy(&op, s + 4 * i++, 4);
+        __builtin_memcpy(&op, s + 4 * i++, 4);
         if (op >= C_COUNT || values[op] > n - i)
             break;
         size_t k = values[op];
         commands[op]++;
-        memcpy(v, s + 4 * i, 4 * k);
+        command_words(v, s + 4 * i, k);
         i += k;
         if (op == C_UNIFORM) {   /* where, what, how many; the numbers */
             size_t each = numbers_of(v[1].u);
@@ -587,7 +608,7 @@ static int run(context_t *c, const char *s, size_t n)
                 fail(c, GL_INVALID_VALUE);
                 break;
             }
-            memcpy(v + 3, s + 4 * i, 4 * each * v[2].u);
+            command_words(v + 3, s + 4 * i, each * v[2].u);
             i += each * v[2].u;
             uniform(c, v[0].i, v[1].i, v[2].i, v + 3);
             continue;

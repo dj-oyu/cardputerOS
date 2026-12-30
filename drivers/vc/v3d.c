@@ -985,6 +985,21 @@ static int linked_stage(const cz_v3d_linked_draw_t *d, const sl_native_code_t *s
     return 0;
 }
 
+/* Shared clip-space vertices leave only the viewport in the two vertex
+ * FIFOs. The fragment stage may still take a contiguous uniform slice.
+ * All other token streams require the full resolver for each range. */
+static bool linked_simple_fifos(const sl_native_t *p)
+{
+    if (p->vs.count != 2 || p->cs.count != 2 ||
+        p->vs.input[0] != SL_NATIVE_WIDTH || p->vs.input[1] != SL_NATIVE_HEIGHT ||
+        p->cs.input[0] != SL_NATIVE_WIDTH || p->cs.input[1] != SL_NATIVE_HEIGHT ||
+        !p->fs.count || p->fs.count > 64 || p->fs.input[0] > 64 - p->fs.count)
+        return false;
+    for (unsigned i = 1; i < p->fs.count; ++i)
+        if (p->fs.input[i] != p->fs.input[0] + i) return false;
+    return true;
+}
+
 static int linked_record(const cz_v3d_linked_draw_t *d)
 {
     _Static_assert(3 * SL_NATIVE_INPUTS <= CZ_V3D_LINKED_FIFO_WORDS,
@@ -1023,6 +1038,28 @@ static int linked_record(const cz_v3d_linked_draw_t *d)
         if (!rc) rc = linked_stage(&draw, &p->cs, 1, 24, r, fifo + vs);
         if (!rc) rc = linked_stage(&draw, &p->fs, 2, 0, r, fifo + vs + cs);
         if (rc) return rc;
+        /* The first range validated all three stages, adapted the FS tail
+         * and cleaned the code. Patch FIFO addresses in cached memory so
+         * subsequent records never read back from the uncached DMA pool. */
+        if (!i && n > 1 && linked_simple_fifos(p)) {
+            u32 record[V3D_GL_REC_BYTES / sizeof(u32)];
+            memcpy(record, g_gl_recs, sizeof(record));
+            u32 width = v3d_f32_bits((float)(d->vp_w ? d->vp_w : d->width));
+            u32 height = v3d_f32_bits((float)(d->vp_h ? d->vp_h : d->height));
+            for (unsigned j = 1; j < n; ++j) {
+                const u32 *values = d->ranges[j].fragment_uniforms;
+                if (!values) return -CZ_EINVAL;
+                u32 *u = g_gl_unif + j * g_gl_stride;
+                u[0] = u[vs] = width;
+                u[1] = u[vs+1] = height;
+                memcpy(u + vs + cs, values + p->fs.input[0], p->fs.count * sizeof(u32));
+                record[20/4] = V3D_BUS(u);
+                record[32/4] = V3D_BUS(u + vs);
+                record[8/4] = V3D_BUS(u + vs + cs);
+                memcpy(g_gl_recs + j * V3D_GL_REC_BYTES, record, sizeof(record));
+            }
+            break;
+        }
     }
     unsigned vertices = d->indices ? d->vertex_count : d->count;
     if (v3d_cached(d->vertices))
@@ -1386,6 +1423,26 @@ static void v3d_bcl_gl_draws(v3d_cl_t *cl, const cz_v3d_frame_t *f,
          * particular do not restart binning, clear tiles or reset depth. */
         unsigned n = linked ? linked->range_count : 0;
         unsigned first = d->first;
+        if (n && !linked->indices) {
+            /* These two packets have no reserved bytes. Emit every field
+             * once, without first clearing the payload or reading the one
+             * known attribute selector back from the DMA record. */
+            enum { PAIR_BYTES = 5 + 10 };
+            if (!cl_space(cl, n * PAIR_BYTES)) return;
+            u8 *dst = cl->p + cl->pos;
+            for (unsigned j = 0; j < n; ++j, dst += PAIR_BYTES) {
+                unsigned count = linked->ranges[j].count;
+                dst[0] = PK_SHADER_STATE_GL;
+                cl_p32(dst, 1, V3D_BUS(g_gl_recs + (i+j) * V3D_GL_REC_BYTES) | 1u);
+                dst[5] = PK_ARRAY_PRIM;
+                dst[6] = (u8)d->mode;
+                cl_p32(dst, 7, count);
+                cl_p32(dst, 11, first);
+                first += count;
+            }
+            cl->pos += n * PAIR_BYTES;
+            continue;
+        }
         for (unsigned j = 0; j < (n ? n : 1); ++j) {
             unsigned count = n ? linked->ranges[j].count : d->count;
             u8 *sh = cl_pkt(cl, PK_SHADER_STATE_GL, 4);
