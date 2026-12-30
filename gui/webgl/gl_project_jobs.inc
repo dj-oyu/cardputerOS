@@ -4,6 +4,32 @@ enum {
     PROJECT_PARTS = 4, PROJECT_GROUP = 128,
     PROJECT_LIMIT = PROJECT_PARTS * PROJECT_GROUP, PROJECT_MIN = 96
 };
+/* Short bursts of worker activity can fall between governor samples.
+ * Wait for two substantial bursts before hinting. No timer runs here:
+ * only a new drain can renew the hint. */
+struct project_load {
+    u64 window, previous, last_hint;
+    unsigned faces;
+};
+
+static bool project_busy(struct project_load *load, u64 now, unsigned faces)
+{
+    if (now - load->window > 100000) {
+        load->window = now;
+        load->faces = 0;
+    }
+    load->faces += faces;
+    if (load->faces < 8 * PROJECT_LIMIT) return false;
+    load->faces = 0;
+    load->window = now;
+    u64 prev = load->previous;
+    load->previous = now;
+    if (!prev || now - prev > 100000 || now - load->last_hint < 100000)
+        return false;
+    load->last_hint = now;
+    return true;
+}
+
 struct project_queue {
     unsigned count, room, span, last_transform;
     float *first_stream;
@@ -19,6 +45,7 @@ struct project_queue {
         u16 indices[3*PROJECT_GROUP];
         float stream[3*PROJECT_GROUP*5];
     } blocks[PROJECT_LIMIT/PROJECT_GROUP];
+    struct project_load load;
 };
 
 /* The common draw already proved count != 0 and passes changed=false.

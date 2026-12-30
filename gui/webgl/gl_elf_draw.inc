@@ -7,6 +7,7 @@ extern int cz__gl_elf_submit(u32 *, const char *, const cz_v3d_linked_draw_t *, 
 #include "gl_project.inc"
 #include "gl_project_guard.inc"
 #include <cz/smp.h>
+#include <cz/services.h>
 #include "gl_project_jobs.inc"
 /* CPU-readable and GPU-readable indices, charged to the owning context.
  * Cache entries are hints. Never assume a client kept memory unchanged
@@ -327,6 +328,8 @@ static void project_drain(cz_gl_ctx_t *c)
     struct project_queue *q = p->jobs;
     if (!q || !q->count) return;
     q->first_stream = c->layer_stream + p->vertices*LAYER_WORDS;
+    if (project_busy(&q->load, cz_time_us(), q->count))
+        cz_pm_request_boost(180);
     project_run(q);
     unsigned n = p->vertices, accepted = 0;
     u16 *out = p->indices + c->batch_count;
@@ -563,6 +566,7 @@ static bool compact_reserve(cz_gl_ctx_t *c)
         if (c->compact) {
             c->compact->jobs = (struct project_queue *)((u8 *)c->compact + bytes);
             c->compact->jobs->count = 0;
+            c->compact->jobs->load = (struct project_load){0};
         } else {
             c->compact = cz_malloc(bytes);
             if (c->compact) c->compact->jobs = NULL;

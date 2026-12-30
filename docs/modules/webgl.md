@@ -1056,6 +1056,15 @@ The last group can be partial. Bounds on position, zoom and offsets ensure
 that queued draws cannot require a late shader fallback. State changes,
 unsupported draws and capacity limits drain the pending prefix before
 switching paths. Discarding a whole batch also discards its queued faces.
+
+The projection queue tracks bursts per context. Completing 4096 queued
+faces within 100 ms twice, with no more than 100 ms between completions,
+requests a 180 ms CPU boost from the existing governor. Requests are
+spaced at least 100 ms apart. A single large frame can meet both thresholds.
+Only queue drains update this state, so an idle layer cannot renew the
+request. Power-save policy ignores the request. Repeated heavy frames can
+keep the CPU at the higher frequency and increase power consumption.
+
 The host webgl_fragment suite exercises reverse completion, short-lived
 arrays, colour changes, reuse, range boundaries and the scalar tail.
 

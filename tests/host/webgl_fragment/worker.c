@@ -165,8 +165,27 @@ static void check_reuse(void)
     }
 }
 
+static void check_project_load(void)
+{
+    struct project_load load = {0};
+    /* One heavy draw, or many widely spaced draws, must not request boost. */
+    for (unsigned i = 1; i <= 16; ++i)
+        assert(!project_busy(&load, 200000u * i, PROJECT_LIMIT));
+    for (unsigned i = 1; i < 15; ++i)
+        assert(!project_busy(&load, 3200000u + 1000*i, PROJECT_LIMIT));
+    assert(project_busy(&load, 3215000, PROJECT_LIMIT));
+    for (unsigned i = 1; i <= 16; ++i)
+        assert(!project_busy(&load, 3215000u + 1000*i, PROJECT_LIMIT));
+    for (unsigned i = 1; i < 8; ++i)
+        assert(!project_busy(&load, 3320000u + 1000*i, PROJECT_LIMIT));
+    assert(project_busy(&load, 3328000, PROJECT_LIMIT));
+    for (unsigned i = 0; i < 8; ++i)
+        assert(!project_busy(&load, 4000000u + 1000*i, PROJECT_LIMIT));
+}
+
 int main(void)
 {
+    check_project_load();
     (void)layer_projection_match;
     (void)layer_projection_set;
     for (unsigned i = 1; i <= CZ_ARRAY_SIZE(q.in); ++i) check(i);
