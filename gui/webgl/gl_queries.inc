@@ -254,32 +254,45 @@ void glGetShaderSource(unsigned shader, int size, int *length, char *source)
     if (s) sg_log(s->source, size, length, source);
 }
 
+/* Keep the lookup tables and generic error path out of the projected
+ * color setter. Only one packed word crosses the owner lookup. */
+static __attribute__((noinline)) void attrib_opaque(cz_gl_ctx_t *c, u32 packed)
+{
+    u8 x = packed, y = packed >> 8, z = packed >> 16;
+    if (c && !c->lost && !c->failure &&
+        (c->batch_xyz || c->batch_int_xy || attrib_snapshot(c))) {
+        replace_rgb(c, 1);
+        float *v = c->arrays.current[1];
+        v[0] = color_byte[x];
+        v[1] = color_byte[y];
+        v[2] = color_byte[z];
+        v[3] = 1.f;
+        return;
+    }
+    attrib_general(1, color_byte[x], color_byte[y], color_byte[z], 1.f);
+}
+
+/* Keep the four float table lookups and attrib_set's owner check on
+ * this branch. Inlining them into the common path makes it save extra
+ * registers across cz_thread_self even when no floats are needed. */
+static __attribute__((noinline)) void attrib_bytes(unsigned i, u8 x, u8 y, u8 z, u8 w)
+{
+    attrib_set(i, color_byte[x], color_byte[y], color_byte[z], color_byte[w]);
+}
+
 void glVertexAttrib4Nub(unsigned i, u8 x, u8 y, u8 z, u8 w)
 {
-    /* Specialise the common location and opaque alpha before the owner
-     * lookup. Only RGB needs to survive the call to cz_thread_self.
-     * Keep the table values exact for later queries and float setters. */
-    if (i == 1 && w == 255) {
-        cz_gl_ctx_t *c = gl_hot_context();
+    if (i != 1 || w != 255)
+        return attrib_bytes(i, x, y, z, w);
+    u32 packed = x | ((u32)y << 8) | ((u32)z << 16) | 0xff000000u;
+    cz_gl_ctx_t *c = gl_hot_context();
 #ifndef CZ_USER_LIB
-        if (c && projected_ready(c)) {
-            c->pending_rgb = x | ((u32)y << 8) | ((u32)z << 16) | 0xff000000u;
-            return;
-        }
-#endif
-        if (c && !c->lost && !c->failure &&
-            (c->batch_xyz || c->batch_int_xy || attrib_snapshot(c))) {
-            replace_rgb(c, 1);
-            float *v = c->arrays.current[1];
-            v[0] = color_byte[x];
-            v[1] = color_byte[y];
-            v[2] = color_byte[z];
-            v[3] = 1.f;
-            return;
-        }
-        return attrib_general(1, color_byte[x], color_byte[y], color_byte[z], 1.f);
+    if (c && projected_ready(c)) {
+        c->pending_rgb = packed;
+        return;
     }
-    attrib_set(i, color_byte[x], color_byte[y], color_byte[z], color_byte[w]);
+#endif
+    return attrib_opaque(c, packed);
 }
 
 void glVertexAttrib1f(unsigned i, float x) { glVertexAttrib4f(i, x, 0, 0, 1); }

@@ -996,6 +996,7 @@ static __attribute__((noinline)) void elements_general(int mode, int count, int 
 
 #ifndef CZ_USER_LIB
 static bool append_projected(cz_gl_ctx_t *c, const u8 *indices);
+static void draw_projected_one(cz_gl_ctx_t *c, const u8 *indices);
 #endif
 
 /* Keep first draws, XY quads and the other layout checks out of the
@@ -1031,11 +1032,8 @@ void glDrawElements(int mode, int count, int type, const void *indices)
      * Layout changes and drains revoke the XYZ layout proof. */
     if (layer_triangle(mode, count, type, indices)) {
         cz_gl_ctx_t *c = gl_hot_context();
-        if (c && projected_ready(c)) {
-            if (!append_projected(c, indices))
-                elements_general(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, indices);
-            return;
-        }
+        if (c && projected_ready(c))
+            return draw_projected_one(c, indices);
         return elements_small(c, 3, indices);
     }
     if (count == 6 &&
