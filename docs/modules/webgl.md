@@ -998,3 +998,18 @@ can switch to one sample for the context. Check GL_MULTISAMPLE after
 submission. Retained RGB565 coverage remains a separate path. The
 hardware matrix test checks 654 draws with changing uniforms and VBOs,
 solid centres, partially covered edges and a single submission.
+
+### Vertex JIT uniform operands
+
+For coordinate and vertex programs, defer eligible uniform reads to the
+first use. If a scalar is needed only by one floating multiply, add or
+subtract, consume one FIFO token directly on that instruction. The other
+operand can use either register bank. With an A-bank source the FIFO uses
+port B. When both operands need distinct reads, emit the other load first
+and keep the descriptor sequence in hardware read order. The feedback
+path retains the existing instruction selection.
+
+This preserves intermediate matrix-vector results, subtraction order and
+the existing uniform layout. Reassociating matrix products could change
+rounding. The vsnative test executes both streams for all 16 lanes,
+including a separate normal transform, repeated reads and subtraction.

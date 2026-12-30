@@ -36,6 +36,12 @@ static void exercise_layout(const char *src, bool full)
     for (int i = 0; i < 16; i++) u[i] = bits(i % 5 ? .0625f : 1.f);
     u[16] = bits(1.25f);
     if (p->uniforms == 48) {
+        if (strstr(src, "A*(B*(C*")) {
+            /* Every coefficient is consumed just once. The direct FIFO
+             * path must keep its ordering and avoid an explicit MOV. */
+            assert(native.cs.count == 50 && native.vs.count == 50);
+            assert(native.cs.words < 190 && native.vs.words < 190);
+        }
         printf("Three matrices: %u CS and %u VS words\n", native.cs.words, native.vs.words);
         for (int i = 16; i < 48; ++i)
             u[i] = bits((i % 16) % 5 ? (i % 7 - 3) / 64.f : 1.f);
@@ -43,6 +49,11 @@ static void exercise_layout(const char *src, bool full)
     if (p->uniforms > 64) {
         for (unsigned i = 0; i < p->uniforms; i++) u[i] = bits(i / 512.f);
         u[0] = bits(126.f);
+    }
+    if (strstr(src, "uniform mat3 normals;")) {
+        assert(native.cs.count == 34 && native.vs.count == 43);
+        for (int i = 16; i < 32; ++i) u[i] = bits(i % 5 ? (i % 7 - 3)/64.f : 1.f);
+        for (int i = 0; i < 9; ++i) u[32+i] = bits((i-4)/8.f);
     }
     if (s.integer_ops) u[0] = 0x80000001u;
     for (int l = 0; l < 16; l++)
@@ -263,6 +274,15 @@ static void rejected(void)
 
 int main(void)
 {
+    exercise("attribute vec3 p,n;uniform mat4 view,projection;uniform mat3 normals;"
+             "varying vec3 light;void main(){vec4 eye=view*vec4(p,1.);"
+             "gl_Position=projection*eye;light=normals*n;}");
+    exercise("attribute vec3 p;uniform mat4 A,B,C;"
+             "void main(){gl_Position=A*(B*(C*vec4(p,1.)));}");
+    exercise("attribute vec3 p;uniform vec4 u;uniform float e;"
+             "void main(){gl_Position=vec4(p.x-u.x,u.y-p.y,u.z*e+p.z,u.w);}");
+    exercise("attribute vec3 p;uniform float k;"
+             "void main(){gl_Position=vec4(p,k*k);}");
     exercise("attribute vec3 p;uniform mat4 A,B,C;"
              "void main(){gl_Position=A*B*C*vec4(p,1.);}");
     exercise("attribute vec3 p,n;uniform mat4 A,B,C;varying vec3 normal;"

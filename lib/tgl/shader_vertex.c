@@ -161,6 +161,38 @@ static void move_value(qpu_asm_t *a, const sl_prog_t *p, const value_t *v, int d
     }
 }
 
+/* A single-use uniform can feed the ALU directly. qx_alu normally
+ * reserves A for the FIFO, which adds a move for A-bank attributes.
+ * Select B instead in that case. Keep operand order, including FSUB. */
+static void uniform_b(qpu_asm_t *a, int dst, int x, int y, int op)
+{
+    int ra = (x == QX_USRC ? y : x) - QR_RA_BASE;
+    qa_guard(a, ra, -1, false, false);
+    v3d_qpu_msf_t i = v3d_qpu_idle_pair(QPU_SIG_NONE);
+    i.raddr_a = ra;
+    i.raddr_b = QPU_R_UNIF;
+    unsigned lhs = x == QX_USRC ? QPU_MUX_B : QPU_MUX_A;
+    unsigned rhs = y == QX_USRC ? QPU_MUX_B : QPU_MUX_A;
+    int wa = qa_is_ra(dst) ? dst - QR_RA_BASE : -1;
+    int wb = qa_is_rb(dst) ? dst - QR_RB_BASE : -1;
+    if (op == SL_FMUL) {
+        i.ws = wa >= 0;
+        i.cond_mul = QPU_COND_ALWAYS;
+        i.op_mul = QPU_OP_MUL_FMUL;
+        i.waddr_mul = wa >= 0 ? wa : wb;
+        i.mux_mul_a = lhs;
+        i.mux_mul_b = rhs;
+    } else {
+        i.ws = wb >= 0;
+        i.cond_add = QPU_COND_ALWAYS;
+        i.op_add = op == SL_FADD ? QPU_OP_ADD_FADD : QPU_OP_ADD_FSUB;
+        i.waddr_add = wa >= 0 ? wa : wb;
+        i.mux_add_a = lhs;
+        i.mux_add_b = rhs;
+    }
+    qa_raw(a, v3d_qpu_msf(&i), wa, wb, false);
+}
+
 static bool expression(qpu_asm_t *a, const sl_prog_t *p, const value_t *v,
                        const sl_ins_t *s, int dst)
 {
@@ -184,7 +216,9 @@ static bool expression(qpu_asm_t *a, const sl_prog_t *p, const value_t *v,
         }
     }
     int x = src[0], y = n == 1 ? x : src[1];
-    if (s->op == SL_MOV) {
+    if ((x == QX_USRC && qa_is_ra(y)) || (y == QX_USRC && qa_is_ra(x))) {
+        uniform_b(a, dst, x, y, s->op);
+    } else if (s->op == SL_MOV) {
         QX_MOV(dst, x);
     } else if (s->op >= SL_FADD && s->op <= SL_XOR) {
         qx_alu(a, false, ops[s->op], QPU_COND_ALWAYS, false, dst, x, y);
@@ -323,14 +357,15 @@ static bool build(const sl_prog_t *p, const sl_stage_t *s, value_t *v,
          * live here exhausts both banks before the first multiply. Pull each
          * scalar at its first consumer, in FIFO order. Keep direct
          * outputs eager since the epilogue reads them outside the IR. */
-        if (ins->op == SL_UNIF && result->last <= p->nraw && p->uniforms > 32) {
+        if (ins->op == SL_UNIF && result->last <= p->nraw && (!feedback || p->uniforms > 32)) {
             if ((u32)ins->a >= p->uniforms) return false;
             result->def = i + 1;
             continue;
         }
         i32 src[3];
         int n = 0;
-        if (p->uniforms > 32) {
+        if (!feedback || p->uniforms > 32) {
+            int direct = -1;
             if (result->gather) src[n++] = result->gather - 1;
             else if (!result->pick) n = sl_reads(ins, src);
             for (int j = 0; j < n; ++j) {
@@ -338,12 +373,24 @@ static bool build(const sl_prog_t *p, const sl_stage_t *s, value_t *v,
                 const sl_ins_t *def = definition(p, v, src[j]);
                 if (!def || def->op != SL_UNIF || v[src[j]].def > i ||
                     out->count >= fifo_limit) return false;
+                /* Emit at most one FIFO read in an instruction. If the other
+                 * operand also needs loading, its MOV consumes a token first. */
+                if (!feedback && direct < 0 && v[src[j]].last == i + 1 &&
+                    (ins->op == SL_FMUL || ins->op == SL_FADD || ins->op == SL_FSUB)) {
+                    direct = def->a;
+                    v[src[j]].reg = QX_USRC;
+                    continue;
+                }
                 int r = alloc_value(until, i + 1, v[src[j]].last, owner, v, src, n);
                 if (r < 0) return false;
                 owner[r - QR_RA_BASE] = src[j] + 1;
                 out->input[out->count++] = def->a;
                 QX_MOV(r, QX_USRC);
                 v[src[j]].reg = r;
+            }
+            if (direct >= 0) {
+                if (out->count >= fifo_limit) return false;
+                out->input[out->count++] = direct;
             }
         }
         if (ins->op == SL_VARY) {
