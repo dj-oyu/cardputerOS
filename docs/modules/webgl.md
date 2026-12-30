@@ -16,9 +16,9 @@ reuse of a buffer after recording.
 Programmable targets are 1–512 pixels on each axis. Between frames,
 `cz_gl_resize(ctx, w, h)` changes the bound, drained context's default
 surface, preserving objects, viewport and scissor. Set the new viewport
-explicitly. A failed allocation leaves the old picture intact. Unaligned
-widths (including 150×110) use software coverage to keep RGB565 stores
-within the allocation. This applies to offscreen attachments too. The
+explicitly. A failed allocation leaves the old picture intact. For linked kernel draws, private
+planes round the raster pitch up to eight pixels and copy back visible
+columns only. The public image stays tightly packed. The earlier
 150×110 test on hardware wrote as many bytes as 152×110 into oversized
 diagnostic buffers. The excess was 440 bytes for RGB565 and 880 bytes
 for each RGBA8 or Z/S plane. A 16-byte-aligned base alone is insufficient.
@@ -49,15 +49,37 @@ can be fixed-size arrays. The linker matches their element type, array shape
 and length across stages. Query a uniform array by base name or element name
 and use a counted setter to update consecutive elements. Matrix uniforms
 support mat2, mat3 and mat4. Integer uniform setters preserve the original
-integer for readback. Shader arithmetic uses the numeric FP32 representation
-and can round integers beyond the exact range of that format. Attribute and sampler arrays remain unsupported.
-Use up to eight fragment `sampler2D` uniforms at level zero. Each lookup
+integer for readback. Signed integer arithmetic uses the numeric FP32 representation
+and can round integers beyond the exact range of that format. Attribute arrays
+remain unsupported. Vertex uniforms can use 512 scalar words (128 vec4),
+fragment uniforms 64 (16 vec4). Kernel vertex programs can select from all 512
+words. The native FIFO receives only live components (128 input tokens
+including driver parameters). For large arrays, up to eight recognized
+component selections indexed by a uniform are resolved when filling the
+FIFO. For a per-vertex selector the QPU can also read a bounded
+component directly through TMU0 from the existing uniform allocation. The
+driver validates the entire range and cleans the array before submission.
+Only recognized selection chains in large arrays qualify. ELF submissions
+retain the 64-word ceiling. Use glUniform1iv for sampler2D arrays
+indexed by constants or statically unrolled loop counters. Array elements
+and single samplers share the same eight slots.
+
+The fragment evaluator implements dFdx, dFdy and fwidth on floats and
+vectors. It evaluates the two axis neighbours in the same 2×2 GL quad,
+including extrapolated samples beyond triangle edges. Gradients use
+perspective-correct interpolation and a bottom-left GL origin. Helpers
+follow the covered sample's control flow. Avoid derivatives in divergent
+branches and higher-order derivatives. Programs without derivatives use
+one lane. The linked fragment backend uses element numbers and
+predicated register rotations for neighbour exchange. Odd target heights
+use a spare top row for derivatives to align the two quad origins.
+Use up to eight fragment samplers. Each `sampler2D` lookup
 can compute its own UVs. The sketch profile retains its four channels.
 For `GL_POINTS` the vertex shader can write `gl_PointSize` (default 1,
 clamped to 1–64 pixels). Query `GL_ALIASED_POINT_SIZE_RANGE` for these limits.
 Fragment `gl_PointCoord` starts at the upper left and increases downwards.
 Eligible sprites and multi-sampler draws use the native path below.
-Cube maps share the eight units and use CPU evaluation at level zero.
+Cube maps share the eight units. Scalar 2D and cube sampling defaults to the base level.
 A cube and a 2D sampler cannot reference the same unit during a draw.
 Scalar bool uniforms accept float or integer setters and read back as 0 or 1.
 
@@ -77,31 +99,140 @@ and emitter. Generated code belongs to the linked executable. Link failure
 in the optional backend leaves the CPU implementation available. Applications
 cannot pass in machine code through the GL API.
 
-A full-viewport triangle or point draw on the RGB565 or RGBA8 default
-target can take this path. The driver honours triangle face culling.
-Consecutive draws can reload colour when depth testing is off. The path
-requires normal depth range, no polygon offset, MSAA, blend or stencil,
-and writes to all active colour channels. On VC4, linear RGBA8 uses format
+Line pairs, strips and loops use vertex array primitive mode 1 and packet
+99 for widths from 1 through 64 pixels. Strips and loops gather shared
+endpoints in the existing vertex queue. The exact coverage check in
+`webgltest lines` uses horizontal and vertical edges with even widths.
+Triangles, strips, fans, quads and points can use a full or contained viewport on the RGB565
+or RGBA8 default target or an RGBA texture framebuffer. Each dimension is at most 512. The texture path
+uses a temporary aligned RGBA surface and flips rows on import and export.
+The driver honours triangle face culling. Consecutive draws can reload
+colour and Z/S together. Source-over blending uses a QPU tile colour read
+for straight or premultiplied input and preserves conditional writes.
+The path requires normal depth range, no polygon offset and writes to all
+active colour channels. On VC4, linear RGBA8 uses format
 1 in tile rendering mode configuration and format 0 in a general tile load
 (AG100-R, pp. 67 and 71). The device test draws two triangles in separate
-calls and checks both premultiplied colours and the transparent background. Depth testing needs fresh
-depth, writes enabled and LESS or LEQUAL. Draws with queued geometry or
-too many vertices use the existing path. The hardware record consumes eight
-FP32 slots per vertex. A matching interleaved VBO is read in place from
+calls and checks both premultiplied colours and the transparent background. The Z/S path supports all depth
+comparisons and can retain packed depth/stencil between calls. Stencil
+state must be representable in the tile setup. A matrix or another
+draw-constant attribute can move to uniforms. A wider per-vertex
+layout can use a second VPM read setup (32 scalar slots total).
+A matching interleaved VBO is read in place from
 shared DRAM. Other layouts and indexed draws use the existing vertex queue.
 The driver cleans the code and vertex ranges and fills the CS, VS and FS
-uniform streams in its GL arena. Up to eight RGBA images share the existing 256 KiB
-TMU atlas. Each distinct image starts at a 4 KiB boundary. Repeated bindings
-share the same pages, and unchanged revisions can reuse tiled data.
-Larger sets fall back to CPU evaluation. Early depth rejection is disabled for conditional discard.
+uniform streams in its GL arena. Early depth rejection is disabled for conditional discard.
 The depth plane occupies complete cache lines and receives Z/S tile stores
 before the color store. Bits 31 through 8 contain the 24-bit depth,
-which is normalized in place.
+which is normalized in place on software access. Two general loads need
+tile coordinates and a no-op store with all clears disabled between them.
 
-Limits include eight scalar attributes, eight scalar interpolants, equal
-minification and magnification filters per sampler, 512 instructions
-and 128 uniform words per stage. Unsupported programs (including fragment
-coordinate reads) and unsupported state use the CPU stage evaluator. On
+### ES 3 shader and object subset
+
+Use `<cz/gl.h>` for the ES entry points. Matrix attributes occupy consecutive
+locations by column. The software path accepts mat2 through mat4 even if
+their columns exceed the native record. GLSL ES 300 supports in/out,
+explicit locations, texture(), unsigned uniform setters and std140 blocks
+(up to eight blocks sharing the stage limits, column-major, no structs
+or block arrays). The software evaluator preserves all 32 bits for uint and
+uvec arithmetic, shifts, bitwise operators, division, remainder and bit
+casts. Signed int arithmetic still uses float and can round above 2^24.
+The linked QPU backends accept word addition,
+subtraction, bitwise logic, shifts and bit casts. Straight-line programs
+can also use 32-bit products built from 16-bit partial products, unsigned
+comparisons, min/max and division or remainder. Constant divisors use
+shifts or reciprocal multiplication. Variable divisors use 32 restoring
+steps per lane. A quotient and remainder on the same operands share one
+division. Kernel stages support up to 4096 instructions, and unsigned
+casts use native lowering. The ELF submission limit remains 512.
+Query std140 names, indices, offsets and strides with glGetUniformIndices,
+glGetActiveUniformsiv, glGetActiveUniformBlockiv and glGetActiveUniformBlockName.
+
+An FBO has up to four colour attachments. Use glDrawBuffers with matching
+output locations or GL_NONE, and glReadBuffer to choose the source for
+readback and blits. On VC4 a draw to multiple RGBA8 texture
+targets can issue one pass per enabled output. Additional programs are
+compiled lazily by changing the final RGBA operands on a private copy.
+This path requires triangles without samplers or stencil tests.
+It accepts supported source-over modes and writable LESS/LEQUAL depth.
+All passes start with the same depth contents. Non-final passes use a
+single temporary depth plane within the context budget and only the last
+pass publishes depth. Full RGBA8 clears initialize the texture and its
+readback planes directly. NEON writes eight pixels per iteration when
+reversing rows and splitting the result into RGB565, low bits and alpha.
+Other draws use software with shared depth and stencil tests. Run `webgltest mrt`, `uint` and `es` for these cases.
+Immutable 2D, cube, 3D and array storage supports R8, RG8, RGB8, RGBA8,
+RGB565 and the R, RG, RGB and RGBA variants of 16F and 32F.
+The scalar fragment backend accepts `textureLod` on these targets.
+For a constant or uniform slice, native draws can bind the selected RGBA8
+plane directly as a 2D texture. Each slice has a separate cache identity.
+Use matching nearest filters for volumes and matching nearest or linear
+filters for arrays. Direct TMU loads also handle per-fragment Z, selected explicit
+LOD and adjacent mip interpolation. Implicit gradients for this path
+are limited to recognized coordinate expressions. Array layer selection is discrete. Volume filtering interpolates
+between slices before blending the two mip levels. Sampler objects override
+filter, wrap and LOD clamps. Texture base and max levels limit the available
+chain. Compare mode and function are queryable state, without shadow samplers.
+`webgltest formats` exercises a clamped R8 volume and a layered RG16F mip.
+
+Transform feedback
+captures float/vector outputs including arrays from non-indexed points,
+lines or triangles, with optional rasterizer discard. Pausing preserves
+the object's write position while another object is bound. On hardware,
+the kernel can run the vertex expression as 16-lane SRQ jobs, then pack
+the valid results in submission order. The regular draw still executes
+the VS for rasterization. If job setup fails, the frontend restores the
+write cursors before retrying. Dynamic uniform gathers during capture
+and excess VPM requirements can force scalar execution. The browser
+bindings are tested separately from the GL library. These subsets do not establish
+WebGL 2 conformance.
+
+`GL_FLOAT`, `GL_HALF_FLOAT_OES` and `GL_HALF_FLOAT` uploads preserve the
+component layout and precision in memory. Use matching transfer widths
+for subimages and sized formats. Software sampling converts half values
+to float before interpolation. RGB and RGBA work on all texture targets.
+2D and cube textures also support floating-point alpha, luminance and
+luminance-alpha. Mipmap generation averages in float. Scalar GLSL preserves
+values outside [0,1] through shader arithmetic.
+For nearest 2D and cube sampling, the driver can compact storage in
+place when every decoded component round-trips bit-for-bit via RGBA8
+and each input pixel occupies at least four bytes. The first use scans
+the image. Partial updates restore the original format first.
+The direct TMU path reads half and single precision data with
+nearest or linear filtering, including non-power-of-two images and
+multiple samplers. It preserves values outside [0,1]. Dynamic per-lane
+mip selection, mixed cube and direct loads, and descriptor exhaustion
+can still require software sampling.
+These extensions cover sampling only. Floating-point framebuffer attachments
+and framebuffer copies into floating-point storage are unavailable.
+`webgltest float` checks filtered negative, greater-than-one and sub-byte
+values and rejects incompatible subimage uploads.
+
+The kernel linked path accepts RGBA8888 2D images and square cube faces up to
+1024 pixels per side. The TMU supports all six minification filters independently
+of the two magnification filters. A mip filter requires matching levels down
+to 1×1 or the last immutable level (at most 11 levels including the base).
+Cube maps need all six faces. The shader divides the direction by its largest
+absolute component, then issues R, T and S writes. A cube lookup consumes
+three uniform words and a 2D lookup consumes two. Array and volume samplers
+stay on the scalar path.
+
+A single tiled atlas shared by the driver grows from 256 KiB up to 12 MiB
+on demand. The frontend still charges source images to the context quota.
+The base of each face starts at a 4 KiB boundary, with smaller levels stored
+before it in reverse order and padded to power-of-two dimensions (AG100-R,
+pp. 40–45). A 512×512 RGBA cube with all levels takes slightly more than
+8 MiB after alignment. Repeated bindings with the same layout share pages.
+Each face and level has its own cached revision. The driver can patch dirty
+2D base-level microtiles. Missing levels, excessive padded size or allocation
+failure leave the scalar evaluator available. `webgltest texnative` checks
+a 320×240 base, differently coloured mips, all six min filters and cube faces.
+On hardware it requires six native draws. QEMU checks level zero only.
+
+The linked kernel path has eight scalar interpolants, 4096 instructions
+and 128 uniform words per stage. Window coordinates use XY_PIXEL_COORD,
+24-bit Z and the reciprocal of the hardware perspective correction.
+Unsupported programs and state use the CPU stage evaluator. On
 hardware the reference path still uses V3D for coverage.
 
 Point draws reserve two attribute and two varying scalars for corners.
@@ -117,7 +248,8 @@ The hardware probe checks two sizes and eight independent texture bindings.
 * VAOs retain attribute state, divisors and the element buffer. Instanced
   draws repeat primitive assembly per instance without a new expanded VBO.
 * When coverage masks are active, the default multisample surface retains
-  four software samples per pixel until multisampling is disabled. Single
+  four samples per pixel until multisampling is disabled. Eligible draws
+  use one QPU pass per active sample and a CPU RGB565 resolve. Single
   sample FBOs remain unaffected. The extra storage counts against the context.
 * State and object queries read the frontend tables. No compressed image
   formats are advertised. Compressed uploads return `GL_INVALID_ENUM`.
@@ -134,7 +266,7 @@ The hardware probe checks two sizes and eight independent texture bindings.
   no culling, depth, discard, textures or blending and a full viewport.
 * Adjacent direct 32-byte VBO triangle ranges on the default RGB565
   surface can share a submission. The queue holds a range, never client
-  pointers. It excludes depth and textures. State changes, buffer edits,
+  pointers. Compatible depth and texture state can also be batched. Buffer edits,
   readback and frame submission drain it. Logical draw counts are distinct
   from physical submissions.
 * Small level-zero RGBA8 edits retain a bounding box and the previous
@@ -241,15 +373,37 @@ Emulator timings do not measure GPU performance.
   `python tools/webgl_sweep.py build/s1/log.txt build/s2/log.txt --out build/report`
   for two sets. The CSVs contain paired timings and the median and range
   of set medians plus pooled p10/p90.
-* `webgltest native` compares four 128 × 96 draws. Each pair uses the
-  same program, matrix, geometry and VBO. After one warmup pair the timer
+* On an idle physical board run
+  `python tools/czterm.py run 'app list'` and `python tools/czterm.py run 'np'`
+  first. Then run `python tests/device/webgl_routes.py --artifacts build/routes`.
+  This uses czterm for all 29 probes. It checks automatic scalar draws on
+  instrumented contexts, two feedback jobs, shader comparisons, pitch and
+  heap checks. Stage 90 indicates an unexpected scalar draw. The native
+  draw total includes only explicitly counted draws and excludes the
+  separate solid rectangle optimization. Append `--sweep` to also
+  verify all 36 forced-path comparisons. This adds forced native draws
+  to the aggregate count. A pass covers the listed inputs
+  and states, including forced references where appropriate.
+* `webgltest native` compares 24 128 × 96 cases. Each pair uses the
+  same program, uniforms, geometry and VBO. The reference disables the
+  native shader path but still permits hardware coverage. The extended
+  cases exercise screen gradients, lossless half and float sampling on a
+  2×2 checker, changing uint words, HDR, constant and variable division, alternating uniform
+  indices, per-vertex selection and alternating volume and array slices.
+  First-use texture compaction falls in the warmup. After one warmup pair the timer
   reports median microseconds for nine draws per path, from clear through
   completion. It excludes linking, comparisons and console output.
-  `diff` counts changed pixels over all ten pairs. Only gradients allow
+  `diff` counts changed pixels over all ten pairs. Gradient, coordinate, filtered HDR and trilinear cases allow
   one RGB565 step per component. `bad` counts differences beyond that
-  tolerance and `zbad` counts depth errors in texture and discard cases.
+  tolerance and `zbad` counts depth errors in every depth-enabled case.
   On hardware every optimized draw must submit all three generated stages
   and read the original interleaved VBO. QEMU exercises the reference only.
+* `webgltest mrt` compares four 64 × 64 RGBA targets after each pair of
+  draws and checks sparse clears and blits. The medians include clear and
+  completion but exclude readback. Hardware runs require 40 submissions
+  for ten accelerated draws in each of two cases, plain colour and
+  source-over with shared depth. Repeating the draw after clearing only
+  colour verifies rejection at equal depth on all four attachments.
 * `webgltest cube` warms up for 17 frames to fill the scheduler's bounded thread graveyard and draws 50 offscreen frames. Each frame
   creates and destroys its context. The test checks texture colors, a changing
   image checksum, heap integrity and heap/DMA usage. The raw heap delta
@@ -271,7 +425,9 @@ The [Web requirements](../TINYGL_API_CANDIDATES.md#requirement-checklist)
 are frontend experiments. They do not enable a WebGL context in the browser.
 
 * Use `cz_gl_set_limits(ctx, bytes, objects)` before the first upload.
-  Dynamic GL payloads have an 8 MiB ceiling per context. Replacement storage
+  Dynamic GL payloads default to 8 MiB. ELF contexts keep that ceiling.
+  Kernel callers can request up to 64 MiB via cz_gl_set_limits. Reservations
+  beyond 8 MiB share a 56 MiB pool across live contexts. Replacement storage
   must fit while the original is still live. Fixed context storage, display,
   vertex queue, worker stacks and shared driver scratch are separate.
   The object budget counts buffers, VAOs, textures, shaders, programs, FBOs and
@@ -503,9 +659,11 @@ represent opaque ink on this surface. Use a regular surface for opaque black.
 
 On hardware, compatible panel-sized layers with width divisible by eight use
 a private linked shader and an initial 6,144-vertex stream (120 KiB).
-The first overflow drains the stream and attempts a single growth to 12,288
-vertices (240 KiB). Both allocations must fit at once. On failure the layer
-keeps its original capacity. No old vertices are copied. ELF returns the old
+The first overflow drains the stream. Kernel layers with an indexed
+workspace try 18,432 vertices (360 KiB) first. Other layers and the
+smaller fallback use 12,288 vertices (240 KiB). The old and new allocations
+must fit at once. If neither fits, the layer keeps its original capacity.
+No old vertices are copied. ELF returns the old
 block to the process-local reuse pool, where the kernel still counts it
 against the process GPU quota until exit.
 Integer vertical origins are supported. With only a client GL_VERTEX_ARRAY
@@ -517,6 +675,39 @@ implementation rejects collapsed and wholly outside triangles, rounds positions
 to 1/16 pixel, and retains prior draws on overflow. Other state uses the usual
 pipeline. QEMU uses the software path. Layer creation can fail if the program
 or stream cannot be allocated. Call cz_gl_destroy after the last presentation.
+
+Programmable layers can also issue indexed triangles with client attributes
+or buffer-backed arrays. The frontend snapshots attribute values at each
+draw. Reusing the client memory or changing a constant attribute cannot
+change an earlier draw. Compatible small unsigned-short draws with XY and
+constant RGB can append to the packed stream. glVertexAttrib4Nub supplies
+a normalized byte colour using the same conversion as glColor3ub. Other layouts use general
+attribute conversion. Consecutive GL_INT draws can reuse the checked
+client layout within a batch. Pointer changes, clearing the batch,
+switching to buffers-only mode or flushing discard this validation.
+Indices and client positions are read anew on every draw.
+On a late link refusal the CPU replays the packed
+values. Stream splitting respects triangle boundaries.
+
+Layer shaders round screen coordinates to the nearest sixteenth of a pixel.
+The linked cache includes this choice. For a proven pixel-space orthographic
+matrix with independent varyings, the frontend can round XY before the
+matrix multiply to preserve half-step ties. It centres the private input
+at the viewport midpoint in sixteenths, biases nonzero values a quarter
+of a subpixel away from zero to tolerate clipping roundoff and adjusts
+the private matrix. For small indexed integer triangles it rejects repeated
+XY pairs and common outside planes, leaving distinct collinear points
+to rasterization. It also bounds the colour-key blit. Unknown expressions and
+perspective matrices keep conservative bounds. The projection from
+geographic coordinates into layer pixels remains with the application.
+
+Binding promotes a registered context to the front of the live list.
+The owner and worker are adjacent so AArch64 can load both together.
+Small indexed draws share one ownership check between the programmable
+and fixed-function paths. For a validated integer XY stream, an opaque
+glVertexAttrib4Nub at location 1 writes the three normalized colors and
+an exact alpha of one directly to the current attribute. Other locations
+and alpha values keep the full four-component conversion.
 
 For frequent color, vertex and indexed draws the first live context is usable
 only if it belongs to this thread and has no worker. Other cases use the normal
@@ -542,3 +733,217 @@ it. A fence covers the pending layer even without a clear. Invalidating color
 can drop the queued layer, which has no depth, stencil or shader side effects.
 For large draws, the ARM damage scan stops once the prefix already spans the
 whole target in both dimensions. Otherwise it includes every vertex.
+
+### Browser shader probes (C30–C32)
+
+Run `webgltest c30` and `webgltest storage`. The former covers vector
+comparisons (including lessThanEqual), boolean vectors, any/all/not,
+boolean mix, named struct uniforms such as `lights[1].color` and std140
+members such as `Scene.src[1].power` (byte offset 44 in the fixture).
+Nested named types work within the compiler limits. Arrays of structures
+are supported, but array and sampler fields inside a structure are not.
+Allow up to 16 fields and 32 components per structure, 32 reflected
+fields per stage and 63 bytes per member path.
+
+The storage probe covers GL_SRGB8 and GL_SRGB8_ALPHA8 with unsigned-byte
+RGB and RGBA uploads, including immutable storage and subimages. RGB
+is decoded once on upload, leaving alpha linear. Sampling, filtering
+and mipmap generation use linear half floats (6 or 8 bytes per texel).
+This does not provide sRGB framebuffer encoding.
+
+### Vertex uniforms and small draws (C40 and C41)
+
+For large vertex programs with more than 32 uniform words, the QPU
+compiler loads eligible uniform scalars at first use. Under register
+pressure it can reload them from the uniform FIFO. The compiler still
+checks FIFO and code limits. The ELF 512-word limit can exclude shaders
+that also compute world position and normals.
+
+On the kernel default surface, consecutive triangle draws with stable
+state and buffer-backed attributes can share a submission. Contiguous
+ranges remain direct. Small indexed and split ranges retain indices
+until the batch drains. Updating numeric uniforms on a compatible
+program snapshots the old vertex and fragment words only when new
+vertices have been queued. Repeated setters between draws share that
+snapshot. A single tile list references successive shader records with
+their own uniform FIFOs. The optional per-context scratch space holds
+32,768 words and up to 512 descriptors. The program's FIFO requirements
+can lower this limit. Allocation failure or reaching capacity drains the
+previous work before the setter takes effect. Raster state changes,
+sampler updates, buffer mutations, glGetError and readback can still end
+a batch. Programs with uniform blocks, dynamic LOD or layer selectors,
+and draws using stencil or multisampling retain the old barriers.
+Run `webgltest matrix` to compare two and three mat4 transforms and 430
+small draws per case. It checks pixels and prints route and submission
+counts. The small-both case moves the same triangle 430 times while
+alternating its colour. It also checks the trailing setter, readback
+and the next frame. `webgltest fast` also tests index lifetime and range errors.
+
+### Per-draw uniforms in GL layers
+
+Kernel GL layers can retain uniform ranges for gathered client arrays
+as well as VBOs. The driver consumes the client data before returning
+from the draw. Consecutive indexed triangles with tightly packed
+unnormalized GL_SHORT xyz positions and a constant RGB attribute can
+append directly to the shared stream. New origins can therefore share
+a submission without keeping pointers into the application's SD cache.
+The snapped 2D path still flushes when its factored projection changes.
+The ELF interface keeps its existing isolation boundary and does not
+pass kernel range pointers from userspace.
+
+The layer case of `webgltest matrix` changes both vertex and fragment
+uniforms, overwrites client arrays after each call, changes the final
+uniform without drawing and verifies the resulting pixels. On hardware
+it requires one submission for eight draws.
+
+### Indexed vertex reuse in kernel GL layers
+
+For linked triangles with an unnormalized tightly packed GL_SHORT xyz
+client array at location 0, constant RGB at location 1 and unsigned-short
+indices, the driver can submit a VC4 indexed primitive list. Each draw
+still reads the client's current data. A 128-slot lookup keyed by the
+source index compares all three coordinates and the exact colour bits
+before reusing a packed vertex. A new uniform range starts a disjoint
+interval of indices. Neither a reused client pointer nor an equal index
+alone proves the transformed vertex is reusable.
+
+The driver allocates the index list and lookup on demand against the
+context budget. The initial list holds 16,384 u16 entries. A grown
+stream tries 32,768 entries and can retain the shorter list if needed. It falls back to expanded geometry if the
+allocation fails. Software replay walks the saved indices in draw order.
+No cached transformed output is shared across submissions or contexts.
+The grid case in `webgltest matrix` overwrites client data, changes colours
+and exercises uniform boundaries. It reports element and packed vertex
+counts. These are input counts, not hardware cache hit counters.
+
+### Conservative rejection before vertex packing
+
+For single-triangle calls in an active indexed batch, the kernel layer
+can discard triangles with two equal projected positions or three
+positions outside the same viewport edge. It keeps the opening draw
+and all other draw sizes. A scalar IR match in `gl_project.inc` checks
+the full position calculation, including the order of truncation,
+constant clip z and w, and viewport scale. This covers a specific
+quantised orthographic transform with integer translation, Q14 rotation
+and power-of-two scaling. Other shaders use the normal indexed path.
+
+A 128-entry table (2 KiB) caches the projection and, for direct draws,
+a reference to the packed vertex. It also caches the four outside-plane
+bits. The identity rotation uses integer translation directly. Each entry includes the actual short
+XYZ and a generation advanced after uniform writes, including writes
+after a fully rejected range. Uncertain rotations
+near truncation boundaries, out-of-range coordinates and unsupported
+uniforms retain the original geometry. The QPU still shades surviving
+vertices. Rejected triangles count toward the logical triangle total.
+The projection case in `webgltest matrix` checks an invisible uniform
+range, changes to client memory and a triangle collapsing after truncation.
+
+### Passing projected positions to the layer shader
+
+For the orthographic transform above, the kernel can reuse the CPU's
+projected pixels as input to the private layer program. The additional
+guard follows the three colour components through the vertex outputs,
+linker slots and fragment instructions. It requires opaque unmodified
+RGB and excludes culling, scissor, feedback and sample coverage. The
+application still provides the original short XYZ data and shader.
+
+The projection rounds the two products separately in binary32 before
+adding or subtracting, then truncates and scales in the original order.
+Position cache entries include the current uniform generation. Packed
+vertices from different uniform generations can share a submission.
+Changing the generation invalidates a slot's packed vertex ID on access. The private shader consumes five words per
+vertex and shares the index list. Its only uniform is viewport scale.
+Coordinates outside the checked range or unsupported uniforms end the
+projected batch before the original program processes the next draw.
+The opening triangle is retained to establish the batch.
+
+On a program switch, a kernel layer may keep its snapped XY/RGB prefix
+when the next program matches the projected XYZ path. Both shaders must
+pass the opaque RGB checks, with vertex input slots checked separately.
+The prefix stays in place and receives sequential indices before any
+new geometry is appended. This preserves draw order even if the next
+draw forces an immediate flush. Other switches drain as usual.
+The projected triangle counter includes the prefix when submitted together.
+
+The hardware matrix test alternates colours across 5,500 triangles to
+force growth. It checks the final pixel and requires one submission on
+the second frame.
+
+The projection test in `webgltest matrix` checks the submitted count,
+rejections, direct projections and a fractional translation between two
+eligible draws. Projected and indexed counts can overlap: one describes
+the position calculation and the other the hardware primitive format.
+
+### Repeated projected client draws
+
+After a checked append, consecutive three-index unsigned-short draws can
+reuse the validated XYZ attribute layout. The draw still checks context
+ownership, index pointer arithmetic and error state, and rereads the
+client's indices and coordinates. A pointer update can keep this layout
+only for attribute zero with three non-normalized shorts, packed stride,
+client storage and a new base checked for the full u16 index range.
+Other pointer changes, buffers-only mode, invalidation and stream drains
+revoke the shortcut. No client memory becomes immutable as a result.
+
+Within a nonblocking operation the projection and uniform paths look up
+the active shader through the already checked context. They retain no
+binding across calls. On AArch64, NEON checks the four integer offsets
+together and rotates XY in two lanes. It scales each Q14 product during
+conversion to float, preserving separate product rounding before the
+addition. The output loop widens a pair of signed pixel coordinates at
+once and advances the output cursor only for new vertices.
+
+For snapped float XY draws using six unsigned-short indices in the order
+A B C A C D, the driver snaps four records and duplicates the two shared
+records in place. It never assumes the quad starts at vertex zero or that
+the caller will keep its coordinates unchanged after the draw.
+
+For a projected batch, glUniform4f can update a vertex-only vec4 in place
+after validating the location, type and stage offsets. This marks the
+projection dirty before the next vertex. The supported binary zoom is
+checked by its exponent and zero fraction, including both endpoints
+from 1/4096 through 1. Other uniform types keep the general setter.
+
+The projected stream keeps opaque byte colour writes at location 1 packed
+in the owning context. A surviving draw or a current-attribute query
+expands the last write through the usual UNORM table. A later setter can
+overwrite the value even when the preceding triangle was rejected.
+The colour setter and indexed draw use the same check of the layer flags.
+Each entry still verifies the calling thread and worker ownership.
+
+`glMultiDrawElements` accepts arrays of counts and index pointers (byte
+offsets with an element buffer). The calls share the current attributes
+and execute in order. Zero counts skip their entries. Negative counts
+are rejected before drawing. Projected short-index triangles reuse the
+checked context inside the call. A general draw can block, so the next
+entry checks ownership again. The application must split the list at
+colour or transform changes. The driver retains no list pointers.
+
+For each referenced index the driver
+reads exactly six bytes, even if the application reused an address.
+The slot holds a one-based ID in the private vertex buffer. Matching
+XYZ, generation and RGB bits let the driver emit that ID directly,
+skipping a second lookup by projected XY. A miss appends a new record.
+The driver snapshots all three IDs before emitting a triangle, so even
+indices colliding in a single slot cannot overwrite an earlier reference.
+A change in RGB starts a new interval of valid IDs. Positions stay cached,
+but a colour change back to a previous RGB can require another record.
+Explicit VBO input also checks the current store, mapping and
+highest referenced index before reading. No GL object names are created
+and no application storage is retained beyond its normal GL lifetime. On AArch64 a miss converts both centred
+coordinates with the quarter-subpixel bias using NEON. The scalar path
+uses the same rounding rule.
+
+Pixel projection shifts the two absolute offsets by the binary zoom
+and restores their signs after checking that both magnitudes fit in
+11 bits. The validated rotation and signed-short inputs keep the offsets
+away from INT_MIN. This preserves truncation toward zero for negative
+coordinates. An overflow on either axis still sends the triangle through
+the general path before testing for coincident vertices or a common
+outside plane.
+
+The projection storage case of `webgltest matrix` covers repeated draws,
+in-place edits without a setter, rebinding, colour changes and VBO updates
+through `glBufferSubData`. The internal counters `reuse_hits` and
+`reuse_checks` count direct references and new records respectively.
+They do not count the mandatory source reads or hardware cache hits.

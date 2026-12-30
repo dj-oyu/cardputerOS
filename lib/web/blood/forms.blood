@@ -817,16 +817,16 @@ priv fn first_fit(p: Page, mut db: fonts.FontDb, style: u32, s: str, end: u64, r
 }
 
 /// The caret and the selection, over the painted page.
-priv fn draw_caret(p: Page, mut bm: raster.Bitmap, top: f32) {
-    for r in p.fields.lit { tint(mut bm, r, top, 0, 110, 230, 90) }
-    if p.fields.caret.h > 0.0 { tint(mut bm, p.fields.caret, top, 20, 90, 220, 255) }
+priv fn draw_caret(p: Page, mut bm: raster.Bitmap, view: base.Rect) {
+    for r in p.fields.lit { tint(mut bm, r, view, 0, 110, 230, 90) }
+    if p.fields.caret.h > 0.0 { tint(mut bm, p.fields.caret, view, 20, 90, 220, 255) }
 }
 
-priv fn tint(mut bm: raster.Bitmap, r: base.Rect, top: f32, red: u32, green: u32, blue: u32, a: u32) {
-    let x0 = std.num.max(r.x, 0.0).to_u32()
-    let y0 = std.num.max(r.y - top, 0.0).to_u32()
-    let x1 = std.num.min(std.num.max(r.x + r.w, 0.0).to_u32(), bm.w)
-    let y1 = std.num.min(std.num.max(r.y + r.h - top, 0.0).to_u32(), bm.h)
+priv fn tint(mut bm: raster.Bitmap, r: base.Rect, view: base.Rect, red: u32, green: u32, blue: u32, a: u32) {
+    let x0 = std.num.max(r.x - view.x, 0.0).to_u32()
+    let y0 = std.num.max(r.y - view.y, 0.0).to_u32()
+    let x1 = std.num.min(std.num.max(r.x + r.w - view.x, 0.0).to_u32(), bm.w)
+    let y1 = std.num.min(std.num.max(r.y + r.h - view.y, 0.0).to_u32(), bm.h)
     let y = y0
     while y < y1 {
         let x = x0

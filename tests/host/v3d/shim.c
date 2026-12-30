@@ -66,7 +66,7 @@ void *shim_atlas;
 void *cz_memalign(size_t align, size_t n)
 {
     void *p = cz_dma_alloc(n, align);
-    if (align == 4096 && n == 256 * 1024) shim_atlas = p;
+    if (align == 4096 && n >= 256 * 1024) shim_atlas = p;
     return p;
 }
 size_t cz_malloc_usable_size(void *p) { (void)p; return 0; }

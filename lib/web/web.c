@@ -20,7 +20,7 @@ static char pending[WEB_URL_MAX];        /* from the shell command */
 
 static struct {
     web_view_t *v;
-    int top, sel;                        /* sel: index into v->links, -1 */
+    int top, left, sel;                  /* sel: index into v->links, -1 */
     bool quit;
     bool plain;                          /* open without scripts */
     bool images, moved;                  /* web.images; the page is not laid out as when near() last looked */
@@ -29,6 +29,7 @@ static struct {
 
 static const char *link_url(int i) { return A.v->strings + A.v->links[i].url; }
 static int max_top(void) { return CZ_MAX(0, A.v->height - WEB_H); }
+static int max_left(void) { return CZ_MAX(0, A.v->width - WEB_W); }
 
 /* ---- drawing ---- */
 static void outline_selection(bool filled)
@@ -37,9 +38,9 @@ static void outline_selection(bool filled)
     u32 id = A.v->links[A.sel].id;
     for (int i = 0; i < A.v->nlinks; i++) {
         const web_link_t *l = &A.v->links[i];
-        if (l->id != id)
+        if (l->id != id || l->w <= 0)
             continue;
-        int x0 = CZ_MAX(0, l->x - 2), x1 = CZ_MIN(WEB_W, l->x + l->w + 2);
+        int x0 = CZ_MAX(0, l->x - A.left - 2), x1 = CZ_MIN(WEB_W, l->x - A.left + l->w + 2);
         int y0 = l->y - 1 - A.top, y1 = y0 + l->h + 2;
         if (x1 <= x0 || y1 <= 0 || y0 >= WEB_H)
             continue;
@@ -63,15 +64,26 @@ static void show(void)
         int y = (int)((i64)(WEB_H - h) * A.top / CZ_MAX(1, max_top()));
         cz_gfx_fill_rect_alpha(WEB_W - 3, CZ_UI_APP_Y + y, 2, h, cz_theme()->accent, 160);
     }
+    if (max_left()) {
+        int w = CZ_MAX(12, WEB_W * WEB_W / A.v->width);
+        cz_gfx_fill_rect_alpha((int)((i64)(WEB_W - w) * A.left / max_left()), CZ_UI_APP_Y + WEB_H - 3, w, 2, cz_theme()->accent, 160);
+    }
     u32 info = A.sel >= 0 ? A.v->links[A.sel].info : 0;
-    ak_draw_footer(web_form_is_control(info) ? web_form_hint(info, !focus) : A.sel >= 0 ? (*link_url(A.sel) ? link_url(A.sel) : "Enter press") : web_ask_ready() ? "G address  <> links  S save  A ask  Esc back" : "G address  <> links  I images  S save  Esc back");
+    ak_draw_footer(web_form_is_control(info) ? web_form_hint(info, !focus) : A.sel >= 0 ? (*link_url(A.sel) ? link_url(A.sel) : "Enter press") : max_left() || A.v->slides ? "J L sideways  <> links  G address  Esc back" : web_ask_ready() ? "G address  <> links  S save  A ask  Esc back" : "G address  <> links  I images  S save  Esc back");
     web_prof_at(WEB_AT_PRESENT);
     cz_gfx_present();
     web_prof_at(WEB_AT_SHOWN);
 }
 
+static void side_to(int left)
+{
+    A.left = CZ_MAX(0, CZ_MIN(left, max_left()));
+    web_engine_left(A.left);
+}
+
 static void draw(void)
 {
+    side_to(A.left);                                 /* the page may be narrower now */
     if (A.v->loaded) {
         web_engine_run(WEB_OP_DRAW, (u32)A.top, NULL);
         web_engine_wait(-1);
@@ -116,6 +128,19 @@ static bool wait_for(const char *what)
     return false;
 }
 
+/* So that x to x + w is in sight, if it is not: from the left edge of the page, if that will do. */
+static void side_show(int x, int w)
+{
+    if (x >= A.left && x + w <= A.left + WEB_W)
+        return;
+    if (x + w <= WEB_W)
+        side_to(0);
+    else if (x < A.left)
+        side_to(x - 12);
+    else if (x + w > A.left + WEB_W)
+        side_to(CZ_MIN(x - 12, x + w + 12 - WEB_W));
+}
+
 static void scroll_to(int top) { A.top = CZ_MAX(0, CZ_MIN(top, max_top())); }
 
 /* A form on its way: what web_app_send() got, and its parts. */
@@ -128,6 +153,7 @@ static void go_to_place(const char *url)
     web_engine_wait(-1);
     const char *place = strchr(url, '#');
     A.sel = -1;
+    side_to(0);
     if (A.v->at >= 0 || !place || !place[1] || !strcasecmp(place, "#top"))
         scroll_to(A.v->at);
     web_js_scrolled(A.top);
@@ -171,6 +197,7 @@ static bool open_url(const char *url, const char *from, int top, int how, u32 id
         web_visit_posted(f && A.v->posted ? f->request : NULL, f ? f->n : 0);
         A.sel = -1;
         A.moved = true;
+        side_to(0);
         scroll_to(top >= 0 ? top : A.v->at);
         if (A.v->picture) {                         /* the page is this picture */
             web_engine_run(WEB_OP_IMAGES, 0, NULL);
@@ -358,6 +385,14 @@ static void ask_address(void)
     visit(url, true);
 }
 
+static void choose_id(int id)
+{
+    A.sel = -1;
+    for (int i = 0; i < A.v->nlinks && id >= 0 && A.sel < 0; i++)
+        if ((int)A.v->links[i].id == id)
+            A.sel = i;
+}
+
 /* After a change of the page: where its links are now.  1: hides what floats on it, or shows it again (blood/floats.blood). */
 static void renew(u32 floats)
 {
@@ -368,10 +403,7 @@ static void renew(u32 floats)
     web_engine_wait(-1);
     page_fonts();
     A.moved = true;                                  /* other pictures may be in sight */
-    A.sel = -1;
-    for (int i = 0; i < A.v->nlinks && id >= 0 && A.sel < 0; i++)
-        if ((int)A.v->links[i].id == id)
-            A.sel = i;
+    choose_id(id);
 }
 
 /* Pictures that are nearly in sight come by themselves (web.images), without anybody waiting for them. */
@@ -422,6 +454,34 @@ static void shell_saves(void)
 /* ---- links ---- */
 static bool in_view(const web_link_t *l) { return l->y + l->h > A.top && l->y < A.top + WEB_H; }
 
+/* Moves a box on the page, or brings what is in one into sight: then the links are elsewhere, too. */
+static void slide(int how, int node)
+{
+    int id = web_app_chosen();
+    web_engine_slide(how, (u32)A.top, node);
+    web_engine_wait(-1);
+    choose_id(id);
+}
+
+static bool on_screen(const web_link_t *l) { return l->w > 0 && l->x + l->w > A.left && l->x < A.left + WEB_W; }
+
+/* A box in sight first, and the page once that is at its end.  False: nothing goes that way. */
+static bool sideways(int dir)
+{
+    int old = A.left;
+    if (!A.v->loaded)
+        return false;
+    if (A.v->slides)
+        slide(dir > 0 ? WEB_SLIDE_RIGHT : WEB_SLIDE_LEFT, web_app_chosen());
+    if (!A.v->slides || !A.v->slid)
+        side_to(A.left + dir * 2 * STEP);
+    if (A.left == old && !(A.v->slides && A.v->slid))
+        return false;
+    if (A.sel >= 0 && !on_screen(&A.v->links[A.sel]) && web_form_focus() < 0)
+        A.sel = -1;                                  /* Left and Right begin with what is in sight */
+    return true;
+}
+
 /* The next link (dir 1 or -1): from the chosen one, else the first or last in view.  Those that fit on the screen come
  * first then, or else the lowest: a higher one often is the whole page, which hears of clicks in it, and choosing it would lead to its top. */
 static bool choose(int dir)
@@ -436,7 +496,7 @@ static bool choose(int dir)
         if (i < 0 || i >= n)
             return false;
     } else {
-        for (i = dir > 0 ? 0 : n - 1; i >= 0 && i < n && !(in_view(&A.v->links[i]) && A.v->links[i].h <= WEB_H); i += dir)
+        for (i = dir > 0 ? 0 : n - 1; i >= 0 && i < n && !(in_view(&A.v->links[i]) && on_screen(&A.v->links[i]) && A.v->links[i].h <= WEB_H); i += dir)
             ;
         if (i < 0 || i >= n)
             for (int k = i = dir > 0 ? 0 : n - 1; k >= 0 && k < n; k += dir)
@@ -459,6 +519,10 @@ static bool choose(int dir)
         scroll_to(l->y - 12);
     else if (l->y + l->h > A.top + WEB_H)
         scroll_to(l->y + l->h + 12 - WEB_H);
+    if (A.v->slides)
+        slide(WEB_SLIDE_SHOW, (int)l->id);
+    if (A.sel >= 0)
+        side_show(A.v->links[A.sel].x, A.v->links[A.sel].w);
     return true;
 }
 
@@ -497,21 +561,26 @@ void web_app_draw(bool fresh)
 }
 
 int  web_app_top(void) { return A.top; }
+int  web_app_left(void) { return A.left; }
 int  web_app_chosen(void) { return A.sel >= 0 ? (int)A.v->links[A.sel].id : -1; }
 
-void web_app_focus(int id, int y, int h, bool other)
+void web_app_focus(int id, int x, int y, int h, bool other)
 {
-    int old = A.top;
+    int old = A.top, left = A.left;
+    bool slid = id >= 0 && other && A.v->slides;
     if (id >= 0 && other)
-        A.sel = -1;
-    for (int i = 0; i < A.v->nlinks && id >= 0 && other && A.sel < 0; i++)
-        if ((int)A.v->links[i].id == id)
-            A.sel = i;
+        choose_id(id);
+    if (slid)
+        slide(WEB_SLIDE_SHOW, id);                   /* then the caret is elsewhere: web_form_look() comes again */
+    if (slid && A.sel >= 0)
+        side_show(A.v->links[A.sel].x, 8);
+    else if (id >= 0)
+        side_show(x, 8);
     if (id >= 0 && y - 3 < A.top)
         scroll_to(y - 12);
     else if (id >= 0 && y + h + 3 > A.top + WEB_H)
         scroll_to(CZ_MIN(y - 12, y + h + 12 - WEB_H));
-    if (A.top != old)
+    if (A.top != old || A.left != left || slid)
         draw();
     else if (other)
         show();
@@ -537,6 +606,8 @@ static bool look(void)
     if (n.changed & WEB_NEWS_PAGE)
         renew(0);
     scroll_to(n.top >= 0 ? n.top : A.top);
+    if (n.left >= 0)
+        side_to(n.left);
     if (n.changed || n.top >= 0 || !A.v->loaded)
         draw();
     web_js_view(A.top, false);
@@ -572,7 +643,7 @@ static bool look(void)
 /* false: leave */
 static bool key(const cz_key_event_t *k)
 {
-    int old = A.top;
+    int old = A.top, left = A.left;
     if (k->code == CZ_KEY_DOWN || k->code == CZ_KEY_UP)
         scroll_to(A.top + (k->code == CZ_KEY_DOWN ? STEP : -STEP));
     else if (k->code == CZ_KEY_SPACE || k->code == CZ_KEY_PAGEDOWN)
@@ -586,9 +657,16 @@ static bool key(const cz_key_event_t *k)
     else if (k->code == CZ_KEY_LEFT || k->code == CZ_KEY_RIGHT) {
         if (choose(k->code == CZ_KEY_RIGHT ? 1 : -1)) {
             web_form_leave();
-            if (A.top == old)
+            if (A.top == old && A.left == left && !A.v->slides)
                 show();
+            else
+                draw();
+            return true;
         }
+    } else if (k->code == CZ_KEY_J || k->code == CZ_KEY_L) {
+        if (sideways(k->code == CZ_KEY_L ? 1 : -1))
+            draw();
+        return true;
     } else if (k->action == CZ_KEY_REPEAT) {
         return true;
     } else if (k->code == CZ_KEY_ENTER || k->code == CZ_KEY_KPENTER) {
@@ -647,7 +725,10 @@ static bool key(const cz_key_event_t *k)
 
 static void pointer(const cz_ui_pointer_t *p)
 {
-    if (p->wheel) {
+    if (p->pan) {
+        if (sideways(p->pan > 0 ? 1 : -1))
+            draw();
+    } else if (p->wheel) {
         int old = A.top;
         scroll_to(A.top - p->wheel * STEP);
         if (A.top != old)
@@ -659,17 +740,17 @@ static void pointer(const cz_ui_pointer_t *p)
         if (travel(1))
             draw();
     } else if (p->pressed == CZ_PTR_LEFT && p->y >= CZ_UI_APP_Y && p->y < CZ_UI_APP_Y + WEB_H) {
-        int i = link_at(p->x, p->y - CZ_UI_APP_Y + A.top);
+        int x = p->x + A.left, i = link_at(x, p->y - CZ_UI_APP_Y + A.top);
         if (web_js_running()) {
             web_js_click((web_click_t){ -1, p->x, p->y - CZ_UI_APP_Y });
         } else {
             int y = p->y - CZ_UI_APP_Y + A.top;
             if (i >= 0 && web_form_is_control(A.v->links[i].info))
-                web_form_press((int)A.v->links[i].id, p->x, y);
+                web_form_press((int)A.v->links[i].id, x, y);
             else if (i >= 0)
                 follow(i);
             else
-                web_form_press_at(p->x, y);
+                web_form_press_at(x, y);
             draw();
         }
     }

@@ -69,11 +69,30 @@ static void layer_make_room(cz_gl_ctx_t *c)
     if (c->failure || c->lost || c->layer_growth_tried) return;
     c->layer_growth_tried = true;
     unsigned capacity = 2 * LAYER_CAPACITY;
-    float *larger = layer_allocate(c, capacity);
+    float *larger = NULL;
+#ifndef CZ_USER_LIB
+    /* Projected indexed layers often exhaust both streams. Try a larger
+     * slab once, keeping the ordinary growth step for tighter budgets. */
+    if (c->compact) {
+        larger = layer_allocate(c, 3 * LAYER_CAPACITY);
+        if (larger) capacity = 3 * LAYER_CAPACITY;
+    }
+#endif
+    if (!larger) larger = layer_allocate(c, capacity);
     if (!larger) return;
     layer_free_stream(c);
     c->layer_stream = larger;
     c->layer_capacity = capacity;
+#ifndef CZ_USER_LIB
+    if (c->compact) {
+        struct layer_compact *old = c->compact;
+        old->vertices = 0;
+        c->compact = NULL;
+        /* compact_reserve uses GL-charged storage, unlike layer_allocate. */
+        if (compact_reserve(c)) gl_release(old, false);
+        else c->compact = old;
+    }
+#endif
 }
 
 static void layer_release(cz_gl_ctx_t *c)
@@ -94,6 +113,7 @@ static bool layer_submit(cz_gl_ctx_t *c, const float *stream, unsigned count)
     memcpy(b->values[0], scale, sizeof(scale));
     cz_v3d_linked_draw_t d = {
         .program=b->native, .vertices=stream, .vertex_stride=5*sizeof(float), .count=count,
+        .vertex_uniform_count=b->vs.stage->program->uniforms,
         .vertex_uniforms=b->values[0], .fragment_uniforms=b->values[1],
         .width=c->w, .height=c->h, .out=c->out, .clear=c->background,
         .faces=3, .retain=!c->solid
@@ -101,7 +121,7 @@ static bool layer_submit(cz_gl_ctx_t *c, const float *stream, unsigned count)
     if (c->scissor && !cz_v3d_linked_scissor(&d, c->box)) return true;
     submitting = c;
 #ifdef CZ_USER_LIB
-    int rc = cz__gl_elf_submit(&b->handle, b->linked_sources, &d);
+    int rc = cz__gl_elf_submit(&b->handle, b->linked_sources, &d, false);
 #else
     int rc = cz_v3d_submit_linked(&d);
 #endif

@@ -211,6 +211,35 @@ function uniforms() {
     is("another kind", gl.getError(), gl.INVALID_OPERATION);
     gl.uniform3i(u("b"), 1, 2);
     is("fine", gl.getError(), 0);
+    // The short way of page_gl.rs is for the usual values and a list that has something in it; the others are to give the same.
+    const turn = u("turn"), one = new Float32Array([1, 2, 3, 4, 5, 6, 7, 8]), get = name => [...gl.getUniform(p, u(name))];
+    const both = (what, name, f, wanted, error = 0) => { for (const first of [false, true]) {
+        gl.uniformMatrix2fv(turn, false, [0, 0, 0, 0]); gl.uniform3iv(u("b"), [0, 0, 0]); gl.uniform3fv(u("ink"), [0, 0, 0, 0, 0, 0]); gl.getError();
+        if (first) gl.disable(gl.BLEND);
+        f();
+        const e = gl.getError();
+        is(`${what}, ${first ? "short" : "empty list"}`, [e, get(name)], [error, wanted]);
+    } };
+    both("a matrix", "turn", () => gl.uniformMatrix2fv(turn, false, new Float32Array([1, 2, 3, 4])), [1, 2, 3, 4]);
+    both("a part of an array", "turn", () => gl.uniformMatrix2fv(turn, false, one.subarray(2, 6)), [3, 4, 5, 6]);
+    both("doubles", "turn", () => gl.uniformMatrix2fv(turn, false, new Float64Array([1, 2, 3, 4])), [1, 2, 3, 4]);
+    both("0 for false", "turn", () => gl.uniformMatrix2fv(turn, 0, new Float32Array([1, 2, 3, 4])), [1, 2, 3, 4]);
+    both("turned", "turn", () => gl.uniformMatrix2fv(turn, true, new Float32Array([1, 2, 3, 4])), [0, 0, 0, 0], gl.INVALID_VALUE);
+    both("too short", "turn", () => gl.uniformMatrix2fv(turn, false, new Float32Array(3)), [0, 0, 0, 0], gl.INVALID_VALUE);
+    both("no place", "turn", () => gl.uniformMatrix2fv(null, false, new Float32Array([1, 2, 3, 4])), [0, 0, 0, 0]);
+    both("three", "ink[0]", () => gl.uniform3f(u("ink[0]"), 1, -0.5, 1e30), [1, -0.5, Math.fround(1e30)]);
+    both("texts and nothing", "ink[0]", () => gl.uniform3f(u("ink[0]"), "2", true, null), [2, 1, 0]);
+    both("integers", "b", () => gl.uniform3i(u("b"), -1, 2147483647, 5), [-1, 2147483647, 5]);
+    both("cut to integers", "b", () => gl.uniform3i(u("b"), 1.9, -2.5, true), [1, -2, 1]);
+    const other = make(8, 8), q = program(other, ...FLAT);
+    other.useProgram(q);
+    both("a place of another context", "turn", () => gl.uniform4f(other.getUniformLocation(q, "ink"), 1, 1, 1, 1), [0, 0, 0, 0], gl.INVALID_OPERATION);
+    const throws = f => { gl.disable(gl.BLEND); try { f(); return "nothing"; } catch (e) { return e.name; } };
+    is("no place at all", [throws(() => gl.uniform1f({}, 1)), throws(() => gl.uniform1f.call({}, turn, 1)), throws(() => gl.uniform1f(1, 1))], ["TypeError", "TypeError", "TypeError"]);
+    is("the functions", [gl.uniform3f.name, gl.uniform3f.length, gl.uniformMatrix4fv.name, gl.uniformMatrix4fv.length, gl.uniform1i.length], ["uniform3f", 4, "uniformMatrix4fv", 3, 2]);
+    // Many more than the list holds: none is lost at its end.
+    for (let i = 0; i < 5000; i++) { gl.uniform3f(u.ink ??= u("ink[0]"), i, i + 1, i + 2); if (i % 997 === 0) is("in a long list", get("ink[0]"), [i, i + 1, i + 2]); }
+    is("at its end", [get("ink[0]"), gl.getError()], [[4999, 5000, 5001], 0]);
 }
 
 // Cube maps, eight textures at once, copies of what is drawn, depth with stencil.
@@ -309,7 +338,9 @@ function shapes() {
         [...gl.getVertexAttrib(5, gl.CURRENT_VERTEX_ATTRIB)], gl.getVertexAttribOffset(0, gl.VERTEX_ATTRIB_ARRAY_POINTER)], [8, gl.STATIC_DRAW, true, true, true, 2, true, [0, 0, 0, 1], 0]);
     is("a wrong question", [gl.getBufferParameter(gl.ARRAY_BUFFER, 1), gl.getError(), gl.getError()], [null, gl.INVALID_ENUM, 0]);
     // four of one square, moved and coloured by attributes of their own
-    is("extensions", [gl.getSupportedExtensions().length, gl.getExtension("no"), gl.getExtension("angle_INSTANCED_arrays") === gl.getExtension("ANGLE_instanced_arrays")], [4, null, true]);
+    is("extensions", [["ANGLE_instanced_arrays", "WEBGL_debug_renderer_info", "EXT_blend_minmax", "OES_element_index_uint", "OES_vertex_array_object",
+        "OES_standard_derivatives", "OES_texture_float", "OES_texture_half_float", "OES_texture_float_linear", "OES_texture_half_float_linear"].every(k => gl.getSupportedExtensions().includes(k) && gl.getExtension(k)), gl.getExtension("no"), gl.getExtension("angle_INSTANCED_arrays") === gl.getExtension("ANGLE_instanced_arrays")], [true, null, true]);
+    is("the names of the renderer", gl.getParameter(gl.getExtension("WEBGL_debug_renderer_info").UNMASKED_RENDERER_WEBGL), gl.getParameter(gl.RENDERER));
     const many = gl.getExtension("ANGLE_instanced_arrays"), sets = gl.getExtension("OES_vertex_array_object");
     const q = program(gl, "attribute vec2 pos; attribute vec2 at; attribute vec3 color; varying vec3 c; void main() { c = color; gl_Position = vec4(pos * 0.25 + at, 0.0, 1.0); }",
         "precision mediump float; varying vec3 c; void main() { gl_FragColor = vec4(c, 1.0); }");

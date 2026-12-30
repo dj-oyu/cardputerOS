@@ -122,7 +122,7 @@ static int cube_stride(cz_tty_t *tty)
         }
         cz_tty_printf(tty, "stride %dx110 frames=10 native=%u lifecycle_us=%u changed=%d heap=0\n",
                       w, draws, times[4], first != hash);
-        if (first == hash || draws != (!cz_is_emulated() && w == 152 ? 10u : 0u)) return 4;
+        if (first == hash || draws != (!cz_is_emulated() ? 10u : 0u)) return 4;
     }
     return 0;
 }

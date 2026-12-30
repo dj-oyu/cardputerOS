@@ -84,6 +84,7 @@ static int markdown(cz_file_t *f, bool main_part)
 static int jpeg(cz_file_t *f, u32 top, u32 rows, u32 height, bool *cut, bool *quit)
 {
     web_strips_t s;
+    bool view = rows > 0;                /* what is shown, not the whole page */
     *cut = !rows && height > WEB_STRIPS_MAX;
     rows = rows ? rows : CZ_MAX(1, CZ_MIN(height, WEB_STRIPS_MAX));
     web_strips_start(&s, to_file, f, ROWS, rows);
@@ -95,6 +96,7 @@ static int jpeg(cz_file_t *f, u32 top, u32 rows, u32 height, bool *cut, bool *qu
             ak_busy("Saving", "JPEG", (int)((u64)at * 100 / rows), frame++);
         if (stopped(quit))
             return -CZ_ECANCELED;
+        web_engine_left(view ? web_app_left() : 0);
         int rc = web_engine_save(WEB_SAVE_JPEG, top + at, CZ_MIN(ROWS, rows - at), &strip, &n);
         if (rc >= 0 && web_strips_add(&s, (const u8 *)strip, n) < 0)
             rc = -CZ_EIO;

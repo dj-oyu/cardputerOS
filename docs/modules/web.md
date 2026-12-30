@@ -26,11 +26,13 @@ adds about 7 MB to the kernel image, 4 MB of it dictionaries and tables.
 |---|---|
 | `blood/session.blood` | `czweb_session()`: the page, its styles, boxes and fonts live on its stack; it asks the `Host` functions for work |
 | `blood/dom.blood` | the operations scripts ask for, and the new layout after them |
+| `blood/again.blood` | layout after a change: the lightest of three ways |
 | `blood/canvas.blood` | canvas 2D: draws the list of commands of `canvas.js`; paths, inks, text, pictures |
 | `blood/sheets.blood` | style sheets with their imports, in cascade order |
 | `blood/pictures.blood` | `data:`, SVG files, pictures of styles, sprites, limits |
 | `blood/frames.blood` | `<iframe>`: a box with the name of its site, and the link to its content |
 | `blood/floats.blood` | where fixed and sticky boxes go, and key H |
+| `blood/slides.blood` | boxes and pages that are wider than what one sees, keys J and L |
 | `blood/webfonts.blood` | `@font-face`: which fonts a page wants, loading them |
 | `blood/surface.blood` | what a canvas is drawn on, and the only code that puts its pixels there |
 | `font.c` | the kernel's bitmap fonts as TrueType files for the renderer (0.3 s of work at the first page, on a worker core: `cz_away()`) |
@@ -50,11 +52,13 @@ adds about 7 MB to the kernel image, 4 MB of it dictionaries and tables.
 | `state.c`, `state.js` | cookies and storage on the card, pages visited; requests, `history`, `location`, `Storage` for scripts |
 | `apis.js`, `blood/apis.blood` | document methods, `matchMedia`, `CSS`, observers, and the parts below when they are first used |
 | `ranges.js`, `window.js`, `intl.js` | ranges, walkers, `DOMParser`; rarer window APIs; `Intl` in English and Japanese |
+| `sheets.js` | style sheets as scripts see them: `styleSheets`, `sheet`, rules, `new CSSStyleSheet()`, `adoptedStyleSheets` |
 | `canvas.js` | `CanvasRenderingContext2D`, `Path2D`, `ImageData`, and the pictures scripts load |
-| `webgl.js` | `WebGLRenderingContext`: names, objects and arguments of WebGL 1; collects commands for `gl.c` |
+| `webgl.js` | `WebGLRenderingContext` and `WebGL2RenderingContext`: names, objects and arguments; collects commands for `gl.c` |
 | `gl.c` | runs those commands on the kernel's WebGL C API (`gui/webgl`) and puts the picture on the canvas |
 | `js.c` | the thread `webjs` (1 MB stack): all that `page.js` can call, the limits, and the news for the app |
 | `../oxide/page.rs` | the engine and its event loop |
+| `../oxide/page_gl.rs` | the short way for the uniform calls of WebGL |
 | `engine.c` | the thread `web` (2 MB stack) that runs the session, the `czweb_*` functions it calls, the view it leaves for the app |
 | `fetch.c` | addresses: `http(s)`, `file:///sd/...`, `web:start`; what is no HTML (text, pictures) gets some around it |
 | `web.c` | the app: keys, mouse, history, choice of links, the shell command `web` |
@@ -75,6 +79,13 @@ layout: a sticky one stays where the text has it; one with `bottom` but no `top`
 one placed below the screen (`bottom: -100px`, waiting to slide in) is nowhere. The others stay, as a header usually has its room and a dialog wants an answer. Key **H** (`WEB_OP_FRESH` with 1) hides every fixed box of the page and brings them
 back. `tree.pins` keeps where the layout had them, and `unsettle()` puts them back before the next one. Not seen: boxes moved off the screen by `transform`, and overlays that are `position: absolute`. A notice or a sheet that a press opens
 at the lower edge also goes to the end of the page, and scripts see it there (`getBoundingClientRect()`).
+
+**Sideways.** The layout is that of a screen 320 pixels wide, and what does not fit goes beyond the edge: tables, `<pre>`, pages of a fixed width. The page moves by the clip it is painted with (`web_engine_left()`),
+without a layout; how wide it is comes with every report (`czweb_wide`). `overflow-x: hidden` or `clip` on `<html>` or `<body>` counts as "no wider than the screen", or many pages could be moved to menus that wait beside them.
+Boxes with `overflow-x: auto` or `scroll` (`Page.slides`) keep their place in `Page.slid`, by element, as every layout starts at 0: `settle()` puts it back, `unsettle()` takes it out. `WEB_OP_SLIDE` moves one by 80 pixels
+(that around the chosen link, or of which most is in sight) or brings an element into sight, and reports the links again. The app moves the page when no box moved. A link outside of its box is reported with a width of 0: Left and Right
+find it, a press does not. Boxes do not move up and down, and those with `overflow: hidden` not at all. Fixed boxes stay at their place on the page. For scripts, `scrollX`, `scrollTo()`, `scrollBy()`, `scrollLeft` of the page, `clientX`,
+`elementFromPoint()` and `getBoundingClientRect()` follow; `scrollLeft` of a box is always 0, as is what they set it to, and it sends no `scroll` event. Test: `web.sideways`.
 
 When nothing is chosen, Left and Right take the first link in view that fits on the screen, or else the lowest: a higher one is often the whole page, which hears of clicks in it.
 
@@ -112,8 +123,22 @@ which text it has made (the next `textContent` then forgets only that one), and 
 presses go to `forms.js` as events 3-6; keys the page has no use for come back to the app (host operation 121). Esc is never the page's. Lists, dates and the input
 method are the app's (`forms.c`). A form goes out through `web_app_send()`, as a visit with `web_nav` filled in.
 
-**Rarely used APIs.** `intl.js`, `ranges.js`, `window.js` and node's streams are in the kernel as source and compiled when a page first uses one of their names, not when it only
+**Style sheets for scripts.** `sheets.js` reads the text of a `<style>` or of a file of the page's own site into rules at the first look (a sheet of another site
+throws `SecurityError`). What scripts change stays apart from the element's text, as in every browser: the renderer gets the new text of the whole sheet (`API_SHEET`) at
+the end of the turn, or before something asks how the page looks, and uses it as long as the element says the same. Sheets in `document.adoptedStyleSheets` come after all
+others. A change makes the renderer read all sheets of the page again. Not there: selectors are not checked (`insertRule` takes one that a browser refuses, the renderer
+leaves it out), the order of `@import`, `CSSImportRule.styleSheet`, sheets in shadow roots, which are not drawn.
+
+**Rarely used APIs.** `intl.js`, `ranges.js`, `window.js`, `sheets.js` and node's streams are in the kernel as source and compiled when a page first uses one of their names, not when it only
 asks for `typeof`.
+
+**Layout after a change.** `freshen()` computes the styles of what changed, then `lay_out()` (`again.blood`) takes the first way that will do: exchange the numbers of styles that no box depends
+on (a colour); lay out from the changed boxes outwards, new and removed ones included, until nothing outside can tell; lay out everything. Style sheets that changed, and changes the log does
+not have, always mean everything. A page with scripts keeps its style engine and the inputs of its first layout for this, one without gives them back. After the second way the numbers of
+the boxes are no longer in document order and boxes without a node are left over: walk with `boxes_of(tree)`, never `0..tree.boxes.len()`.
+On a PC (600 sections, `x86_64`, script operation until the page is drawn): first change 7.9 -> 1.7 ms, a colour 3.4 -> 1.4, text 4.4 -> 3.5; a size asked for in between: colour 1.4 -> 0.1, text 2.5 -> 1.6. On the device the layouts at the end of turns took 5.3 -> 3.0 s in all on an article of the English Wikipedia (2026-12-30).
+Three patches in `PATCHES` belong to this: two for cases in which the engine's partial layout missed a change (a closed `<details>`, hidden parts of a `<select>`), one to paint in tree order.
+`tests/host/web/again.h` makes random pages, changes them at random and compares every box, now and then also the pixels and links, with a whole layout (operation 178, `check_layout`).
 
 **Canvas 2D.** `canvas.js` keeps the state that scripts can ask for and turns drawing into a list of numbers (`Float32Array`) and texts for each canvas.
 The list goes to the renderer in one operation (`DOM_PAINT`): at the end of a turn, when it has 16384 numbers, or before a script reads something back.
@@ -125,7 +150,7 @@ Bytes (commands, pixels, PNG) pass through `native(6, ...)` in `page.rs`, everyt
 `docs/TINYGL_API_CANDIDATES.md` of the TinyGL branch. When they exist, the inside of that file changes and nothing else. The Web app gets no V3D, QPU
 or DMA code of its own.
 
-**WebGL.** `getContext("webgl")` (and `"experimental-webgl"`; `"webgl2"` is null) works with the kernel's WebGL C API, [webgl.md](webgl.md). `webgl.js` collects
+**WebGL.** `getContext("webgl")` (and `"experimental-webgl"`) works with the kernel's WebGL C API, [webgl.md](webgl.md). `webgl.js` collects
 commands in a list for each context, as `canvas.js` does, and `gl.c` checks and runs them on the thread `webjs`: at the end of a turn, when the list is full, or before
 a script asks for an answer. The finished picture goes onto the canvas like `putImageData`. Names of objects are kept here; state is asked of the C API.
 
@@ -134,14 +159,25 @@ a script asks for an answer. The finished picture goes onto the canvas like `put
   Without memory for a large target it is a quarter as large. A canvas that gets another size gets an empty target of that size (`cz_gl_resize`), and textures, buffers and programs stay.
 * The width: the V3D stores rows of whole 16 bytes, so the C API draws targets of other widths on the CPU. That is right but slow, for textures and renderbuffers too.
 * Colour: RGBA8 with `alpha` (the default; `premultipliedAlpha: false` is multiplied as it is copied, and colours above alpha are cut to it), RGB565 with `alpha: false`. `antialias` is reported false.
-* Fast (V3D from the vertex to the pixel): the first draw of triangles or points after a full clear, with the whole canvas as viewport; [webgl.md](webgl.md) lists the conditions. A second draw with a depth
-  test in one frame goes to one pass for each triangle and is much slower. `gl.c` cuts triangles into draws of 3072 vertices, so that scripts can be stopped, unless there is a depth test and all
+* Fast (V3D from the vertex to the pixel): triangles, points and lines, also several draws with a depth test in a frame, part viewports, usual blending, mipmaps, cube maps and texture framebuffers;
+  [webgl.md](webgl.md) lists the conditions, and what does not meet them is drawn on the CPU, about 100 times as slow. `gl.c` cuts triangles into draws of 3072 vertices, so that scripts can be stopped, unless there is a depth test and all
   attributes come from one buffer in one step: then up to 65535 go in one draw.
-* All of WebGL 1 but this: compressed textures, `antialias`, and `dither`, which changes nothing. Extensions: `ANGLE_instanced_arrays`, `EXT_blend_minmax`, `OES_element_index_uint`, `OES_vertex_array_object`.
+* All of WebGL 1 but this: compressed textures, `antialias`, and `dither`, which changes nothing. Extensions: `ANGLE_instanced_arrays`, `EXT_blend_minmax`, `OES_element_index_uint`, `OES_vertex_array_object`, `OES_standard_derivatives`, `OES_texture_float`, `OES_texture_half_float`, both with `_linear`, `WEBGL_debug_renderer_info`. Drawing into float textures is not possible.
 * `copyTexImage2D` and `readPixels` of a canvas that is drawn smaller go through a picture of the size the script asked for.
-* Limits: 16 contexts a page, 8 MiB of textures and buffers each (the C API has no more; a cube map of 512x512 with mipmaps does not fit, and the log says `webgl: no memory`), no matrix attributes, 64 KiB a shader, 8 attributes, 8 textures in a draw, 65535 vertices of a strip, fan or line, 2^20 vertices of all instances of a draw.
+* Limits: 16 contexts a page, 8 MiB of textures and buffers each, doubled up to 64 while a context needs more (the C API shares 56 MiB beyond the first 8 of each; the log says `webgl: no memory` when that is used up), 128 uniform vectors in a vertex shader and 16 in a fragment shader, 64 KiB a shader, 8 attributes, 8 textures in a draw, 65535 vertices of a strip, fan or line, 2^20 vertices of all instances of a draw.
 
-The log says for each context at its end what a frame took (`webgl: 152x110 for 150x110, ...`). `requestAnimationFrame` comes 16 ms after the last frame began, and at least 4 ms after it is asked for; on the device an empty frame takes 16.8 ms, one with 8 ms of work 19.0 ms (run 91). The turning cube of
+**WebGL 2.** `getContext("webgl2")` gives a part of it. There are GLSL ES 3.00, vertex array objects, instancing, uniform blocks, unsigned uniforms, `texStorage2D/3D`, 3D and array textures, samplers,
+`drawBuffers` with up to four outputs, transform feedback, `getBufferSubData`, `blitFramebuffer` (colour only) with separate framebuffers to read and to draw, `UNPACK_ROW_LENGTH` and its skips, and sync objects,
+which are always signalled. Not there, because the C API lacks them (ordered in `docs/TINYGL_API_CANDIDATES.md`): `clearBuffer*`, integer attributes (`vertexAttribI*`), matrices that are not square,
+integer textures, depth textures and shadow samplers, renderbuffers with samples (`MAX_SAMPLES` is 0), `framebufferTextureLayer`, `copyBufferSubData`, queries, `gl_FrontFacing`, and a fragment varying that is declared but neither read nor written by the vertex shader (the current three.js stops at these two). `SRGB8` and `SRGB8_ALPHA8` pictures are decoded when they are sampled. A script that calls a missing function gets a TypeError.
+
+What a script calls goes into a list of numbers (`webgl.js`), whose writers are one function for each length, written out: a page such as cubictime.ru (three.js r72) makes about 5000 calls a frame,
+3900 of them for uniforms. The uniform calls therefore are native functions (`lib/oxide/page_gl.rs`, made with `native(7, ...)`), which write the usual case into the list themselves: `Float32Array`s of just one value, `false` for the
+transposition, numbers. They leave everything else (errors, an empty or nearly full list, other types) to the function of `webgl.js` they were made from. A call takes 2.1 to 2.6 us in QEMU without the work of GL; written as a script it takes 6 to 10.
+The other calls take 3 to 7. In the engine a number is an integer or a double, and what is computed from a double stays one and is slower: `host()` and `native()` give whole numbers as integers, and `uniform()` makes one of the `length` of a typed array.
+With `web.profile=1` the log also counts the commands by their number in `gl.c`.
+
+The log says once for each page what it asked `getContext` for (`canvas: webgl`, `canvas: bitmaprenderer is not there`). The log says for each context at its end what a frame took (`webgl: 152x110 for 150x110, ...`). `requestAnimationFrame` comes 16 ms after the last frame began, and at least 4 ms after it is asked for; on the device an empty frame takes 16.8 ms, one with 8 ms of work 19.0 ms (run 91). The turning cube of
 the test page (12 triangles, texture, light, depth, 150x110) takes 16.6 ms a frame on the device, 60 a second: 0.7 ms of script, 3.4 ms of GL, 1.3 ms onto the canvas,
 8.0 ms of painting the page, 1.1 ms to the screen, and a wait of 2 ms (run 93). With alpha and the C API of run 105, GL takes 2.6 ms.
 Public samples of 320x300 with one to six objects take 200-700 ms a frame, as they leave the fast path (run 105; orders C18-C26 of the TinyGL branch).
@@ -151,9 +187,19 @@ Public samples of 320x300 with one to six objects take 200-700 ms a frame, as th
 
 **Fonts.** `font.c` makes TrueType files of the kernel's bitmap fonts, in memory: every glyph is the outline of its pixels. One em is 16 pixels, so text of 16 px shows
 the pixels of the bitmap (7 px a letter, 12 px a Japanese character); other sizes are scaled and smoothed. Letters come from the UI font and its fallbacks, once normal and
-once with every pixel doubled to the right for bold (0.1 MB each, made when the app starts). Japanese (1 MB) is made when a page first needs it, unless there is a font on the card
-(`font.cjk`, see [font.md](font.md)), which is then used for it. Kanji beyond JIS level 1 and half-width kana are those of 8 rows (Misaki, 6x8), twice as large. All families look the same,
+once with every pixel doubled to the right for bold (0.1 MB each, made when the app starts). Japanese (1 MB) is made when a page first needs it. Kanji beyond JIS level 1 and half-width kana are those of 8 rows (Misaki, 6x8), twice as large. All families look the same,
 whatever a page asks for, and all letters are equally wide. The font inside blood-browser (a part of Liberation, SIL OFL) is left out by `tools/web_engine.py`.
+
+A font on the card (`font.cjk`, or the first one in the folder that is not DejaVu, see [font.md](font.md); up to 24 MB and a third of `web.memory_mb`) takes their place for all text, once a page other than the start page opens; the kernel's are used for
+characters it lacks, and for all letters if it has none (`use_card` in `session.blood`). `web.card_font=0` turns it off: measure the speed of drawing with the kernel's
+fonts, as all numbers in this file and in HW_BRINGUP.md were, unless a font is what is measured. It stays in memory until the app closes, also when a page with fonts of its own goes. Fonts with kanji are not hinted up to
+18 px, as Chrome does it for the Noto fonts (a quarter of the drawing time). Tried with BIZ UDGothic (4.7 MB, SIL OFL, so neither in the repository nor on the card of a release): JIS level 2 kanji can be read at 10 px,
+a screen of new text takes 20 ms at 16 px (18 with the kernel's font) and 25 ms at 14 px (26), the renderer 3.6 MB more, and reading the file 1.2 s in QEMU, once.
+
+Where the time goes: a glyph is hinted and drawn once for each size, colour level and quarter of a pixel, then its mask is kept as long as the page. The hinter (`autofit` in the `fonts` package) first asks which script each
+glyph is of; `tools/web_engine.py` changes it to ask only for characters the font has, from its index, instead of all of 9 scripts for each font of each page. `font.c` walks along the rows of a glyph with words of bits
+and looks up only characters that a font lists. Both give the same pixels and the same bytes as before (compared for 40 screens of three pages, five Liberation fonts and the three files). Page of 20,000 Japanese characters in QEMU:
+opening 161 -> 118 ms, a screen of new text 27 -> 18 ms; English 17 -> 13 ms a screen. Keeping the rasterizer's memory from glyph to glyph gave 2-4 % and was left out.
 
 Pages can bring fonts (`webfonts.blood`): TrueType, WOFF and WOFF2, decoded by the `fonts` package. They load after the first picture of the page, only the ones that text uses,
 by the rules of CORS. Setting `web.fonts`: 0 none, 1 (default) icon fonts: private-use characters, or all if the family's name says icon, symbol, glyph, awesome, fontello or
@@ -165,17 +211,20 @@ pictures. Imported sheets are only known when the sheet is read, and come one af
 connections (`cz_http_cancel`), but those with `keepalive`. The log says for each page: `files: 9 for the page, 3 at once, cache: 2 used, 1 asked for again, 1 of them unchanged`.
 21 files of 100 ms took 3.8 s before, 1.9 s with two to a server, 1.4 s with three and with four, 1.2 s with six (QEMU). A request takes 140 KB of heap, 180 KB with TLS.
 
-**Parsing on other cores.** The front end of the engine's compiler (text to tree) is about 70 % of the time to compile and touches nothing of the engine. `lib/oxide/ahead.inc` gives every script or
+**Parsing on other cores.** The front end of the engine's compiler (text to tree) is a bit more than half of the time to compile and touches nothing of the engine. `lib/oxide/ahead.inc` gives every script or
 module of 1 KB and more that has arrived and is not in use yet to a worker core (`cz_res_start_in()`, two at once, one of them the scripts themselves if they compute; one core is left for everybody else), with a heap of its own in one block. A
 thread on core 0 (`webparse`) looks after each worker and has its stack, none while there is nothing to parse. When somebody waits for the core past the deadline, the parser stops where it is (a fiber,
 `cz_fiber_watch()`) and goes on when a core is free, or on core 0 once the page waits for the tree; if the page has gone, it is dropped. When the page gets to the script, `page.rs` asks for the tree (`web_ahead_take()`: the same kind, name and
 bytes), makes the code from it on core 0, and the block goes. The page's thread parses itself what nobody has begun, inline scripts, texts that are not UTF-8, scripts with an error (so errors are the same) and
-those for which the block was too small: a panic on the worker only gives up that block. The block is generous (1 MB, 170 bytes for each byte of the text up to 96 KB, 40 after that) and shrinks to what the
+those for which the block was too small: a panic on the worker only gives up that block. The block is generous (1 MB, 178 bytes for each byte of the text up to 96 KB, 48 after that) and shrinks to what the
 tree takes; 128 MB or half of the free heap for all together. The log says for each page: `scripts: 57 (2700 KB) parsed on other cores, 0 ms waited for 0, 10 (60 KB) here`. Tests: `web.ahead`, `cores.parse`.
+What is left to the page's thread it also parses as a whole (`Parsed` in the engine): the usual way of the compiler since upstream v0.6.0, one function after the other, needs less memory but reads the text twice
+and takes about 15 % longer. Compiling became slower with v0.6.0, which optimizes more: 541 KB of a bundle take 52 ms instead of 43 on a PC, 23 of them on core 0 instead of 10.
 
 **No JIT.** The scripts of pages run in the engine's interpreter (`backend_mode(2)` in `page.rs`; the cargo feature `web` brings `oracle`, which has the loop). TypeScript apps keep the JIT, which works from the
 types the compiler found. Pages have none, so it mostly calls a helper for each instruction, and compiles each function at its first call. On the device the interpreter takes 10-27 % less time for work on the
 document, 12-53 % less for computing, and 16-19 % less memory (table in docs/HW_BRINGUP.md, 2026-12-29).
+A frame of cubictime.ru takes 292 ms of script with the JIT and 169 ms without (QEMU).
 
 **The clock.** `Date.now()` is the system's wall clock in milliseconds (`cz_wallclock_us()`), so it jumps when SNTP or the user sets the clock; `performance.now()` never does. Test: `apis/small.html`.
 
@@ -198,6 +247,7 @@ while it computes; everything it needs of the system core 0 does on the thread `
 * **The renderer** travels the same way (`engine.c`, `cz_away_run()`; setting `web.render_core`): layout and drawing on a worker, everything it asks of the system on core 0. It is in the same
   group, so a page has two cores at most and one is left for the rest. The log says `the renderer was 508 times on a core of its own, 126 times on core 0` when the app ends.
 * The log says for each page `scripts ran 126 times on a core of their own, 1 times on core 0`.
+* Once a page is being closed or stopped, every operation answers -1 until the engine looks at the interrupt. Errors that built-in scripts make of it are not logged (`log_line()` in `js.c`).
 * The queue and the groups have a model with proofs, `formal/side`. Tests: `web.beside`, `tests/host/side/run.sh`, `boot.selftest`. New operations: add them to `no_answer()` only if `page.js` never uses
   what `host()` answers. On the device (2026-12-29, docs/HW_BRINGUP.md) the parts of `web.speed` take the same time with `web.script_core` 0 and 1, within 3 %; the two times above are not tuned for it.
 
@@ -321,7 +371,7 @@ Forms: 1 MB; files cannot be sent, there is no `contenteditable`, `pattern` is o
 Shadow roots can be filled but are not drawn: the page shows the element's own content. `ResizeObserver` and `IntersectionObserver` look at the
 end of a turn, at most every 16 ms, and only if js.c has counted a change, a loaded picture or scrolling. Ancestors that clip are not looked at.
 Canvases: 6 million pixels a page together, 16384 a side; a larger one stays empty. They are given back with the page or with `width = 0`, not by the
-garbage collector. Not there: `filter`, WebGL 2, `DOMMatrix`, video as a source, colour emoji, JPEG from `toBlob`. A
+garbage collector. Not there: `filter`, `DOMMatrix`, video as a source, colour emoji, JPEG from `toBlob`. A
 pattern shows its canvas as it is when it is used, not as it was. `document.fonts` is always ready and empty. What scripts do not find: `WebAssembly`, `WebSocket`, `Worker`,
 `indexedDB`, `URLPattern`, CSS modules, `modulepreload`, XML documents (`DOMParser` reads HTML only). `children` and `childNodes` are copies,
 `alert` is a toast, and an inline script that is added later runs a moment later instead of at once.
@@ -339,7 +389,7 @@ the time limit; the pages stay. With `web.script_seconds=60` those of blood-lang
 look exactly like the same page parsed anew. `run_all.py -k web` with a `--web` build:
 `browse`, `frames`, `floats`, `faces` (from a page with fonts of its own to the next one), `answers` (redirects, 404, gzip, Shift_JIS, refusals, Esc), `heavy`, `limit` (traps), `card`; with `--oxide` too: `scripts` (a button that changes text, timers, and
 `site/js/api.js`, which checks the document from inside), `modules` and `fetch` (`site/modules.html`, `site/fetch.html`, with a second
-server as the other site), `canvas` (`site/canvas.html` reads back what it draws, then a page that asks for minutes of drawing), `webgl` (`site/webgl.html`: 94 checks of its own pixels and answers, then 40 frames of a cube), `modlimits` and `runaway` (endless loops, memory, recursion and nodes, broken scripts, a page that its scripts empty). They use a server of their own, not the internet.
+server as the other site), `canvas` (`site/canvas.html` reads back what it draws, then a page that asks for minutes of drawing), `webgl2` (`site/webgl2.html`: one page through the WebGL 2 calls, read back), `webgl` (`site/webgl.html`: 95 checks of its own pixels and answers, then 40 frames of a cube), `modlimits` and `runaway` (endless loops, memory, recursion and nodes, broken scripts, a page that its scripts empty). They use a server of their own, not the internet.
 
 `plain_test.c` and `csp_test.c` run with the host tests; `web.spec_csp` has the pages for `eval()` under a policy. `web.read` covers `web read`; `python3 tests/integration/zclaw_web.py -B build/<task> ask` (and `agent`, `keep`) runs key A and the agent's tool against an inference server on the host, in a kernel with ZClaw.
 

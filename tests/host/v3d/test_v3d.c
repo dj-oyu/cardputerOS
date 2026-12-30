@@ -17,6 +17,7 @@
 #include <cz/v3d.h>
 #include <cz/gl.h>
 #include "v3d_shaders.h"
+#include "v3d_feedback.h"
 #include "compute.h"
 #include <cz/v3d_batch.h>
 #include <cz/v3d_linked.h>
@@ -60,7 +61,9 @@ static u32 pkt_size(u8 code)
     case 24: case 25: return 1;
     case 17: return 5;
     case 28: case 29: return 7;
+    case 32: return 14;
     case 33: return 10;
+    case 99: return 5;
     case 64: case 65: return 5;
     case 96: return 4;
     case 102: return 9;
@@ -1118,6 +1121,25 @@ static void test_shared_driver(void)
     CHECK(!cz_vc_group_finish(&ticket) && !cz_v3d_busy() && cz_v3d_hw_read(0x504) == 8,
           "preserve VPM partition after compute");
 
+    static sl_native_code_t tf;
+    qpu_asm_t a = {tf.code,0,SL_NATIVE_WORDS,-1,-1,0};
+    v3d_tf_load(&a,32);
+    v3d_tf_store(&a,7);
+    qa_nop(&a,QPU_SIG_PROG_END);
+    qa_nop(&a,QPU_SIG_NONE);
+    qa_nop(&a,QPU_SIG_NONE);
+    tf.words = a.n;
+    float input[32*16] = {0}, capture[37*16];
+    CHECK(!cz_v3d_feedback(&tf,NULL,0,input,32,capture,7) && !cz_v3d_busy(),
+          "bounded transform feedback DMA");
+    CHECK(cz_v3d_feedback(&tf,NULL,0,input,32,capture,33) == -CZ_ENOSYS,
+          "respect firmware row reservation");
+    CHECK(cz_v3d_feedback(&tf,NULL,0,input,31,capture,7) == -CZ_EINVAL &&
+          cz_v3d_feedback(&tf,NULL,0,input,32,capture,8) == -CZ_EINVAL,
+          "reject incorrect feedback DMA extents");
+    tf.count = 1;
+    CHECK(cz_v3d_feedback(&tf,NULL,0,input,32,capture,7) == -CZ_ENOSYS,
+          "reject missing vertex uniform");
     u16 *out = cz_dma_alloc(512 * 512 * 2, 64);
     cz_v3d_frame_t f = {.verts=cz_v3d_vertex_buffer(NULL), .count=3, .mode=CZ_V3D_PRIM_TRIANGLES,
                         .w=512, .h=512, .store_ms=true, .out_rgb565=out};
@@ -1185,6 +1207,103 @@ static void test_atlas_patch(cz_v3d_linked_draw_t d, unsigned count)
     CHECK(!memcmp(saved, shim_atlas, total), "patched atlas matches fresh repack");
 }
 
+static const u8 *test_cube_face(void *object, unsigned face, unsigned level, u64 *serial)
+{
+    unsigned *reads = object;
+    static const u8 pixels[4] = {255, 0, 255, 0};
+    ++*reads;
+    *serial = 1000 + 2 * face + level;
+    return pixels;
+}
+
+static void test_linked_ranges(cz_v3d_linked_draw_t d)
+{
+    static float verts[CZ_V3D_LINKED_MAX_RANGES * 3 * 8];
+    static cz_v3d_linked_range_t ranges[CZ_V3D_LINKED_MAX_RANGES];
+    u32 words[2][2] = {{25, 72}, {37, 81}};
+    d.vertices = verts;
+    d.ranges = ranges;
+    d.range_count = 2;
+    d.count = 9;
+    for (unsigned i = 0; i < CZ_V3D_LINKED_MAX_RANGES; ++i)
+        ranges[i] = (cz_v3d_linked_range_t){words[i & 1], words[i & 1], 3};
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "reject incomplete partition");
+    ranges[1].count = 9;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "reject excess vertices");
+    ranges[1].count = 6;
+    CHECK(!cz_v3d_submit_linked(&d), "linked multi-draw");
+    u32 n;
+    const u8 *cl = cz_v3d_bcl_bytes(&n);
+    pkt_t pk[MAX_PKT];
+    int count = parse_cl(cl, n, pk);
+    int at = 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        const u8 *rec = cz_v3d_gl_record(i, NULL);
+        const u32 *fifo = cz_v3d_gl_draw_uniforms(i, NULL);
+        CHECK(rec && fifo && fifo[0] == words[i][1] && fifo[4] == words[i][0] &&
+              fifo[8] == words[i][0] && rd_u32(rec, 20) == CZ_DMA_BUS(fifo) &&
+              rd_u32(rec, 32) == CZ_DMA_BUS(fifo + 4) && rd_u32(rec, 8) == CZ_DMA_BUS(fifo + 8),
+              "independent packed VS, CS and FS uniforms");
+        at = find_pkt(pk, count, 64, at);
+        CHECK(at >= 0 && at+1 < count && rd_u32(cl, pk[at].off+1) == (CZ_DMA_BUS(rec) | 1u) &&
+              pk[at+1].code == 33 && rd_u32(cl, pk[at+1].off+2) == ranges[i].count &&
+              rd_u32(cl, pk[at+1].off+6) == i*3, "ordered subranges");
+        at += 2;
+    }
+    CHECK(find_pkt(pk, count, 64, at) < 0 && find_pkt(pk, count, 5, at) == at,
+          "flush only at the end");
+    u16 idx[] = {2,1,0, 3,4,5, 5,4,6};
+    d.indices = idx;
+    d.vertex_count = 7;
+    shim_dma_uncached = 1;
+    shim_cached = NULL;
+    shim_cache_bytes = 0;
+    CHECK(!cz_v3d_submit_linked(&d), "uncached geometry with texture upload");
+    size_t texture_bytes = shim_cache_bytes;
+    shim_cached = idx;
+    shim_cache_bytes = 0;
+    CHECK(!cz_v3d_submit_linked(&d) && shim_cache_bytes == texture_bytes + sizeof(idx),
+          "clean the index list once");
+    cl = cz_v3d_bcl_bytes(&n);
+    count = parse_cl(cl, n, pk);
+    at = 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        at = find_pkt(pk, count, 64, at);
+        CHECK(at >= 0 && at+1 < count && pk[at+1].code == 32 &&
+              cl[pk[at+1].off+1] == (0x10 | CZ_V3D_PRIM_TRIANGLES) &&
+              rd_u32(cl, pk[at+1].off+2) == ranges[i].count &&
+              rd_u32(cl, pk[at+1].off+6) == CZ_DMA_BUS(idx + i*3) &&
+              rd_u32(cl, pk[at+1].off+10) == 6, "u16 primitive list, range %u", i);
+        at += 2;
+    }
+    CHECK(find_pkt(pk, count, 33, 0) < 0 && find_pkt(pk, count, 5, at) == at,
+          "no redundant array packet");
+    shim_cached = verts;
+    shim_cache_bytes = 0;
+    CHECK(!cz_v3d_submit_linked(&d) && shim_cache_bytes == texture_bytes + 7 * 32,
+          "clean only compact vertex data");
+    shim_cached = NULL;
+    shim_dma_uncached = 0;
+    idx[3] = 2;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "no reuse across uniform changes");
+    d.range_count = 0;
+    CHECK(!cz_v3d_submit_linked(&d), "reuse is valid for one uniform state");
+    d.vertex_count = 6;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "index beyond compact vertex buffer");
+    d.vertex_count = 65537;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "u16 vertex limit");
+    d.vertex_count = 0;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "empty compact buffer");
+    d.indices = NULL;
+    ranges[1].count = 3;
+    d.range_count = CZ_V3D_LINKED_MAX_RANGES;
+    d.count = d.range_count * 3;
+    CHECK(!cz_v3d_submit_linked(&d) && cz_v3d_gl_record(d.range_count - 1, NULL),
+          "full linked batch including BCL beyond 4 KiB");
+    ++d.range_count;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "reject excess ranges before array access");
+}
+
 static void test_linked_draw(void)
 {
     extern int shim_mock_hw;
@@ -1242,6 +1361,22 @@ static void test_linked_draw(void)
     CHECK(at >= 0 && at + 2 < count && rd_u32(cl, pk[at].off + 3) == CZ_DMA_BUS(z) &&
           pk[at + 1].code == 115 && pk[at + 2].code == 25,
           "Z/S store followed by colour store with its own coordinates and EOF");
+    test_linked_ranges(d);
+    d.line_width = 4.f;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "reject incomplete line pair");
+    d.count = 2;
+    CHECK(!cz_v3d_submit_linked(&d), "submit linked line pair");
+    cl = cz_v3d_bcl_bytes(&n);
+    count = parse_cl(cl, n, pk);
+    at = find_pkt(pk, count, 99, 0);
+    CHECK(at >= 0 && rd_u32(cl, pk[at].off + 1) == 0x40800000, "line width 4");
+    at = find_pkt(pk, count, 33, 0);
+    CHECK(at >= 0 && cl[pk[at].off + 1] == 1 && rd_u32(cl, pk[at].off + 2) == 2,
+          "one independent line");
+    d.line_width = 65;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "reject out-of-range line width");
+    d.line_width = 0;
+    d.count = 3;
     /* The cat's compact position + RGB layout. Discard depth only after
      * testing fragments, with a regular final RGB565 tile store. */
     p.attribute_words = 6;
@@ -1295,8 +1430,26 @@ static void test_linked_draw(void)
     CHECK(!cz_v3d_submit_linked(&d) && fifo[15] == fifo[1], "duplicate image shares atlas page");
     d.texture_count = 7;
     CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "missing last texture");
-    maps[0].width = maps[0].height = 512;
-    CHECK(cz_v3d_submit_linked(&d) == -CZ_ENOSYS, "oversize atlas falls back before tiling");
+    static u8 large[320 * 240 * 4];
+    maps[0] = (cz_v3d_batch_t){.width=320, .height=240, .pixels=large, .bytes=4, .mode=0x10};
+    d.texture_count = 8;
+    CHECK(!cz_v3d_submit_linked(&d) && fifo[3] == fifo[1] + 320 * 256 * 4,
+          "300 KiB image and adjacent textures");
+    d.texture_count = 1;
+    unsigned reads = 0;
+    maps[0] = t;
+    maps[0].cube = true;
+    maps[0].image = test_cube_face;
+    maps[0].object = &reads;
+    maps[0].last_level = 1;
+    maps[0].mode = 5 << 4;
+    p.fs.count = 4;
+    p.fs.input[3] = SL_NATIVE_CUBE_STRIDE;
+    CHECK(!cz_v3d_submit_linked(&d) && reads == 11 && (fifo[1] & 4095) == 0x201 &&
+          fifo[2] == 0x200250 && fifo[3] == 0x40002000, "six faces with reverse mip and stride");
+    maps[0].width = maps[0].height = 1024;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_ENOSYS && reads == 11,
+          "oversize cube falls back before tiling");
     d.texture = &t;
     d.texture_count = 0;
     p.fs.count = 2;
@@ -1391,9 +1544,76 @@ static void test_linked_draw(void)
     d.faces = 0;
     d.depth = true;
     d.depth_out = z;
-    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "cannot reload depth");
+    d.reload_depth = true;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "reject unpacked reload");
+    d.packed_depth = true;
+    CHECK(!cz_v3d_submit_linked(&d), "reload colour and Z/S together");
+    cl = cz_v3d_rcl_bytes(&n);
+    count = parse_cl(cl, n, pk);
+    at = find_pkt(pk, count, 29, 0);
+    CHECK(at >= 0 && at + 4 < count && pk[at+1].code == 115 &&
+          pk[at+2].code == 28 && cl[pk[at+2].off+1] == 0 &&
+          cl[pk[at+2].off+2] == 0xe0 && pk[at+3].code == 29 &&
+          cl[pk[at+3].off+1] == 2 && pk[at+4].code == 115,
+          "retain colour between general loads before Z/S");
+    d.reload_depth = d.packed_depth = false;
     d.depth = d.retain = false;
     d.depth_out = NULL;
+    cz_v3d_linked_draw_t zs = d;
+    zs.rgba = false;
+    zs.msaa4 = true;
+    CHECK(!cz_v3d_submit_linked(&zs), "linked 4x MSAA resolve");
+    cl = cz_v3d_bcl_bytes(&n);
+    count = parse_cl(cl, n, pk);
+    at = find_pkt(pk, count, 96, 0);
+    CHECK(at >= 0 && (cl[pk[at].off+1] & 64), "FX MSAA raster enable");
+    zs.retain = true;
+    CHECK(cz_v3d_submit_linked(&zs) == -CZ_EINVAL, "cannot recover samples from resolved colour");
+    zs.msaa4 = false;
+    for (int j = 0; j < 4; ++j) {
+        zs.sample_index = j + 1;
+        CHECK(!cz_v3d_submit_linked(&zs), "retained sample %d", j);
+        cl = cz_v3d_bcl_bytes(&n);
+        count = parse_cl(cl, n, pk);
+        at = find_pkt(pk, count, 103, find_pkt(pk, count, 103, 0) + 1);
+        int x = zs.width * 8 + ((j & 1) ? -4 : 4);
+        int y = zs.height * 8 + ((j & 2) ? -4 : 4);
+        CHECK(at >= 0 && rd_u16(cl, pk[at].off+1) == x && rd_u16(cl, pk[at].off+3) == y,
+              "retained sample %d quarter-pixel offset", j);
+    }
+    zs.sample_index = 5;
+    CHECK(cz_v3d_submit_linked(&zs) == -CZ_EINVAL, "invalid retained sample");
+    zs.sample_index = 0;
+    zs.depth = zs.reload_depth = zs.packed_depth = zs.depth_read_only = true;
+    zs.depth_out = z;
+    zs.stencil_words = 1;
+    zs.stencil_setup[0] = 0xf24f00ff;
+    zs.depth_func = 5; /* GREATER */
+    p.fs.code[p.fs.words-4] = v3d_qpu_write_tlb_z(QPU_SIG_SB_WAIT);
+    CHECK(!cz_v3d_submit_linked(&zs), "linked read-only depth and stencil");
+    cl = cz_v3d_bcl_bytes(&n);
+    count = parse_cl(cl, n, pk);
+    at = find_pkt(pk, count, 96, 0);
+    CHECK(at >= 0 && cl[pk[at].off+2] == 0x40, "read-only GREATER");
+    u64 *tail = p.fs.code;
+    p.fs.words = 8;
+    const u64 cond = (u64)(QPU_COND_ALWAYS ^ QPU_COND_ZS) << V3D_QPU_COND_ADD_SHIFT;
+    tail[2] = v3d_qpu_nop(QPU_SIG_SB_WAIT);
+    tail[3] = v3d_qpu_write_tlb_z(QPU_SIG_NONE) ^ cond;
+    tail[4] = v3d_qpu_write_tlb_color(QPU_SIG_NONE) ^ cond;
+    tail[5] = v3d_qpu_nop(QPU_SIG_PROG_END);
+    tail[6] = v3d_qpu_nop(QPU_SIG_NONE);
+    tail[7] = v3d_qpu_sb_unlock();
+    zs.source_over = 3;
+    CHECK(!cz_v3d_submit_linked(&zs), "predicated blend retains stencil");
+    tail[3] ^= cond;
+    CHECK(cz_v3d_submit_linked(&zs) == -CZ_ENOSYS, "reject mismatched discard predicates");
+    zs.source_over = 0;
+    zs.stencil_words = 4;
+    CHECK(cz_v3d_submit_linked(&zs) == -CZ_EINVAL, "oversized stencil setup");
+    zs.stencil_words = 0;
+    zs.depth_func = 9;
+    CHECK(cz_v3d_submit_linked(&zs) == -CZ_EINVAL, "invalid depth function");
     p.cs.words = SL_NATIVE_WORDS + 1;
     CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "oversized CS");
     p.cs.words = 8;

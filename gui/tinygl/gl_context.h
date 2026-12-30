@@ -32,6 +32,22 @@ struct cz_gl_ctx {
     u32   tris_last;
     bool  in_begin;
     int   mode;
+#ifdef CZ_GL_KERNEL
+    /* Keep the owner pair in AArch64 LDP range, beside the state read
+     * on consecutive attribute updates and small indexed draws. */
+    cz_thread_t *binding, *worker;
+    const u8 *batch_int_xy; /* validated client layout, never cached vertices */
+    unsigned batch_first, batch_count, batch_calls, batch_stride;
+    int failure;
+    bool buffers_only, lost, draining;
+    bool batch_xyz; /* projected client layout validated by a previous draw */
+#ifndef CZ_USER_LIB
+    u32 pending_rgb; /* packed opaque attribute 1, zero when current[] is up to date */
+    struct uniform_runs *runs;
+    bool batch_indexed;
+    u32 *batch_indices; /* private normalized indices for gathered VBO draws */
+#endif
+#endif
     /* state */
     float clear[4];
     int   viewport[4];         /* x, y, w, h in pixels                       */
@@ -77,6 +93,7 @@ struct cz_gl_ctx {
     int sfunc, sops[3];
     u8 sref, smask, swrite, sclear;
     float *z[RBO_COUNT + 1];
+    bool packed_z[RBO_COUNT + 1];
     u8 *st[RBO_COUNT + 1];
     u16 *coverage, background;
     /* Envelope of pixels that may differ from a known full clear. */
@@ -93,18 +110,14 @@ struct cz_gl_ctx {
     float vary[32], (*vary_queue)[32];
     bool emulated, reference;
     gl_native_stats native;
-    /* Pending contiguous, direct triangle VBO range. No borrowed client pointers. */
-    unsigned batch_first, batch_count, batch_calls;
-    bool draining, force_qpu, discard_depth;
-    int failure;
-    bool buffers_only, lost, msaa4;
+    bool force_qpu, discard_depth, msaa4;
     bool sample_coverage, sample_invert, alpha_coverage;
     float sample_value;
     u16 *sample_color;
     float *sample_depth;
     u8 *sample_stencil;
     cz_gl_ctx_t *next;
-    cz_thread_t *binding, *worker, *fence_owner;
+    cz_thread_t *fence_owner;
     cz_gl_fence_t fence;
     int fence_result;
     size_t max_bytes, used_bytes, coverage_pixels;
@@ -119,7 +132,7 @@ struct cz_gl_ctx {
     gl_marker_t markers[16];
     bool sync_worker, sync_keep_frame;
     /* Immediate orthographic triangles. Storage belongs to the layer. */
-    bool layer, layer_active, layer_ready;
+    bool layer, layer_active, layer_ready, batch_pixels;
     int layer_top;
     float layer_center[2], layer_origin;
     unsigned layer_count, layer_capacity;
@@ -127,6 +140,10 @@ struct cz_gl_ctx {
     float *layer_stream, layer_xy[2][2];
     void *layer_private;
     const void *layer_client;
+#ifndef CZ_USER_LIB
+    struct layer_compact *compact;
+    bool projection_dirty, batch_projected;
+#endif
 #endif
 };
 

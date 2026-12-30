@@ -2,6 +2,8 @@
  * and the exact VPM layout to the interpreter for the same linked IR. */
 #include "shader_native.h"
 #include "shader_eval.h"
+#include "v3d_vs_shader.h"
+#include "v3d_feedback.h"
 #include "../v3d/qpu_sim.h"
 #include "v3d_qpu_sched.h"
 #include <assert.h>
@@ -17,7 +19,7 @@ static u32 bits(float f)
     return b;
 }
 
-static void exercise(const char *src)
+static void exercise_layout(const char *src, bool full)
 {
     tgl_error_t err;
     sl_stage_t s = {.vertex = true};
@@ -25,15 +27,40 @@ static void exercise(const char *src)
     if (!p) fprintf(stderr, "%s: %s\n", src, err.msg);
     assert(p);
     sl_native_t native = {0};
-    assert(sl_native_vertex(p, &s, &native));
+    assert(full ? sl_native_vertex_vpm(p, &s, &native, false) : sl_native_vertex(p, &s, &native));
     assert(native.vary == s.vary_slots);
-    assert(native.attribute_words == (s.attr_slots ? s.attr_slots : 1));
-    float verts[16][8];
-    u32 u[SL_MAX_UNIFORMS] = {0};
+    unsigned packed = s.attr_slots - __builtin_popcount(native.instance_mask);
+    assert(native.attribute_words == (packed ? packed : 1));
+    float verts[16][32] = {{0}};
+    u32 u[SL_VERTEX_UNIFORMS] = {0};
     for (int i = 0; i < 16; i++) u[i] = bits(i % 5 ? .0625f : 1.f);
     u[16] = bits(1.25f);
+    if (p->uniforms == 48) {
+        printf("Three matrices: %u CS and %u VS words\n", native.cs.words, native.vs.words);
+        for (int i = 16; i < 48; ++i)
+            u[i] = bits((i % 16) % 5 ? (i % 7 - 3) / 64.f : 1.f);
+    }
+    if (p->uniforms > 64) {
+        for (unsigned i = 0; i < p->uniforms; i++) u[i] = bits(i / 512.f);
+        u[0] = bits(126.f);
+    }
+    if (s.integer_ops) u[0] = 0x80000001u;
     for (int l = 0; l < 16; l++)
-        for (int j = 0; j < 8; j++) verts[l][j] = ((l + 3*j) % 16 - 8) / 16.f;
+        for (int j = 0; j < 32; j++) verts[l][j] = ((l + 3*j) % 16 - 8) / 16.f;
+    if (strstr(src, "attribute mat4")) {
+        unsigned m = strstr(src, "attribute mat4") == src ? 0 : 2;
+        if (full) assert(!native.instance_mask && packed == 18);
+        else assert(native.instance_mask == (0xffffu << m) && packed == 2);
+        for (int l = 0; l < 16; ++l) {
+            for (int i = 0; i < 16; ++i) verts[l][m+i] = i % 5 ? 0 : 1;
+            verts[l][m+12] = full ? l/32.f : .125f;
+            verts[l][m ? 0 : 16] = (l-8)/16.f;
+        }
+    }
+    if (strstr(src, "int(idx)")) {
+        static const float indices[] = {-1, 0, 1, 2, 127, 126, 128, 129, 511, 512, 513, -64, 64, 4, 63, 85};
+        for (int l = 0; l < 16; ++l) verts[l][2] = indices[l];
+    }
     sl_eval_t arg = {.uniforms = u, .scratch = calloc(p->nv + 1, sizeof(u32))};
     for (int cs = 0; cs <= 1; cs++) {
         sl_native_code_t *stage = cs ? &native.cs : &native.vs;
@@ -50,12 +77,30 @@ static void exercise(const char *src)
         u32 stream[SL_NATIVE_INPUTS] = {0};
         for (u32 i = 0; i < stage->count; i++) {
             u32 t = stage->input[i];
-            assert(t < SL_MAX_UNIFORMS || t == SL_NATIVE_WIDTH || t == SL_NATIVE_HEIGHT);
+            if (t >= SL_NATIVE_INSTANCE) {
+                assert(t < SL_NATIVE_INSTANCE + 32);
+                stream[i] = bits(verts[0][t - SL_NATIVE_INSTANCE]);
+                continue;
+            }
+            if (t >= SL_NATIVE_GATHER) {
+                assert(t < SL_NATIVE_GATHER + SL_NATIVE_PICKS);
+                stream[i] = 0x100000u + 4 * stage->pick[t - SL_NATIVE_GATHER].base;
+                continue;
+            }
+            if (t >= SL_NATIVE_INDEXED) {
+                assert(t < SL_NATIVE_INDEXED + SL_NATIVE_PICKS);
+                const sl_native_pick_t *pick = &stage->pick[t - SL_NATIVE_INDEXED];
+                assert(!cz_v3d_linked_pick(pick, u, 64, &stream[i]));
+                assert(cz_v3d_linked_pick(pick, u, p->uniforms, &stream[i]));
+                continue;
+            }
+            assert(t < p->uniforms || t == SL_NATIVE_WIDTH || t == SL_NATIVE_HEIGHT);
             stream[i] = t == SL_NATIVE_WIDTH ? bits(320) : t == SL_NATIVE_HEIGHT ? bits(170) : u[t];
         }
-        qsim_t q = {.code = stage->code, .words = stage->words, .unif = stream, .unif_words = stage->count};
+        qsim_t q = {.gather=u, .gather_bus=0x100000, .gather_words=p->uniforms, .code = stage->code, .words = stage->words, .unif = stream, .unif_words = stage->count};
         for (int l = 0; l < 16; l++)
-            for (int j = 0; j < 8; j++) q.vpm[j][l] = bits(verts[l][j]);
+            for (unsigned j = 0, row = 0; j < s.attr_slots; ++j)
+                if (!(native.instance_mask & (1u << j))) q.vpm[row++][l] = bits(verts[l][j]);
         int result = qsim_run(&q, 2000);
         if (result) fprintf(stderr, "%s: %s\n", src, q.err);
         assert(!result && !q.vpm_early && q.vpm_writes == (cs ? 7 : 3 + (int)s.vary_slots));
@@ -77,6 +122,61 @@ static void exercise(const char *src)
                 for (u32 j = 0; j < s.vary_slots; j++) assert(q.vpm[j+3][l] == bits(var[j]));
             }
         }
+    }
+    free(arg.scratch);
+    sl_free(p);
+}
+
+static void exercise(const char *src)
+{
+    exercise_layout(src, false);
+    if (strstr(src, "attribute mat4")) exercise_layout(src, true);
+}
+
+/* Model the VPM boundary directly. The simulator has no DMA engine,
+ * so check each DMA wrapper and execute the unmodified body between them. */
+static void feedback(const char *src)
+{
+    tgl_error_t err;
+    sl_stage_t s = {.vertex = true};
+    sl_prog_t *p = sl_compile_stage(src, strlen(src), &err, &s);
+    sl_native_code_t code = {0};
+    assert(p && sl_native_feedback(p, &s, &code));
+    u64 io[16];
+    qpu_asm_t a = {io, 0, 16, -1, -1, 0};
+    v3d_tf_load(&a, CZ_MAX(1u,s.attr_slots));
+    unsigned start = a.n;
+    assert(!memcmp(io, code.code, start * sizeof(u64)));
+    a.n = 0;
+    v3d_tf_store(&a, 5 + s.vary_slots);
+    assert(code.words > start + a.n + 3);
+    unsigned end = code.words - a.n - 3;
+    assert(!memcmp(io, code.code + end, a.n * sizeof(u64)));
+    memmove(code.code + end, code.code + code.words - 3, 3 * sizeof(u64));
+    u32 fifo[SL_NATIVE_INPUTS], u[SL_VERTEX_UNIFORMS] = {bits(.25f)};
+    for (unsigned i = 0; i < code.count; ++i) {
+        assert(code.input[i] < p->uniforms);
+        fifo[i] = u[code.input[i]];
+    }
+    qsim_t q = {.code=code.code+start, .words=end+3-start, .unif=fifo, .unif_words=code.count};
+    float verts[16][32] = {{0}};
+    for (unsigned i = 0; i < s.attr_slots; ++i)
+        for (int j = 0; j < 16; ++j) {
+            verts[j][i] = (j+(int)i-10)/8.f;
+            q.vpm[i][j] = bits(verts[j][i]);
+        }
+    int status = qsim_run(&q, 20000);
+    if (status) fprintf(stderr, "%s: %s\n", src, q.err);
+    assert(!status && !q.vpm_early && q.vpm_writes == 5 + (int)s.vary_slots);
+    float size;
+    sl_eval_t arg = {.uniforms=u,.point_size=&size,.scratch=calloc(p->nv+1,sizeof(u32))};
+    for (int j = 0; j < 16; ++j) {
+        float pos[4], vary[32];
+        arg.input = verts[j];
+        assert(sl_eval_stage(p, &s, &arg, pos, vary, NULL));
+        for (int i = 0; i < 4; ++i) assert(q.vpm[i][j] == bits(pos[i]));
+        assert(q.vpm[4][j] == bits(size));
+        for (unsigned i = 0; i < s.vary_slots; ++i) assert(q.vpm[5+i][j] == bits(vary[i]));
     }
     free(arg.scratch);
     sl_free(p);
@@ -127,16 +227,35 @@ static void rejected(void)
                       "void main(){gl_Position=a+b*c;}";
     sl_prog_t *p = sl_compile_stage(src, strlen(src), &err, &s);
     sl_native_t native = {0};
-    assert(p && s.attr_slots == 9 && !sl_native_vertex(p, &s, &native));
+    assert(p && s.attr_slots == 9 && sl_native_vertex(p, &s, &native));
+    assert(native.instance_mask == 256 && native.attribute_words == 8);
     sl_free(p);
 
-    /* A straight-line dependency chain whose code would overflow the
-     * instruction budget must leave the CPU executable intact. */
+    /* The compiler can gather for both binner and renderer. */
+    src = "attribute float i; uniform vec4 a[128];void main(){gl_Position=a[int(i)];}";
+    p = sl_compile_stage(src, strlen(src), &err, &s);
+    assert(p && p->uniforms == 512 && sl_native_vertex(p, &s, &native) &&
+           sl_native_sprite(p, &s, &native));
+    sl_free(p);
+
+    /* Both programs previously fell back at 512 instructions. */
     memset(&s, 0, sizeof s);
     s.vertex = true;
     char chain[16000] = "attribute float f;void main(){float a=f;";
     for (int k = 0; k < 320; k++) strcat(chain, "a=1.25*a+.05;");
     strcat(chain, "gl_Position=vec4(a,0.,0.,1.);}");
+    p = sl_compile_stage(chain, strlen(chain), &err, &s);
+    assert(p && sl_native_vertex(p, &s, &native));
+    assert(native.cs.words > 512 && native.vs.words > 512);
+    printf("Long vertex: %u CS and %u VS words\n", native.cs.words, native.vs.words);
+    sl_free(p);
+
+    /* An expansion beyond the actual scheduler capacity stays scalar. */
+    memset(&s, 0, sizeof s);
+    s.vertex = true;
+    strcpy(chain, "#version 300 es\nin vec2 p;uniform uint x,d;out vec4 c;void main(){uint a=x;");
+    for (int k=0; k<20; ++k) strcat(chain, "a=a/d;");
+    strcat(chain, "gl_Position=vec4(p,0.,1.);c=vec4(float(a));}");
     p = sl_compile_stage(chain, strlen(chain), &err, &s);
     assert(p && !sl_native_vertex(p, &s, &native));
     sl_free(p);
@@ -144,6 +263,12 @@ static void rejected(void)
 
 int main(void)
 {
+    exercise("attribute vec3 p;uniform mat4 A,B,C;"
+             "void main(){gl_Position=A*B*C*vec4(p,1.);}");
+    exercise("attribute vec3 p,n;uniform mat4 A,B,C;varying vec3 normal;"
+             "void main(){gl_Position=A*B*C*vec4(p,1.);normal=mat3(C)*n;}");
+    exercise("attribute vec3 p,n;uniform mat4 A,B,C;varying vec3 normal,world;"
+             "void main(){world=(C*vec4(p,1.)).xyz;normal=mat3(C)*n;gl_Position=A*B*C*vec4(p,1.);}");
     exercise("attribute vec3 pos;attribute vec2 uv;uniform mat4 mvp;uniform float gain;"
              "varying vec2 v;void main(){gl_Position=mvp*vec4(pos,1.);v=uv*gain;}");
     exercise("attribute vec4 a,b;varying vec4 v,w;void main(){gl_Position=vec4(a.xyz,1.);"
@@ -154,7 +279,42 @@ int main(void)
              "v=vec2(1./(2.+a.x),inversesqrt(2.+a.y));}");
     exercise("attribute vec3 p;attribute vec3 color;uniform vec2 scale;varying vec3 rgb;"
              "void main(){gl_Position=vec4(p.x*scale.x-1.,1.-p.y*scale.y,-0.125*p.z,1.);rgb=color;}");
+    exercise("attribute vec2 p;uniform vec4 a[128];varying vec4 c;"
+             "void main(){gl_Position=vec4(p+a[64].xy,0.,1.);c=a[127];}");
+    exercise("attribute vec2 p;uniform int i;uniform vec4 a[127];varying vec4 c;"
+             "void main(){gl_Position=vec4(p,0.,1.);c=a[i];}");
+    exercise("#version 300 es\nin vec2 p;uniform uint x;out vec4 c;"
+             "void main(){gl_Position=vec4(p,0.,1.);"
+             "c=vec4(uintBitsToFloat(((x>>31u)<<23u)+0x3f000000u),"
+             "uintBitsToFloat(((x-1u)&0x80000000u)^0xbf800000u),0.,1.);}");
+    exercise("#version 300 es\nin vec2 p;uniform uint x,y;out vec4 c;"
+             "void main(){gl_Position=vec4(p,0.,1.);uint q=x/y;uint r=x%y;"
+             "c=vec4(float(q==0u),float(r==x),1.,1.);}");
+    exercise("#version 300 es\nin vec2 p;uniform uint x;out vec4 c;"
+             "void main(){gl_Position=vec4(p,0.,1.);uint y=floatBitsToUint(p.x);"
+             "uint q=x/y;uint r=x%y;c=vec4(uintBitsToFloat(q),uintBitsToFloat(r),0.,1.);}");
+    exercise("attribute vec2 p;attribute float idx;uniform vec4 a[128];varying vec4 c;"
+             "void main(){gl_Position=vec4(p,0.,1.);c=a[int(idx)];}");
+    exercise("attribute vec2 p;attribute float idx;uniform vec4 a[127];varying vec4 c;"
+             "void main(){gl_Position=vec4(p,0.,1.);c=a[int(idx)];}");
+    exercise("attribute vec2 pos;attribute vec2 tex;uniform vec4 bank[128];varying vec3 rgb;"
+             "void main(){gl_Position=vec4(pos*.75,0.,1.);rgb=bank[int(tex.x*127.)].rgb;}");
+    exercise("#version 300 es\nin vec2 p;uniform uint x;out vec4 c;"
+             "void main(){gl_Position=vec4(p,0.,1.);"
+             "c=vec4(uintBitsToFloat(x*3u),uintBitsToFloat(x/3u),uintBitsToFloat(x%3u),1.);}");
+    exercise("#version 300 es\nin vec2 p;uniform uint x;out vec4 c;"
+             "void main(){gl_Position=vec4(p,0.,1.);uint y=floatBitsToUint(p.x);"
+             "c=vec4(float(x),float(y),float(x+y),float(x-y));}");
     sprites();
+    exercise("attribute mat4 m;attribute vec2 pos;void main(){gl_Position=m*vec4(pos,0.,1.);}");
+    exercise("attribute vec2 pos;attribute mat4 m;void main(){gl_Position=m*vec4(pos,0.,1.);}");
+    feedback("attribute mat4 model;attribute vec2 pos;uniform float shift;varying vec2 uv;"
+             "void main(){uv=pos+vec2(shift,0.);gl_Position=model*vec4(uv,0.,1.);gl_PointSize=pos.x;}");
+    feedback("attribute vec4 a,b,c,d,e,f,g,h;varying vec4 v[8];void main(){"
+             "v[0]=a;v[1]=b;v[2]=c;v[3]=d;v[4]=e;v[5]=f;v[6]=g;v[7]=h;gl_Position=h;}");
+    feedback("void main(){gl_Position=vec4(0.,1.,0.,1.);}");
+    exercise_layout("attribute vec4 a,b,c,d,e,f,g,h;varying vec4 v;void main(){"
+                    "v=a+b+c+d+e+f+g+h;gl_Position=vec4(h.xyz,1.);}", true);
     rejected();
     puts("Linked QPU coordinate and vertex programs match the scalar IR in all 16 lanes");
 }

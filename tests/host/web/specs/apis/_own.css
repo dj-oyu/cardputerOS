@@ -1,0 +1,3 @@
+/* a file of this site */
+#linked { width: 31px }
+@media print { #linked { width: 99px } }

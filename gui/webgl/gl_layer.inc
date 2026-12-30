@@ -5,6 +5,7 @@ enum { LAYER_CAPACITY = 6144, LAYER_WORDS = 5 };
 
 static bool layer_ortho(cz_gl_ctx_t *c)
 {
+    if (es_draw_none(c) || c->arrays.discard) return false;
     if (c->layer_ready) return true;
     if ((c->w & 7) || c->w > CZ_LCD_WIDTH || c->h > CZ_LCD_HEIGHT) return false;
     if (c->shader.current || c->texture.framebuffer || c->texture.enabled ||

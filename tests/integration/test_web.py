@@ -10,7 +10,7 @@ import threading
 import time
 import urllib.parse
 
-from czlib import test, check
+from czlib import test, check, read_png
 from test_net import _net_session, _wait_ip
 
 SITE = os.path.join(os.path.dirname(__file__), "..", "host", "web", "site")
@@ -166,6 +166,17 @@ class _Site(http.server.SimpleHTTPRequestHandler):
                        b"<div style='position: fixed; bottom: 0; left: 0; right: 0; background: #fc0'><a href=/second.html>Bar</a> with much to say about cookies</div>"
                        b"<div style='position: fixed; inset: 0; background: #000c; color: #fff'>Dialog</div>"
                        b"<script>addEventListener('click', () => { document.body.append('more'); console.log('BAR', document.querySelector('a').getBoundingClientRect().top > 900); })</script>")
+        elif p.startswith("/wide"):                 # with ?js: scripts, which say what they see
+            script = ("""<script>const say = w => { const r = document.querySelector("#far").getBoundingClientRect();
+                console.log("WIDE", w, scrollX, Math.round(r.left), document.elementFromPoint(r.left + 5, r.top + 5)?.id, document.documentElement.scrollLeft); };
+                addEventListener("scroll", () => say("scroll"));
+                addEventListener("keydown", e => { if (e.key === "q") scrollTo(0, 0); if (e.key === "w") document.querySelector("input").focus(); });
+                addEventListener("click", e => { e.preventDefault(); console.log("AT", e.target.id, e.clientX, e.pageX); if (e.target.id === "in") scrollTo(200, 0); });
+                </script>""" if "?js" in p else "")
+            self.reply(("<!doctype html><title>Wide</title><body style='margin: 0; font: 16px/20px monospace'><p style='margin: 0'>Some text and <a href=/oops id=first>first</a></p>"
+                        "<pre id=box style='overflow-x: auto; width: 300px; background: #eef; margin: 0'>A line of code that is much wider than its box and goes on to <a id=in href=/second.html>in</a>\n</pre>"
+                        "<table border=1 style='width: 700px'><tr><td>Model<td>A cell<td>Another cell<td><a id=far href=/text>far</a></table>"
+                        f"<form action=/oops style='margin-left: 600px'><input name=q style='width: 80px'></form><div style='height: 500px'></div>{script}").encode())
         elif p in ("/frames", "/frames?js"):         # with ?js: scripts, one of which adds the frame
             subject = urllib.parse.quote(f"http://{self.headers['Host']}/index.html", safe="")
             frame = ("<iframe src='/second.html' width=280 height=90 frameborder=0></iframe>"
@@ -436,6 +447,27 @@ def web_faces(ctx):
     return "the next page is that page"
 
 
+@test("card_font", "web")
+def web_card_font(ctx):
+    """font.cjk is used for all text, and the kernel's fonts for what it lacks.  Here DejaVu Sans, which every card has: letters, no kanji."""
+    _scripts(ctx)
+    with _Browser(ctx, "web-card-font", sd=ctx.sd_image("web-card-font", settings=["font.cjk=/sd/system/fonts/DejaVuSans.ttf"])) as b:
+        ja = b.open("/ja.html", r"ja: ([\d.]+) ([\d.]+)")
+        check(27 < float(ja.group(1)) < 30 and ja.group(2) == "24", f"not the fonts expected: {ja.groups()}")     # kernel's: 21 and 24
+        time.sleep(1)
+        b.shot("ja")
+        b.open("/faces")
+        ja = b.open("/ja.html", r"ja: ([\d.]+) ([\d.]+)")
+        check(27 < float(ja.group(1)) < 30, f"gone after a page with fonts of its own: {ja.groups()}")
+        b.g.cmd("cfg set web.card_font 0")
+        b.g.cmd("app launcher")
+        time.sleep(1)
+        off = b.open("/ja.html", r"ja: ([\d.]+) ([\d.]+)")
+        check(off.groups() == ("21", "24"), f"not turned off: {off.groups()}")
+        check(not b.g.faulted(), f"fault: {b.g.faulted()}")
+    return f"{ja.group(1)} px for abc"
+
+
 @test("floats", "web")
 def web_floats(ctx):
     """A bar of the lower edge comes after the end of the page, also after scripts changed it; H hides a dialog and brings it back."""
@@ -455,6 +487,72 @@ def web_floats(ctx):
         b.key("ENTER", PAGE)
         check("/second.html" in b.srv.seen, f"the link in the bar: {b.srv.seen}")
     return "a bar behind the end, a dialog hidden and shown"
+
+
+@test("sideways", "web")
+def web_sideways(ctx):
+    """J and L move a box that is wider inside, then the page; a chosen link or field comes into sight; scripts and the mouse agree about what is where."""
+    with _Browser(ctx, "web-sideways") as b:
+        def same(x, y):
+            return read_png(ctx.artifact(f"web-sideways-{x}.png"))[2][48:] == read_png(ctx.artifact(f"web-sideways-{y}.png"))[2][48:]      # without the clock
+        b.open("/wide")
+        b.shot("start")
+        b.key("l")
+        b.shot("box")
+        for _ in range(12):
+            b.key("l")
+        b.shot("end")
+        b.key("l")
+        b.shot("end2")
+        check(not same("start", "box") and not same("box", "end") and same("end", "end2"), "L does not move the box and the page to their ends")
+        for _ in range(14):
+            b.key("j")
+        b.shot("back")
+        check(same("start", "back"), "J does not lead back")
+        b.key("RIGHT"), b.key("RIGHT")
+        b.shot("in")
+        rows = read_png(ctx.artifact("web-sideways-in.png"))[2]
+        check(rows[72][3 * 590:3 * 596] != rows[72][3 * 400:3 * 406], "no frame around the link in the box")
+        b.key("RIGHT")
+        b.shot("far")
+        b.key("LEFT"), b.key("LEFT")
+        b.shot("first")
+        b.key("RIGHT"), b.key("RIGHT"), b.key("RIGHT")
+        b.key("ENTER")
+        b.shot("field")
+        b.key("ESC"), b.key("LEFT")
+        b.key("ENTER", PAGE)
+        check("/text" in b.srv.seen, f"the link far to the right: {b.srv.seen}")
+        b.key("ESC", PAGE)
+        for _ in range(9):
+            b.key("l")
+        b.shot("before-save")
+        say = b.g.cmd("web jpeg view /sd/side.jpg", timeout=30)
+        check("/sd/side.jpg" in say, f"view: {say!r}")
+        b.open("file:///sd/side.jpg", rf"{PAGE}[\s\S]*?{PAGE}[\s\S]*?{PAGE}")
+        b.shot("saved")                          # what was shown, not the left edge of the page
+        b.open("/wide?js")
+        b.key("RIGHT"), b.key("RIGHT")
+        m = b.do(lambda: b.g.key("ENTER"), r"WIDE scroll (\d+) (-?\d+) (\w+) (\d+)")     # its handler scrolls to 200
+        check(m.group(1) == m.group(4) == "200" and m.group(3) == "far", f"scrollTo(): {m.group(0)}")
+        b.shot("script")
+        m = b.do(lambda: b.g.key("l"), r"WIDE scroll (\d+) (-?\d+) (\w+)")
+        check(int(m.group(1)) in (200, 280, 380) and m.group(3) == "far", f"the reader moves the page: {m.group(0)}")
+        for _ in range(8):
+            b.key("l")
+        x = b.g.since(0).rsplit("WIDE scroll ", 1)[1].split()
+        check(x[0] != "200" and 0 < int(x[1]) < 320, f"the far link is not in sight: {x[:3]}")
+        b.do(lambda: b.g.key("q"), r"WIDE scroll 0 ")
+        m = b.do(lambda: b.g.key("w"), r"WIDE scroll (\d+) ")
+        check(int(m.group(1)) > 280, f"a field that a script focuses: {m.group(0)}")
+        b.key("ESC")
+        for _ in range(8):
+            b.key("l")
+        x = b.g.since(0).rsplit("WIDE scroll ", 1)[1].split()
+        b.g.cmd(f"mouse at {int(x[1]) + 8} 72")
+        m = b.do(lambda: b.g.cmd("mouse click"), r"AT (\w*) (\d+) (\d+)")
+        check(m.group(1) == "far" and int(m.group(3)) - int(m.group(2)) == int(x[0]), f"a click on it: {m.group(0)}")
+    return "a box, then the page, links, a field, scripts, the mouse"
 
 
 @test("browse", "web")
@@ -793,7 +891,8 @@ def web_modlimits(ctx):
     """A graph of modules as deep as allowed (at least 200) and a deeper one, a large module, one that never ends, and leaving
     the page while one loads."""
     _scripts(ctx)
-    with _Browser(ctx, "web-modlimits", sd=ctx.sd_image("web-modlimits", no_music=True, settings=["web.script_seconds=3"])) as b:
+    with _Browser(ctx, "web-modlimits", sd=ctx.sd_image("web-modlimits", no_music=True,
+                                                    settings=["web.script_seconds=3", "power.dim_s=0", "power.sleep_s=0"])) as b:
         first = int(b.open("/index.html").group(13))
         b.open("/long-chain/200", r"script: chain end 1", 60)
         check(not b.g.faulted(), f"fault: {b.g.faulted()}")
@@ -865,3 +964,14 @@ def web_runaway(ctx):
         check(last < first + 2048, f"heap grows: {first} -> {last} KB")
         check(not b.g.faulted(), f"fault: {b.g.faulted()}")
     return f"heap {first} -> {last} KB"
+
+
+@test("webgl2", "web")
+def web_webgl2(ctx):
+    _scripts(ctx)
+    with _Browser(ctx, "web-webgl2") as b:
+        m0 = b.g.mark()
+        m = b.open("/webgl2.html", r"webgl2: (PASS|FAIL)|scripts end", 60)
+        check(m.group(1) == "PASS", b.g.since(m0)[-1800:])
+        b.shot("webgl2")
+        return "WebGL 2, GLSL ES 300, uint, UBO, feedback, volume, MRT readback"

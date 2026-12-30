@@ -45,6 +45,54 @@ static int damage_axis(const sg_binary *b, int id, float *scale)
     return s && s->op == SL_VARY && s->a >= 4 ? s->a - 4 : -1;
 }
 
+/* Prove a two-column affine position from the actual linked operations:
+ * each output is bias + (mx * x + my * y). Only read current uniforms.
+ * A rotated, perspective or otherwise unknown matrix keeps the full path. */
+static bool layer_pixel_matrix(cz_gl_ctx_t *c, const sg_binary *b)
+{
+    const sl_prog_t *p = b->vs.stage->program;
+    const sl_stage_t *vs = &b->vs.stage->layout;
+    if (!c->layer || !p || p->nraw > 128 || p->uniforms != 16 || vs->attr_slots < 2) return false;
+    /* Snapping input xy is only equivalent when no interpolant uses xy. */
+    for (unsigned j = 0; j < vs->vary_slots; ++j) {
+        int id = vs->outputs[j];
+        if (id < 0) continue;
+        const sl_ins_t *v = damage_def(p, id);
+        if (!v || v->op != SL_VARY || v->a < 6) return false;
+    }
+    float m[3][4];
+    for (int j = 0; j < 4; ++j) {
+        const sl_ins_t *out = damage_def(p, vs->position[j]);
+        if (!out || out->op != SL_FADD) return false;
+        const sl_ins_t *sum = damage_def(p, out->b);
+        if (!sum || sum->op != SL_FADD) return false;
+        for (int i = 0; i < 3; ++i) {
+            int id = out->a;
+            if (i != 2) {
+                const sl_ins_t *mul = damage_def(p, i ? sum->b : sum->a);
+                if (!mul || mul->op != SL_FMUL) return false;
+                const sl_ins_t *v = damage_def(p, mul->b);
+                if (!v || v->op != SL_VARY || v->a != i + 4) return false;
+                id = mul->a;
+            }
+            const sl_ins_t *u = damage_def(p, id);
+            if (!u || u->op != SL_UNIF || u->a != (i == 2 ? 12 : 4*i) + j) return false;
+            memcpy(&m[i][j], b->values[0] + u->a, sizeof(float));
+        }
+    }
+    float origin = (m[2][1] - 1.f) * (.5f*c->h);
+    if (!(origin >= -32768 && origin <= 32767)) return false;
+    int top = (int)roundf(origin);
+    const float expected[3][4] = {
+        {2.f/c->w,0,0,0}, {0,-2.f/c->h,0,0}, {-1,(float)(2*top+c->h)/c->h,0,1}
+    };
+    if (memcmp(m, expected, sizeof(m))) return false;
+    c->layer_top = top;
+    c->layer_center[0] = c->w*8.f;
+    c->layer_center[1] = (c->h+2*top)*8.f;
+    return true;
+}
+
 static void damage_stream(cz_gl_ctx_t *c, sg_binary *b, const float *stream,
                           unsigned count, unsigned stride)
 {
@@ -54,11 +102,18 @@ static void damage_stream(cz_gl_ctx_t *c, sg_binary *b, const float *stream,
     const sl_prog_t *p = b->vs.stage->program;
     const sl_stage_t *vs = &b->vs.stage->layout;
     int w = vs->position[3];
-    if (!p || p->nraw > 128 || w >= 0 || (unsigned)~w >= p->nk || p->k[~w] != 0x3f800000)
-        return damage_full(c);
+    if (!p || p->nraw > 128) return damage_full(c);
     float sx, sy;
-    int x = damage_axis(b, vs->position[0], &sx);
-    int y = damage_axis(b, vs->position[1], &sy);
+    int x, y;
+    if (w >= 0) {
+        if (!c->batch_pixels || stream != c->layer_stream) return damage_full(c);
+        x = 0; y = 1;
+        sx = 1.f/(8*c->w); sy = -1.f/(8*c->h);
+    } else {
+        if ((unsigned)~w >= p->nk || p->k[~w] != 0x3f800000) return damage_full(c);
+        x = damage_axis(b, vs->position[0], &sx);
+        y = damage_axis(b, vs->position[1], &sy);
+    }
     if (x < 0 || y != x + 1 || (unsigned)y >= vs->attr_slots || stride < (unsigned)(y+1)*4)
         return damage_full(c);
     const u8 *v = (const u8 *)stream + 4*x;

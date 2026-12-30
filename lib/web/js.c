@@ -51,6 +51,7 @@ static struct {
     u64 woke;                    /* when the governor was last asked to look */
     bool travelled;              /* popstate is due */
     int  top, want_top;          /* scrolling; want_top: -1 */
+    int  left, want_left;        /* the same, sideways */
     char go[WEB_URL_MAX], say[120];
     char *text, from[WEB_URL_MAX];    /* a loaded script, and where it came from in the end */
     u8  *body;                   /* of the last answer to fetch(), until page.rs has taken it */
@@ -182,7 +183,7 @@ void web_js_start(void)
     memset(&J, 0, sizeof J);
     cz_sem_init(&J.wake, 0);
     cz_sem_init(&J.gone, 0);
-    J.want_top = -1;
+    J.want_top = J.want_left = -1;
     J.limit_us = (u32)CZ_MAX(1, CZ_MIN(cz_setting_get_int("web.script_seconds", 10), 60)) * 1000000u;
     J.running = true;
     if (!cz_thread_create("webjs", work, NULL, STACK_SIZE, CZ_PRIO_LOW))   /* the scripts have a stack of their own */
@@ -258,18 +259,21 @@ char *web_js_request(size_t *n, bool *secret)
     return r;
 }
 
-/* What the app shows now.  loaded: with other pictures.  A page that watches its elements or the scrolling gets a turn. */
-void web_js_view(int top, bool loaded)
+static void shows(int top, int left, bool loaded)
 {
-    if (!J.running || (top == J.top && !loaded))
+    if (!J.running || (top == J.top && left == J.left && !loaded))
         return;
     J.top = top;
+    J.left = left;
     J.edits++;
     if (J.watch) {
         J.moved = true;
         cz_sem_post(&J.wake);
     }
 }
+
+/* What the app shows now.  loaded: with other pictures.  A page that watches its elements or the scrolling gets a turn. */
+void web_js_view(int top, bool loaded) { shows(top, web_app_left(), loaded); }
 
 void web_js_travelled(void)
 {
@@ -295,7 +299,10 @@ void web_js_look(web_js_news_t *n, int top)
     n->why = J.why;
     J.why = 0;
     J.changed = 0;
-    J.want_top = -1;
+    n->left = n->top < 0 ? -1 : J.want_left;
+    if (n->top >= 0)                                 /* scripts that ask before it is drawn get the new place, too */
+        shows(n->top, n->left >= 0 ? n->left : J.left, false);
+    J.want_top = J.want_left = -1;
     J.go[0] = J.say[0] = 0;
     if (n->changed) {
         web_gl_shown();
@@ -563,7 +570,11 @@ static void api_call(i32 op, const i32 *a, const char *s, size_t sn, const char 
         return;
     }
     out->number = rc;
-    if (rc >= 0 && (op == WEB_API_MEDIA || op == WEB_API_TEXT_AT || op == WEB_API_BOX || (op == WEB_API_DOCTYPE && a[1] == 1)))
+    if (rc >= 0 && op == WEB_API_SHEET) {
+        J.dirty |= WEB_NEWS_PAGE;
+        J.edits++;
+    }
+    if (rc >= 0 && (op == WEB_API_SHEET_TEXT || op == WEB_API_MEDIA || op == WEB_API_TEXT_AT || op == WEB_API_BOX || (op == WEB_API_DOCTYPE && a[1] == 1)))
         set_text(out, text, n);
 }
 
@@ -587,8 +598,19 @@ static void serve(i32 op, const i32 *a, const char *s, size_t sn, const char *t,
         snprintf(J.say, sizeof J.say, "%.*s", (int)CZ_MIN(sn, sizeof J.say), s);
         web_tell();
         return;
-    case 106: J.want_top = CZ_MAX(0, a[0]); J.edits++; web_tell(); return;
-    case 107: out->number = J.want_top >= 0 ? J.want_top : J.top; return;
+    case 106:                                        /* a[1]: the column + 1; 0: it stays */
+        J.want_top = CZ_MAX(0, a[0]);
+        if (a[1] > 0)
+            J.want_left = a[1] - 1;
+        J.edits++;
+        web_tell();
+        return;
+    case 107:
+        if (a[0] == 1) {
+            out->number = J.want_left >= 0 ? J.want_left : J.left;
+            return;
+        }
+        out->number = J.want_top >= 0 ? J.want_top : J.top; return;
     case 108: out->number = a[0] ? WEB_H : WEB_W; return;
     case 109: set_text(out, J.from, strlen(J.from)); return;
     case 111: give_up(WEB_JS_BLANK); return;
@@ -603,6 +625,7 @@ static void serve(i32 op, const i32 *a, const char *s, size_t sn, const char *t,
     case 123: J.asked = a[0] + 1; web_tell(); return;
     case 124: set_text(out, J.typed ? J.typed : "", J.typed ? strlen(J.typed) : 0); return;
     case WEB_API_CSS: case WEB_API_MEDIA: case WEB_API_TEXT_AT: case WEB_API_DOCTYPE: case WEB_API_PARSE: case WEB_API_BOX:
+    case WEB_API_SHEET: case WEB_API_SHEET_TEXT:
         api_call(op, a, s, sn, t, tn, out);
         return;
     case WEB_PROF_SAY: web_prof_say(s, sn); return;
@@ -735,7 +758,7 @@ int  web_js_asked(void) { return -1; }
 char *web_js_request(size_t *n, bool *secret) { *n = 0; *secret = false; return NULL; }
 void web_js_travelled(void) { }
 void web_js_scrolled(int top) { (void)top; }
-void web_js_look(web_js_news_t *n, int top) { (void)top; memset(n, 0, sizeof *n); n->top = -1; }
+void web_js_look(web_js_news_t *n, int top) { (void)top; memset(n, 0, sizeof *n); n->top = n->left = -1; }
 void web_js_view(int top, bool loaded) { (void)top; (void)loaded; }
 #endif
 #endif

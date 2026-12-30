@@ -9,6 +9,8 @@ void cz_gl_buffers_only(cz_gl_ctx_t *c)
 {
     if (c && !c->worker) {
         c->layer_client = NULL;
+        c->batch_int_xy = NULL;
+        c->batch_xyz = false;
         c->buffers_only = true;
     }
 }

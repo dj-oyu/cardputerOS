@@ -198,7 +198,7 @@ Files `*.app` in `/sd/apps` belong to an older app format that is gone; delete t
 ### Web
 
 In kernels built with `--web` ([how](modules/web.md)). Shows web pages and pages on the card (`/sd/...`).
-Scripts and modules run if the kernel also has the JavaScript engine (`--oxide`). They can draw on a canvas, in 2D and with WebGL 1 (at most 512x512 pixels, scaled to the canvas).
+Scripts and modules run if the kernel also has the JavaScript engine (`--oxide`). They can draw on a canvas, in 2D, with WebGL 1 and with a part of WebGL 2 (at most 512x512 pixels, scaled to the canvas).
 Many large sites use more of a browser than there is: they are shown, but their buttons may do nothing.
 
 | Key | Does |
@@ -208,6 +208,7 @@ Many large sites use more of a browser than there is: they are shown, but their 
 | **Enter** | open the link, press the button, type in the field; in a one-line field: send the form |
 | **Tab / Shift + Tab** | next / previous field |
 | **Up / Down**, **Space**, PgUp / PgDn, Home / End | scroll |
+| **J / L** | move left / right what is wider than the screen: a table or code in a box first, then the page |
 | **I** | load all pictures of the page (40 at a time); those in sight and on the next screen come by themselves, icon fonts too |
 | **S** | save the page: as Markdown (the main text or all of it) or as JPEG (the whole page or what is shown) |
 | **A** | ask ZClaw about the page (kernels with ZClaw): type a question, or nothing for a summary |
@@ -215,13 +216,16 @@ Many large sites use more of a browser than there is: they are shown, but their 
 | **R** | load the page again, asking the server whether what is kept still holds |
 | **Esc** | in a field: leave it; stop loading; else the page before, and from the first page out of the app |
 
+A blue bar under a box or at the lower edge of the screen shows that there is more beside it. **L** moves the box of which most is in sight (or that with the chosen link) until its end, and then the page;
+**J** goes the same way back. The horizontal wheel of a mouse does the same. A link or field you choose comes into sight by itself. Where a page itself hides what is beside the screen, there is nothing to move to.
+
 Pages embedded in a page (videos, maps, cards) are shown as a box with the name of their site. Choose it like a link; Enter opens what is in it as a page of its own, and Esc comes back.
 Notices and bars that a page fixes to the lower edge of the screen are at the end of the page instead, where they cover nothing.
 
 While you type, all letters go to the field. Ctrl+J turns the Japanese input method on, if the kernel has it. A list opens with Enter; Up/Down change it directly.
 Before a password goes out unencrypted, and before a form is sent a second time (R, Esc), the app asks. Files cannot be sent.
 
-Saved pages go to `/sd/web`, named after the title; nothing is written over. For a JPEG of the whole page its pictures are loaded first (40 at most); it is 320 pixels wide and at most 65,500 high.
+Saved pages go to `/sd/web`, named after the title; nothing is written over. For a JPEG of the whole page its pictures are loaded first (40 at most); it is 320 pixels wide, from the left edge of the page, and at most 65,500 high.
 In the shell, `web markdown [main] [FILE]` and `web jpeg [view] [FILE]` save the page that is open in the app.
 `web read ADDRESS [links]` prints the main text of a page without opening the app, with its scripts run but without your cookies; `links` keeps the addresses of links. It does not work while the app is open.
 
@@ -237,8 +241,9 @@ Where a site forbids code made from text (`Content-Security-Policy` without `'un
 A script that computes for 10 s without a pause is stopped; the page stays. If its scripts fail and leave an empty page, it is shown without them. Settings: `web.scripts=0` (none), `web.script_seconds` (1-60),
 `web.script_mb` (their memory, default 64).
 
-With a mouse: click a link or button, turn the wheel, back and forward buttons. `web ADDRESS` in the shell opens a page. Pages are shown in the built-in bitmap font;
-for Japanese, a font on the card (`/sd/system/fonts/`, setting `font.cjk`) is used if there is one.
+With a mouse: click a link or button, turn the wheel, back and forward buttons. `web ADDRESS` in the shell opens a page. Pages are shown in the built-in bitmap font,
+or in a font that you put on the card: copy a `.ttf` or `.otf` with Japanese (for example BIZ UDGothic from Google Fonts) to `/sd/system/fonts/` and open the app again. It is used for
+letters too; less text fits on the screen, but all kanji can be read. With several fonts there, `font.cjk` names the one to use.
 
 ### Shader Lab
 
@@ -1972,6 +1977,7 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `ui.status_volts` | 0 | show the battery voltage next to the percentage in the status bar (Settings > Display > *Battery voltage*) |
 | `usb.console` | 0 | USB serial console for a PC on at boot (USB switch on Slave, right USB-C port) |
 | `web.memory_mb` | 256 | memory the [Web](#web) app's renderer may use, 8-320 MB |
+| `web.card_font` | 1 | 0: the [Web](#web) app draws with the built-in font even if there is a Japanese font on the card |
 | `web.scripts` | 1 | 0: the [Web](#web) app runs no scripts of pages |
 | `web.script_seconds` | 10 | how long such a script may compute without a pause, 1-60 |
 | `web.script_mb` | 64 | memory for them, 4-128 MB |
@@ -2009,7 +2015,7 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `font.vector` | 1 | smooth TrueType text on HDMI (DejaVu fonts in `/sd/system/fonts`); 0 = enlarged pixel fonts |
 | `mouse.speed` | 5 | how fast the mouse arrow moves, 1 (slow) to 10 (fast) |
 | `input.ext_layout` | 0 | layout of USB keyboards: 0 = automatic (Japanese when the keyboard says so or one of its Japanese keys is pressed, else US), 1 = US, 2 = Japanese (JIS); Settings > Keyboard > *USB keyboard layout* |
-| `font.cjk` | (empty) | a Japanese/Chinese/Korean `.ttf`/`.otf` you copied to `/sd/system/fonts` (by default the first non-DejaVu font there) |
+| `font.cjk` | (empty) | a Japanese/Chinese/Korean `.ttf`/`.otf` you copied to `/sd/system/fonts` (by default the first non-DejaVu font there); for the HDMI desktop, and for all text in the [Web](#web) app |
 | `font.cache_kb` | 2048 | memory for rendered glyphs |
 | `mmal.fourcc` | unset | hex VCHIQ service name for the MMAL client; leave it unset for the standard lowercase `'mmal'`. Set it only if a firmware build registers a differently-named MMAL service |
 | `mmal.version` / `mmal.min_version` | unset | ask for another MMAL protocol revision on OPEN (diagnostics; measured here: versions 15, 14 and 12 all answer the same way). Leave them unset unless investigating a firmware variant |
@@ -2416,9 +2422,24 @@ catbench [scene|reverse] # CZ_AVATAR_CAT_BENCH only, compare ZClaw cat renderers
 # Add CZ_V3D_STALL_BENCH to the corresponding diagnostic build for pass counters
 catbench scene stalls    # use reverse instead of scene to run GL first
 foxbench all reverse stalls  # omit reverse for direct first, or replace all with a start second
+webgltest uniforms      # dynamic access to vertex vec4[128] and fragment vec4[16]
+webgltest samplers      # sampler array indexing and partial rebinding
+webgltest derivatives   # screen gradients in all four pixels of a quad
+webgltest float         # half and single precision sampling beyond the unit interval
+webgltest passes        # viewport, depth reload, source-over and texture framebuffer
+webgltest texnative     # 300 KiB base image, six filters and cube faces
+webgltest budget        # default and raised payload limits for a 512-pixel cube
+webgltest es            # matrix attributes, uniform blocks and transform feedback
+webgltest uint          # high-bit unsigned arithmetic, UBO inputs and bit casts
+webgltest mrt           # time four colour targets with and without depth and blending
+webgltest formats       # volume and array mip sampling with R8 and RG16F
+webgltest storage       # texture storage, sampler objects and draw buffers
 webgltest fast          # check automatic rectangle routing, texture edits and VBO ordering
 webgltest sweep         # 36 offscreen rendering cases, timings in microseconds (see modules/webgl.md)
-webgltest native        # compare linked shaders with the CPU reference, including depth
+webgltest lines         # compare independent lines, strip and loop
+webgltest wide          # compare instanced and per-vertex matrices
+webgltest zs            # compare stencil, MSAA and retained sample masks
+webgltest native        # compare CPU and QPU colour and depth, including gradients, uint, float textures and uniform indexing
 webgltest cube          # 50 rotating frames with context teardown and memory checks
 v3d gltest pipeline     # graphics and compute smoke test
 v3d gltest              # a lit rotating cube through the TinyGL front end (OpenGL-style calls)
@@ -2481,6 +2502,13 @@ job at a time, including when running `qpulab profile core all`. Cache hit
 rates use the summed counts. QEMU supports event discovery only. See the
 [profiler guide](modules/v3d-profiler.md) for event IDs and timing limits.
 
+
+## LCD recovery
+
+If the built-in LCD fades or shows inverted colours after enabling an accessory,
+run `lcd recover` over the USB console. It briefly blanks the panel and restores
+the last buffered frame without restarting the OS or turning off EXT 5V.
+If the screen is asleep, recovery waits for the next wake.
 
 ## Battery tips
 

@@ -116,6 +116,9 @@ static int check_queries(cz_tty_t *tty)
     if (offset != (void *)4 || (unsigned)v != b || w != 0) return 5;
     float vec[4] = {0};
     int ivec[4] = {0};
+    glVertexAttrib4Nub(2, 0, 127, 255, 64);
+    glGetVertexAttribfv(2, GL_CURRENT_VERTEX_ATTRIB, vec);
+    if (memcmp(vec, (float[]){0,127.f/255,1,64.f/255}, sizeof(vec))) return 16;
     glVertexAttrib3fv(2, (float[]){1,2,3});
     glGetVertexAttribfv(2, GL_CURRENT_VERTEX_ATTRIB, vec);
     glVertexAttrib1f(2, -2);

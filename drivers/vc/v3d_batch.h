@@ -116,7 +116,7 @@ static inline unsigned batch_stencil_shader(u64 *dst)
     return n;
 }
 
-/* Level zero only, main's drivers/vc/v3d_tex.c LT/T addressing. */
+/* Per-level LT/T addressing, including the padded pitch for smaller mips. */
 static inline unsigned batch_pixel(unsigned x, unsigned y, unsigned pitch, bool lt)
 {
     unsigned in = (y & 3) * 4 + (x & 3);

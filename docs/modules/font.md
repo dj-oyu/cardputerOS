@@ -24,7 +24,7 @@ Faces (in `/sd/system/fonts/`, read into RAM on first use with `FT_New_Memory_Fa
 | `CZ_VFONT_MONO` | `DejaVuSansMono.ttf` | the bitmap fonts' cells (UI, terminal) |
 | `CZ_VFONT_SANS` | `DejaVuSans.ttf` | `cz_gfx_vtext` |
 | `CZ_VFONT_SANS_BOLD` | `DejaVuSans-Bold.ttf` (else Sans) | window titles |
-| `CZ_VFONT_CJK` | setting `font.cjk` (a file name in the folder or an absolute path), else the first other `.ttf`/`.otf`/`.ttc` in the folder, by name | code points the others lack (CJK). Not installed by default: copy one (for example a Noto Sans CJK or M+ face, OFL/permissive) to the folder. |
+| `CZ_VFONT_CJK` | setting `font.cjk` (a file name in the folder or an absolute path), else the first other `.ttf`/`.otf`/`.ttc` in the folder, by name | code points the others lack (CJK); the Web app draws all its text with it ([web.md](web.md)). Not installed by default: copy one (for example a Noto Sans CJK or M+ face, OFL/permissive) to the folder. |
 
 `tools/fetch_firmware.py` downloads DejaVu 2.37 (pinned, SHA-256 checked; group `fonts`) and
 `tools/mkimage.py` puts the three faces and their licence in `/system/fonts/` on the card. Without the
@@ -84,7 +84,7 @@ FreeType is used under the FreeType License (FTL, BSD-style with an advertising 
 
 ## Not tested / limitations
 
-* No CJK face has been tried yet (none is installed by default).
+* No CJK face has been tried on the HDMI desktop yet (none is installed by default); BIZ UDGothic works in the Web app.
 * No sub-pixel (LCD) rendering, no kerning, no ligatures or complex shaping (no HarfBuzz): Latin,
   Greek, Cyrillic and CJK are fine; Arabic or Indic scripts are not shaped.
 * `font reload` while an app is drawing text is only safe because threads are cooperative; it is a

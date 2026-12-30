@@ -19,6 +19,41 @@ static void fill565_span(u16 *dst, int n, u16 col)
     for (int i = 0; i < n; ++i) dst[i] = col;
 }
 
+static u64 image_serial;
+
+/* Clear all representations together. Reconstructing bottom-up RGBA via
+ * texture_commit would reread every non-cacheable RGB565 pixel. */
+static bool clear_rgba_targets(gl_texture_t *t, int n, u16 col, u8 low, const u8 rgba[4])
+{
+    unsigned mask = tex_draw_mask(t);
+    if (!mask) return false;
+    for (unsigned slots = mask; slots; slots &= slots-1) {
+        unsigned k = __builtin_ctz(slots);
+        gl_image_t *im = tex_slot(t, t->framebuffer, k);
+        if (!t->fb[t->framebuffer].slot[k].tex || im->format != GL_RGBA ||
+            im->bytes != 4 || !im->low || !im->alpha || !im->dma || !im->rgba ||
+            im->w * im->h != n) return false;
+    }
+    u32 word;
+    memcpy(&word, rgba, sizeof word);
+    for (; mask; mask &= mask-1) {
+        unsigned k = __builtin_ctz(mask);
+        gl_image_t *im = tex_slot(t, t->framebuffer, k);
+        fill565_span(im->dma, n, col);
+        memset(im->alpha, rgba[3], n);
+        memset(im->low, low, n);
+        int i = 0;
+#ifdef __ARM_NEON
+        uint8x16_t pixels = vreinterpretq_u8_u32(vdupq_n_u32(word));
+        for (; i+4 <= n; i+=4) vst1q_u8(im->rgba + 4*i, pixels);
+#endif
+        for (; i<n; ++i) memcpy(im->rgba + 4*i, &word, sizeof word);
+        im->serial = ++image_serial;
+        t->obj[t->fb[t->framebuffer].slot[k].tex].dirty.base = 0;
+    }
+    return true;
+}
+
 /* A linked draw with retain=false clears every tile itself. Until then
  * background is authoritative, including if glClearColor changes. */
 static void resolve_clear(cz_gl_ctx_t *c)
@@ -44,10 +79,12 @@ static u16 encode_color(const float *v, u8 *low, u8 mask)
 }
 static u8 low_mask(cz_gl_ctx_t *c)
 {
+    if (es_draw_none(c)) return 0;
     return (c->mask[0] ? 224 : 0) | (c->mask[1] ? 24 : 0) | (c->mask[2] ? 7 : 0);
 }
 static u16 write_bits(cz_gl_ctx_t *c)
 {
+    if (es_draw_none(c)) return 0;
     return (c->mask[0] ? 0xf800 : 0) | (c->mask[1] ? 0x7e0 : 0) | (c->mask[2] ? 31 : 0);
 }
 static bool visible(cz_gl_ctx_t *c, int x, int y)
@@ -55,8 +92,21 @@ static bool visible(cz_gl_ctx_t *c, int x, int y)
     return !c->scissor || ((unsigned)x - (unsigned)c->box[0] < (unsigned)c->box[2] &&
                            (unsigned)y - (unsigned)c->box[1] < (unsigned)c->box[3]);
 }
+/* Keep Z24S8 in place across GPU submissions. Only a software consumer
+ * needs normalized depth. Stencil lives in its own plane. */
+static void unpack_z(cz_gl_ctx_t *c, int d, int n)
+{
+    if (d < 0 || !c->packed_z[d]) return;
+    for (int i = 0; i < n; ++i) {
+        u32 zs;
+        memcpy(&zs, c->z[d] + i, sizeof zs);
+        c->z[d][i] = (zs >> 8) * (1.f / 16777215.f);
+    }
+    c->packed_z[d] = false;
+}
 static bool storage(cz_gl_ctx_t *c, int d, int s, int n)
 {
+    unpack_z(c, d, n);
     if (d >= 0 && !c->z[d]) {
         c->z[d] = gl_depth_plane(n);
         if (!c->z[d])
@@ -86,7 +136,8 @@ void glInvalidateFramebuffer(GLenum target, GLsizei count, const GLenum *attachm
     for (int i = 0; i < count; i++) {
         GLenum a = attachments[i];
         if (fbo) {
-            if (a != GL_COLOR_ATTACHMENT0 && a != GL_DEPTH_ATTACHMENT && a != GL_STENCIL_ATTACHMENT)
+            if ((a < GL_COLOR_ATTACHMENT0 || a > GL_COLOR_ATTACHMENT3) &&
+                a != GL_DEPTH_ATTACHMENT && a != GL_STENCIL_ATTACHMENT)
                 return gl_error(GL_INVALID_ENUM);
         } else {
             if (a == GL_DEPTH) depth = true;
@@ -100,9 +151,16 @@ void glInvalidateFramebuffer(GLenum target, GLsizei count, const GLenum *attachm
     /* This queue writes only color and never has shader side effects. */
     if (color && c->layer_count) c->layer_count = 0;
     if (color && c->batch_count && (!c->depth_test || depth)) {
-        /* Only side-effect-free linked RGB565 triangles enter this queue.
+        /* Only side-effect-free linked triangles enter this queue.
          * Every attachment they write is dead, so skip the entire pass. */
-        c->batch_count = 0;
+        c->batch_int_xy = NULL;
+        c->batch_xyz = false;
+        c->batch_count = c->batch_stride = 0;
+#ifndef CZ_USER_LIB
+        c->batch_indexed = false;
+        c->batch_projected = false;
+        discard_uniform_runs(c);
+#endif
     } else if (depth && c->batch_count && c->depth_test) {
         c->discard_depth = true;
         flush_stream(c);
@@ -127,6 +185,7 @@ void glClear(u32 bits)
         return;
     if (bits & ~(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT))
         return gl_error(GL_INVALID_VALUE);
+    if (es_draw_none(g_ctx)) bits &= ~GL_COLOR_BUFFER_BIT;
     if (!bits) return;
     cz_gl_ctx_t *c = g_ctx;
     /* A full overwrite can replace a deferred clear without first
@@ -141,6 +200,7 @@ void glClear(u32 bits)
         return gl_error(GL_INVALID_FRAMEBUFFER_OPERATION);
     int d = (bits & GL_DEPTH_BUFFER_BIT) && c->depth_write ? texture_depth_slot(c) : -1;
     int s = (bits & GL_STENCIL_BUFFER_BIT) ? texture_stencil_slot(c) : -1;
+    if (d >= 0 && !c->scissor) c->packed_z[d] = false;
     if (!storage(c, d, s, w * h))
         return;
     if (d == 0) {
@@ -156,6 +216,15 @@ void glClear(u32 bits)
     bool linear = c->rgba_default && !c->texture.framebuffer;
     u8 clear8[4];
     for (int k = 0; k < 4; ++k) clear8[k] = (u8)(sat(c->clear[k])*255 + .5f);
+    if (c->texture.framebuffer && !c->scissor && mask == 0xffff && c->mask[3] &&
+        !c->sample_color && clear_rgba_targets(&c->texture,w*h,col,clear_low,clear8)) {
+        if (d >= 0)
+            for (int i=0; i<w*h; ++i) c->z[d][i] = c->depth_clear;
+        if (s >= 0)
+            for (int i=0; i<w*h; ++i)
+                c->st[s][i] = (c->st[s][i] & ~c->swrite) | (c->sclear & c->swrite);
+        return;
+    }
     if (!c->texture.framebuffer && (mask || (linear && (bits & GL_COLOR_BUFFER_BIT)))) {
         c->solid = !c->scissor && mask == 0xffff && (!linear || c->mask[3]);
         if (linear) memcpy(&c->clear_rgba, clear8, 4);
@@ -209,7 +278,23 @@ void glClear(u32 bits)
                 if (s >= 0)
                     c->st[s][i] = (c->st[s][i] & ~c->swrite) | (c->sclear & c->swrite);
             }
-    if (mask || alpha)
+    if ((bits & GL_COLOR_BUFFER_BIT) && c->texture.framebuffer) {
+        gl_texture_t *t = &c->texture;
+        for (unsigned slots = tex_draw_mask(t); slots; slots &= slots-1) {
+            gl_image_t *im = tex_slot(t, t->framebuffer, __builtin_ctz(slots));
+            if (im->dma == out) continue;
+            u8 extra_low = 0;
+            u16 extra = encode_color(c->clear, im->low ? &extra_low : NULL, 255);
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x) if (visible(c, x, h-1-y)) {
+                    int i = y*w+x;
+                    im->dma[i] = (im->dma[i] & ~mask) | (extra & mask);
+                    if (im->low) im->low[i] = (im->low[i] & ~keep) | (extra_low & keep);
+                    if (im->alpha && c->mask[3]) im->alpha[i] = clear8[3];
+                }
+        }
+    }
+    if ((bits & GL_COLOR_BUFFER_BIT) && (mask || c->mask[3]))
         texture_commit(c);
 }
 static bool passes(int op, float a, float b)
@@ -322,7 +407,7 @@ static void composite(cz_gl_ctx_t *c, u16 *p, u8 *alpha, u8 *low, float *rgba)
             }
         }
     }
-    if (alpha && c->mask[3]) *alpha = (u8)(sat(rgba[3]) * 255 + .5f);
+    if (alpha && c->mask[3] && !es_draw_none(c)) *alpha = (u8)(sat(rgba[3]) * 255 + .5f);
     u16 bits = write_bits(c);
     *p = (*p & ~bits) | (encode_color(rgba, low, low_mask(c)) & bits);
 }
@@ -374,6 +459,7 @@ static void resolve(cz_gl_ctx_t *c, const screen_vertex *v, u16 *out, int w, int
     u8 *alpha = out ? texture_alpha(c) : NULL;
     u8 *low = out ? texture_low(c) : NULL;
     bool programmable = shader_bound();
+    unsigned destinations = tex_draw_mask(&c->texture);
     int unit = !programmable && c->texture.enabled ? c->texture.active : -1;
     if (out && unit >= 0) {
         float a = 0, b = 0, d = 0, e = 0;
@@ -413,7 +499,7 @@ static void resolve(cz_gl_ctx_t *c, const screen_vertex *v, u16 *out, int w, int
             continue;
         }
         float rgba[4] = {0};
-        if (programmable && !shader_fragment(c, (unsigned)(v-c->queue), k, sum, x, y, z, w, h, rgba)) {
+        if (programmable && !shader_fragment(c, (unsigned)(v-c->queue), k, sum, x, y, z, w, h, rgba, g.dx, g.dy)) {
             if (c->failure) return;
             continue;
         }
@@ -435,7 +521,18 @@ static void resolve(cz_gl_ctx_t *c, const screen_vertex *v, u16 *out, int w, int
             depth[i] = z;
         if (!programmable && !alpha_test)
             fixed_shade(c, v, k, sum, unit, rgba);
-        if (c->rgba_default && !c->texture.framebuffer) {
+        unsigned colors = destinations & (programmable ? c->texture.fragment_mask : 1u);
+        if (!colors) continue;
+        if (c->texture.framebuffer && destinations != 1) {
+            /* Coverage, discard, stencil and depth ran once above. Only the
+             * blend operation reads each destination independently. */
+            for (; colors; colors &= colors-1) {
+                unsigned j = __builtin_ctz(colors);
+                gl_image_t *im = tex_slot(&c->texture, c->texture.framebuffer, j);
+                composite(c, &im->dma[i], im->alpha ? im->alpha+i : NULL,
+                          im->low ? im->low+i : NULL, j ? c->texture.fragment+4*j : rgba);
+            }
+        } else if (c->rgba_default && !c->texture.framebuffer) {
             u8 *pixel = (u8 *)out + 4*i;
             u16 rgb = ((pixel[0] & 248) << 8) | ((pixel[1] & 252) << 3) | (pixel[2] >> 3);
             u8 bits = tex_pack_low(pixel);

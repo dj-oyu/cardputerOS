@@ -9,6 +9,9 @@ const API_TEXT_AT: u32 = 162  // "x y w h " for each piece of the text a from b 
 const API_DOCTYPE: u32 = 163  // a new doctype called s; b = 1: the name of doctype a
 const API_PARSE: u32 = 164    // the page s as the content of <html> a, without scripts: a new fragment
 const API_BOX: u32 = 165      // "x y w h" of a on the page, then "x y w h" of its content inside of that; "" without a box
+// sheets.js
+const API_SHEET: u32 = 171    // b = 1: the sheet of <style> or <link> a has the text s now, whatever its element says; 0: no longer.  a = 0: the sheets that scripts gave the document
+const API_SHEET_TEXT: u32 = 172  // the text of the file of <link> a; -1: it has not come, -2: it is of another site
 
 /// The style engine calls itself for every bracket in a condition, without an end: nobody needs this many.
 const MAX_BRACKETS: u32 = 40
@@ -69,7 +72,7 @@ priv fn text_pieces(p: Page, n: base.NodeId, from: u32, to: u32) -> str {
     let owner = p.tree.boxes[b].parent
     while owner != layout.NONE && p.tree.boxes[owner].lines_to <= p.tree.boxes[owner].lines_from { owner = p.tree.boxes[owner].parent }
     if owner == layout.NONE { return out }
-    let r = p.tree.page_rect(owner)
+    let r = lines_from(p, owner)
     for l in p.tree.boxes[owner].lines_from..p.tree.boxes[owner].lines_to {
         for i in p.tree.lines[l].from..p.tree.lines[l].to {
             let f = p.tree.frags[i]
@@ -128,6 +131,26 @@ priv fn api_call(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, arg: Vec
         let cw = std.f32.max(0.0, w - b.l - b.r - e.l - e.r)
         let ch = std.f32.max(0.0, h - b.t - b.b - e.t - e.b)
         answer(1, "$x $y $w $h $cx $cy $cw $ch")
+    } else if op == API_SHEET {
+        if s.len() > MAX_PARTS_TEXT || (a != p.doc.root && !touches_sheets(p.doc, a)) { answer(REFUSED, ""); return }
+        if arg[2] == 1 {
+            p.edited.insert(a.ix, base.own(s))
+            p.edited_from.insert(a.ix, sheet_source(p.doc, a))
+        } else {
+            let _ = p.edited.remove(a.ix)
+            let _ = p.edited_from.remove(a.ix)
+        }
+        p.new_sheets = true
+        answer(0, "")
+    } else if op == API_SHEET_TEXT {
+        if !p.doc.is_element(a, base.atom.LINK) { answer(REFUSED, ""); return }
+        let _ = freshen(mut p, mut db, mut have_cjk, scr)
+        if resolve(p.doc, attr(p.doc, a, base.atom.HREF)) is .Some(url) {
+            if !p.sheets.contains(url) { answer(-1, ""); return }
+            if !p.own_sheets.contains(url) { answer(-2, ""); return }
+            if (try p.sheets.get(url)).ok() is .Some(text) { answer(0, text); return }
+        }
+        answer(-1, "")
     } else {
         answer(REFUSED, "")
     }

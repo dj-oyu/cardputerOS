@@ -21,10 +21,13 @@ static bool web_batch(cz_gl_ctx_t *c, unsigned count)
     int unit = program ? shader_sampler(0) : c->texture.enabled ? c->texture.active : -1;
     if (unit < 0 || unit >= TEX_UNITS)
         return false;
+    if (program && (shader_volume(0) || shader_cube(0))) return false;
     gl_texobj_t *tex = &c->texture.obj[c->texture.bound[unit]];
+    const gl_sampler_t *sampler = tex_sampler(&c->texture, unit, tex);
     gl_image_t *im = &tex->image[0];
-    if (!im->rgba || (im->bytes != 4 && (im->bytes != 1 || program)) ||
-        (tex->min != GL_LINEAR && tex->min != GL_NEAREST))
+    if (tex->base_level || sampler->min_lod > 0 || sampler->max_lod < 0 || im->format == GL_RED ||
+        !im->rgba || im->fp || (im->bytes != 4 && (im->bytes != 1 || program)) ||
+        (sampler->min != GL_LINEAR && sampler->min != GL_NEAREST))
         return false;
     int x0 = 0, y0 = 0, x1 = c->w, y1 = c->h;
     if (c->scissor) {
@@ -40,8 +43,8 @@ static bool web_batch(cz_gl_ctx_t *c, unsigned count)
         .blend = !c->blend ? CZ_V3D_BATCH_REPLACE :
                  c->src == GL_ONE ? CZ_V3D_BATCH_PREMUL : CZ_V3D_BATCH_STRAIGHT,
         .pixels = im->rgba, .serial = im->serial, .width = im->w, .height = im->h, .bytes = im->bytes,
-        .mode = batch_wrap(tex->wrap_s) | (batch_wrap(tex->wrap_t) << 2) |
-                ((tex->min == GL_NEAREST) << 4) | ((tex->mag == GL_NEAREST) << 7)
+        .mode = batch_wrap(sampler->wrap_s) | (batch_wrap(sampler->wrap_t) << 2) |
+                ((sampler->min == GL_NEAREST) << 4) | ((sampler->mag == GL_NEAREST) << 7)
     };
     cz_v3d_frame_t f = {.w = c->w, .h = c->h, .out_rgb565 = c->out, .count = count,
                         .clear_rgb565 = c->background, .mode = CZ_V3D_PRIM_TRIANGLES, .store_ms = true,

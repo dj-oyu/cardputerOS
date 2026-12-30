@@ -123,7 +123,8 @@ static u16 branch(ring_t *r, u32 src_bus, u32 b, u32 cond, bool wait, u16 yes, u
     const u16 a0 = cb_add(r, 0, src_bus, scratch, 4);
     const u16 a = cb_add(r, 0, scratch + b, 0, 1);
     const u16 bb = cb_add(r, 0, bus(r->tab) + br->col * 4u, 0, 4);
-    const u16 c = cb_add(r, 0, konst(r, 0), konst(r, 0), 4);
+    const u32 to = konst(r, 0), from = konst(r, 0);      /* in this order with every compiler */
+    const u16 c = cb_add(r, 0, from, to, 4);
     r->cb[a].dest_ad = bus(&r->cb[bb].source_ad) + 1u;
     r->cb[bb].dest_ad = bus(&r->cb[c].nextconbk);
     r->link[c] = false;

@@ -1,0 +1,123 @@
+/// Layout after a change by scripts or a picture that came, by the lightest way that gives what a whole one would:
+/// 1. styles that no box depends on: only the numbers of the styles are exchanged (`Tree.try_styles`);
+/// 2. from the changed boxes outwards, until nothing outside can tell (`Tree.try_restyle`);
+/// 3. all boxes anew, with the text that is still the same measured already (`Tree.relayout`).
+/// The engine checks by itself whether 1 and 2 will do, except for what `styles_only` and `touched_by` tell it.
+/// `check_layout` compares the outcome with a whole layout, for tests.
+namespace czweb
+
+/// How layouts were done since the page was opened, for tests.
+priv struct Ways {
+    same: u32 = 0
+    part: u32 = 0
+    all: u32 = 0
+    why: str = ""
+}
+
+/// Whether the changes since the last styles have no more than attributes that layout sees through styles only.
+priv fn styles_only(d: dom.Document) -> bool {
+    for change in d.changes {
+        match change {
+            .Attr { target, name, ns, .. } => {
+                if !d.is_connected(target) { continue }
+                if !(ns is .None) || !(d.at(target).ns is .Html) || !quiet_name(d, name) { return false }
+            }
+            .Children { target, .. } => if d.is_connected(target) { return false }
+            .Text { target, .. } => if d.is_connected(target) { return false }
+            .State { target, looks } => if !looks && d.is_connected(target) { return false }
+        }
+    }
+    true
+}
+
+priv fn quiet_name(d: dom.Document, name: base.Atom) -> bool {
+    if name == base.atom.STYLE || name == base.atom.CLASS || name == base.atom.ID || name == base.atom.ROLE { return true }
+    let text = d.atoms.text(name)
+    text.starts_with("aria-") || text.starts_with("data-")
+}
+
+/// The nodes whose boxes the changes may touch in another way than by styles.
+priv fn touched_by(d: dom.Document) -> Vec<layout.Touched> {
+    let out: Vec<layout.Touched> = []
+    for change in d.changes {
+        match change {
+            .Text { target, .. } => { if d.is_connected(target) { out.push(layout.Touched { node: target, at: target }) } }
+            .State { target, looks } => { if !looks && d.is_connected(target) { out.push(layout.Touched { node: target, at: target }) } }
+            .Children { target, added, removed, .. } => {
+                if !d.is_connected(target) { continue }
+                for n in added { out.push(layout.Touched { node: n, at: target }) }
+                for n in removed { out.push(layout.Touched { node: n, at: target }) }
+            }
+            .Attr { target, name, ns, .. } => {
+                if d.is_connected(target) && !(ns is .None && quiet_name(d, name)) { out.push(layout.Touched { node: target, at: target }) }
+            }
+        }
+    }
+    out
+}
+
+/// Layout for `p.styles` as they are now. `known`: `touched` has all that changed besides styles and pictures; `quiet`: nothing did.
+/// `was` and `pseudos` are the styles of the last layout.
+priv fn lay_out(mut p: Page, mut db: fonts.FontDb, s: Screen, known: bool, quiet: bool, was: Vec<u32>, pseudos: Map<(u32, css.Pseudo), u32>, touched: Vec<layout.Touched>) {
+    unsettle(mut p)
+    let resized = p.new_sizes || p.same_sizes
+    p.new_sizes = false
+    p.same_sizes = false
+    if quiet && !resized && p.tree_fonts == db.version && p.styles.epoch == p.tree_epoch && p.styles.size_parents.is_empty() &&
+        p.tree.try_styles(p.doc, p.styles, was, pseudos) {
+        p.ways.same += 1
+    } else {
+        let o = page_options(p, s, true)
+        if known && p.styles.epoch == p.tree_epoch && p.tree.try_restyle(p.doc, p.styles, mut db, p.sizes, o, touched) {
+            p.ways.part += 1
+            // Places that boxes left empty: the painter wants every box to have a style. The next layout has its own record of them.
+            if p.tree.spliced { for i in 1..p.tree.boxes.len() { if p.tree.boxes[i].style == layout.NONE { p.tree.boxes[i].style = 0 } } }
+        } else {
+            p.ways.all += 1
+            p.ways.why = if known { base.own(p.tree.refused) } else { "not known" }
+            p.tree.relayout(p.doc, p.styles, mut db, p.sizes, o)
+        }
+    }
+    p.tree_fonts = db.version
+    p.tree_epoch = p.styles.epoch
+    settle(mut p, s)
+}
+
+/// The first layout, or one with other fonts or many pictures. What the next can use is kept only where scripts may change the page.
+priv fn laid_anew(mut p: Page, mut db: fonts.FontDb, s: Screen) {
+    p.tree = layout.run(p.doc, p.styles, mut db, p.sizes, page_options(p, s, p.live))
+    p.tree_fonts = db.version
+    p.tree_epoch = p.styles.epoch
+}
+
+/// The boxes that are shown, in the order of the page. Their numbers are not in that order once a layout was done in part.
+priv fn boxes_of(t: layout.Tree) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(t.boxes.len())
+    let b: u32 = 0
+    while b < t.boxes.len() && out.len() < t.boxes.len() {
+        out.push(b)
+        if t.boxes[b].first != layout.NONE { b = t.boxes[b].first; continue }
+        while b != 0 && t.boxes[b].next == layout.NONE { b = t.boxes[b].parent }
+        if b == 0 { break }
+        b = t.boxes[b].next
+    }
+    out
+}
+
+/// For tests: the same page with all boxes made anew.
+priv fn from_scratch(mut p: Page, mut db: fonts.FontDb, s: Screen) {
+    unsettle(mut p)
+    laid_anew(mut p, mut db, s)
+    settle(mut p, s)
+}
+
+/// "" when the boxes are those of a whole layout; the ways so far come first.
+priv fn check_layout(mut p: Page, db: fonts.FontDb, s: Screen) -> str {
+    unsettle(mut p)
+    let other = db.clone()
+    let fresh = layout.run(p.doc, p.styles, mut other, p.sizes, page_options(p, s, false))
+    let out = "${p.ways.same} ${p.ways.part} ${p.ways.all} ${p.ways.why}|"
+    out.push(p.tree.difference(fresh))
+    settle(mut p, s)
+    out
+}

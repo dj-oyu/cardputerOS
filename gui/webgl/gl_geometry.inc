@@ -215,6 +215,7 @@ static void gl_emit_clip(const float clip[4], const float rgba[4], const float u
     if (!gl_inside())
         return gl_error(GL_INVALID_OPERATION);
     cz_gl_ctx_t *c = g_ctx;
+    if (c->arrays.discard) return;
     clip_vertex *p = c->assembly, a;
     memcpy(a.vary, c->vary, sizeof a.vary);
     memcpy(a.p, clip, sizeof a.p);

@@ -17,13 +17,19 @@ typedef struct {
     bool retain;          /* reload resolved RGB565 tiles before this draw */
     const u8 *pixels;    /* bottom-up A8 (fixed pipeline) or RGBA8888 */
     unsigned width, height, bytes;
-    u8 mode;             /* TMU word 1 bits 7:0, no mip levels */
+    u8 mode;             /* TMU word 1 bits 7:0 */
     u64 serial;          /* unique image revision, zero disables caching */
     /* Stencil-only pass. Read back the result into this w*h byte array.
      * Start with a uniform clear and use AG100-R Table 27 op codes. */
     u8 *stencil;
     u8 initial, op, ref;
     cz_v3d_dirty_t dirty;
+    /* Kernel linked path only. Face order +X,-X,+Y,-Y,+Z,-Z. The accessor
+     * borrows an image for the synchronous upload without copying a table. */
+    bool cube;
+    u8 last_level;
+    void *object;
+    const u8 *(*image)(void *object, unsigned face, unsigned level, u64 *serial);
 } cz_v3d_batch_t;
 
 /* Linear source storage and vertices remain valid until this returns. */

@@ -39,6 +39,10 @@ void glBlitFramebuffer(GLint sx0, GLint sy0, GLint sx1, GLint sy1,
     if (!mask) return;
     const gl_image_t *read = tex_attachment_at(t, t->read_framebuffer);
     const gl_image_t *draw = tex_attachment(t);
+    unsigned enabled = tex_draw_mask(t);
+    if (!enabled) return;
+    for (unsigned slots = enabled; slots; slots &= slots-1)
+        if (tex_slot(t, t->framebuffer, __builtin_ctz(slots)) == read) return gl_error(GL_INVALID_OPERATION);
     if (mask != GL_COLOR_BUFFER_BIT || read == draw ||
         ((!t->read_framebuffer || !t->framebuffer) && c->msaa4))
         return gl_error(GL_INVALID_OPERATION);
@@ -66,7 +70,7 @@ void glBlitFramebuffer(GLint sx0, GLint sy0, GLint sx1, GLint sy1,
     double scale_y = ((double)sy1 - sy0) / ((double)dy1 - dy0);
     bool src32 = !t->read_framebuffer && c->rgba_default;
     bool dst32 = !t->framebuffer && c->rgba_default;
-    bool copy = scale_x == 1 && (filter == GL_NEAREST || scale_y == 1 || scale_y == -1)
+    bool copy = !(enabled & (enabled-1)) && scale_x == 1 && (filter == GL_NEAREST || scale_y == 1 || scale_y == -1)
                 && !src32 && !dst32 && !draw->alpha;
     i64 shift = (i64)sx0 - dx0;
     if (copy) {
@@ -96,11 +100,13 @@ void glBlitFramebuffer(GLint sx0, GLint sy0, GLint sx1, GLint sy1,
             else tex_read_color(src, read->alpha, read->low, from + (int)sx, pixel);
             int i = to + x;
             if (dst32) memcpy((u8 *)dst + 4*i, pixel, 4);
-            else {
-                dst[i] = tex_pack565(pixel);
-                if (draw->alpha) {
-                    draw->alpha[i] = pixel[3];
-                    draw->low[i] = tex_pack_low(pixel);
+            else if (!t->framebuffer) dst[i] = tex_pack565(pixel);
+            else for (unsigned slots = enabled; slots; slots &= slots-1) {
+                gl_image_t *im = tex_slot(t, t->framebuffer, __builtin_ctz(slots));
+                im->dma[i] = tex_pack565(pixel);
+                if (im->alpha) {
+                    im->alpha[i] = pixel[3];
+                    im->low[i] = tex_pack_low(pixel);
                 }
             }
         }

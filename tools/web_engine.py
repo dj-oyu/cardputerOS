@@ -115,6 +115,48 @@ PATCHES = [
     ("paint/picture.blood", "alpha)); return }\n    match images.items[ix] {\n", "alpha)); return }\n"
      "    if paint_shown(mut p, mut db, images, ix, dst, part, q, alpha) { return }\n    match images.items[ix] {\n"),
     ("paint/picture.blood", "priv fn draw_bitmap(", SHOWN + "priv fn draw_bitmap("),
+    # Hinting first asks which script each glyph is of: for each face of each page all characters of 9 scripts, 11,000 and more searches in the
+    # character map.  Only those that the font has, from its index, in the same order; the index of a symbol font has other characters.
+    ("fonts/autofit.blood", "    if fitter.scripts.is_empty() {\n",
+     "    if fitter.scripts.is_empty() {\n        let all: Vec<u32> = [0, 0x10FFFF]\n"
+     "        let have: view Vec<u32> = if face.font.symbol { all } else { db.entries[face.entry.to_u64()].info.coverage }\n"),
+    ("fonts/autofit.blood", "            for r in list[i].ranges {\n                for ch in r.0..r.1 + 1 {\n",
+     "            for r in list[i].ranges { for k in first_run(have, r.0)..have.len() / 2 {\n                if have[k * 2] > r.1 { break }\n"
+     "                for ch in std.num.max(r.0, have[k * 2])..std.num.min(r.1, have[k * 2 + 1]) + 1 {\n"),
+    ("fonts/autofit.blood", "                    count += 1\n                }\n            }\n", "                    count += 1\n                }\n            } }\n"),
+    ("fonts/autofit.blood", "        for ch in 0x530u32..0x2FFF {\n            let g = glyph_for(d, face.font, ch)\n"
+     "            if g != 0 && !fitter.scripts.contains(g) { fitter.scripts.insert(g, 255); others += 1 }\n        }\n",
+     "        for k in first_run(have, 0x530)..have.len() / 2 {\n            if have[k * 2] >= 0x2FFF { break }\n"
+     "            for ch in std.num.max(0x530u32, have[k * 2])..std.num.min(0x2FFEu32, have[k * 2 + 1]) + 1 {\n                let g = glyph_for(d, face.font, ch)\n"
+     "                if g != 0 && !fitter.scripts.contains(g) { fitter.scripts.insert(g, 255); others += 1 }\n            }\n        }\n"),
+    ("fonts/autofit.blood", "/// The outline of a glyph fitted at `size` pixels per em, in ems.",
+     "/// The first of `runs` (pairs, in order) that ends at `c` or after it.\npriv fn first_run(runs: Vec<u32>, c: u32) -> u64 {\n    let lo: u64 = 0\n    let hi = runs.len() / 2\n"
+     "    while lo < hi {\n        let mid = (lo + hi) / 2\n        if runs[mid * 2 + 1] < c { lo = mid + 1 } else { hi = mid }\n    }\n    lo\n}\n\n"
+     "/// The outline of a glyph fitted at `size` pixels per em, in ems."),
+    # The font on the card for all text of pages that name no font there is (lib/web/blood/session.blood).
+    ("fonts/db.blood", "/// Learn what a file holds without keeping its bytes.",
+     "/// Does a face of this file have the character?\npub fn FontDb.file_covers(db: FontDb, path: str, ch: u32) -> bool {\n    let .Some(ix) = db.by_path.lookup_str(path) else { return false }\n"
+     "    for e in db.entries { if e.file == ix && e.info.covers(ch) { return true } }\n    false\n}\n\n"
+     "/// The faces of this file are the standard font from now on. Others are used for characters they lack.\npub fn FontDb.prefer(mut db: FontDb, path: str) {\n"
+     "    let .Some(ix) = db.by_path.lookup_str(path) else { return }\n    let own: Vec<u32> = []\n"
+     "    for i in 0..db.entries.len() { if db.entries[i].file == ix { own.push(i.to_u32()) } }\n"
+     "    if own.is_empty() { return }\n    db.by_family.insert(\"serif\", move own)\n    db_changed(mut db)\n}\n\n"
+     "/// The bytes of a file, for another database: this one cannot use it any more.\npub fn FontDb.take_file(mut db: FontDb, path: str) -> Vec<u8> {\n"
+     "    let .Some(ix) = db.by_path.lookup_str(path) else { return [] }\n    std.mem.take(mut db.files[ix.to_u64()].data)\n}\n\n"
+     "/// Learn what a file holds without keeping its bytes."),
+    # Outlines of kanji are not hinted up to 18 px, as Chrome does it for the two Noto fonts: a quarter of the time of a page of text, and little
+    # to see.  The kernel's own font keeps it: its pixels have to stay on those of the screen.
+    ("paint/grid_fit.blood", "    if std.os.target() is .MacOs { return false }\n    for name in info.families {\n"
+     "        if name.contains(\"Noto Sans CJK JP\") || name.contains(\"Noto Serif CJK JP\") { return true }\n    }\n    false\n",
+     "    for name in info.families { if name == \"Built-in Japanese\" { return false } }\n    true\n"),
+    # What a closed <details> hides must not get boxes because the element got a ::before or ::after (homeward() knows that already).
+    ("layout/resume.blood", "    if key.1 is .Before | .After && closed(t,k,n) {", "    if key.1 is .Before | .After && !d.is_element(n,base.atom.DETAILS) && closed(t,k,n) {"),
+    # A layout done in part leaves new boxes at the end of the list: in the order of the tree instead of their numbers.
+    ("paint/scene.blood", "    for b in 0u32..tree.boxes.len().to_u32() {\n        for l in tree.boxes[b].lines_from",
+     "    for at in 0..sc.order.len() {\n        let b = sc.order[at]\n        for l in tree.boxes[b].lines_from"),
+    # A <select> is as wide as its options, hidden ones too: what changes in it counts whatever its styles say.
+    ("layout/resume.blood", "    if x.at.ix < was.len() && d.is_connected(x.at) && stays_hidden(d,s,was,x.at) { return true }",
+     "    if x.at.ix < was.len() && d.is_connected(x.at) && stays_hidden(d,s,was,x.at) && !(enclosing(t,d,x.at) is .Control) { return true }"),
 ]
 # These are lib/web/posix.c's: they count, and they work on every core.
 OURS = ["malloc", "calloc", "realloc", "free", "posix_memalign", "write", "printf", "dprintf", "putchar", "fflush"]

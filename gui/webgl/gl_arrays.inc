@@ -38,6 +38,11 @@ static void arrays_release(gl_buffer_t *b)
 
 static void arrays_destroy(cz_gl_ctx_t *c)
 {
+#ifndef CZ_USER_LIB
+    cz_free(c->runs);
+    cz_free(c->batch_indices);
+    if (!c->lost) cz_free(c->compact);
+#endif
     for (unsigned i = 0; i < ARR_BUFFERS; ++i)
         arrays_release(&c->arrays.pool[i]);
     for (unsigned i = 1; i <= ARR_VAOS; ++i) cz_free(c->arrays.vaos[i]);
@@ -138,6 +143,20 @@ static bool arrays_get(int pname, int *out)
     gl_buffer_t *b;
     switch (pname) {
     case GL_VERTEX_ARRAY_BINDING: *out = (int)a->vao_name; return true;
+    case GL_UNIFORM_BUFFER_BINDING: b = a->uniform; break;
+    case GL_TRANSFORM_FEEDBACK_BUFFER_BINDING: b = a->tf_buffer; break;
+    case GL_TRANSFORM_FEEDBACK_BINDING: *out = a->tf_name; return true;
+    case GL_TRANSFORM_FEEDBACK_ACTIVE: *out = a->feedback[a->tf_name].active; return true;
+    case GL_TRANSFORM_FEEDBACK_PAUSED: *out = a->feedback[a->tf_name].paused; return true;
+    case GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS: *out = TF_OUTPUTS; return true;
+    case GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS: *out = 4; return true;
+    case GL_MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS: *out = TF_OUTPUTS*4; return true;
+    case GL_MAX_VERTEX_UNIFORM_BLOCKS:
+    case GL_MAX_FRAGMENT_UNIFORM_BLOCKS:
+    case GL_MAX_COMBINED_UNIFORM_BLOCKS: *out = 8; return true;
+    case GL_MAX_UNIFORM_BLOCK_SIZE: *out = 256; return true;
+    case GL_MAX_UNIFORM_BUFFER_BINDINGS: *out = ARR_SSBO; return true;
+    case GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT: *out = 16; return true;
     case GL_ARRAY_BUFFER_BINDING: b = a->vertex; break;
     case GL_ELEMENT_ARRAY_BUFFER_BINDING: b = a->vao->element; break;
     case GL_SHADER_STORAGE_BUFFER_BINDING: b = a->storage; break;
@@ -157,6 +176,8 @@ static bool arrays_get(int pname, int *out)
 static gl_buffer_t **arrays_slot(gl_arrays_t *a, int target)
 {
     switch (target) {
+    case GL_UNIFORM_BUFFER: return &a->uniform;
+    case GL_TRANSFORM_FEEDBACK_BUFFER: return &a->tf_buffer;
     case GL_ARRAY_BUFFER: return &a->vertex;
     case GL_ELEMENT_ARRAY_BUFFER: return &a->vao->element;
     case GL_SHADER_STORAGE_BUFFER: return &a->storage;
@@ -210,10 +231,13 @@ void glBindBuffer(int target, u32 name)
     else *binding = b;
 }
 
+#include "gl_es_buffers.inc"
+
 void glBindBufferBase(int target, u32 index, u32 name)
 {
     if (!outside()) return;
-    if (target != GL_SHADER_STORAGE_BUFFER) { gl_error(GL_INVALID_ENUM); return; }
+    if (target != GL_SHADER_STORAGE_BUFFER)
+        return es_indexed_bind(target, index, name, 0, 0);
     if (index >= ARR_SSBO) { gl_error(GL_INVALID_VALUE); return; }
     gl_buffer_t *b = name ? arrays_find(name) : NULL;
     if (name && !b) { gl_error(GL_INVALID_OPERATION); return; }
@@ -329,7 +353,11 @@ static gl_buffer_t *arrays_map_binding(int target)
     if (!slot) return NULL;
     gl_buffer_t *b = *slot;
     if (!b || b->quarantined) { gl_error(GL_INVALID_OPERATION); return NULL; }
-    if (c->batch_count && c->arrays.stream.buffer == b) {
+    if (c->batch_count && (c->arrays.stream.buffer == b
+#ifndef CZ_USER_LIB
+                           || c->batch_indexed
+#endif
+                           )) {
         flush_stream(c);
         if (c->lost || c->failure) return NULL;
     }
@@ -421,6 +449,13 @@ void glDeleteBuffers(int n, const u32 *buffers)
         if (a->vertex == b) a->vertex = NULL;
         if (a->vao->element == b) arrays_capture(&a->vao->element, NULL);
         if (a->storage == b) a->storage = NULL;
+        if (a->uniform == b) a->uniform = NULL;
+        if (a->tf_buffer == b) a->tf_buffer = NULL;
+        for (unsigned j = 0; j < ARR_SSBO; ++j)
+            if (a->ubo[j].buffer == b) a->ubo[j] = (gl_range_t){0};
+        for (unsigned j = 0; j <= ARR_VAOS; ++j)
+            for (unsigned k = 0; k < TF_OUTPUTS; ++k)
+                if (a->feedback[j].dest[k].buffer == b) a->feedback[j].dest[k] = (gl_range_t){0};
         for (unsigned j = 0; j < ARR_SSBO; ++j)
             if (a->base[j] == b) a->base[j] = NULL;
         for (unsigned j = 0; j < ARR_FIXED_COUNT; ++j) arrays_detach(&a->fixed[j], b);
@@ -478,7 +513,7 @@ static size_t arrays_width(int type)
 static void arrays_pointer(int slot, int size, int type, bool normalized,
                            int stride, const void *pointer)
 {
-    if (!outside_arrays()) return;
+    if (!outside_attributes()) return;
     cz_gl_ctx_t *c = g_ctx;
     if (c->buffers_only && !c->arrays.vertex) return gl_error(GL_INVALID_OPERATION);
     int min_size = slot == ARR_POSITION ? 2 : slot == ARR_COLOR ? 3 : 1;
@@ -494,6 +529,8 @@ static void arrays_pointer(int slot, int size, int type, bool normalized,
     gl_array_source_t *s = slot < ARR_FIXED_COUNT ?
         &a->fixed[slot] : &a->attrib[slot - ARR_FIXED_COUNT];
     if (slot >= ARR_FIXED_COUNT) a->stream.buffer = NULL;
+    c->batch_int_xy = NULL;
+    c->batch_xyz = false;
     arrays_capture(&s->buffer, a->vertex);
     s->requested_stride = stride;
     s->pointer = (uintptr_t)pointer;
@@ -523,14 +560,96 @@ void glTexCoordPointer(int size, int type, int stride, const void *pointer)
     arrays_pointer(ARR_TEX, size, type, false, stride, pointer);
 }
 
-void glVertexAttribPointer(u32 index, int size, int type, bool normalized,
-                           int stride, const void *pointer)
+static __attribute__((noinline)) void attrib_pointer_general(
+    u32 index, int size, int type, bool normalized, int stride, const void *pointer)
 {
     if (index >= ARR_ATTRIBUTES) {
         if (outside()) gl_error(GL_INVALID_VALUE);
         return;
     }
     arrays_pointer(ARR_FIXED_COUNT + (int)index, size, type, normalized, stride, pointer);
+}
+
+/* Already gathered vertices do not refer to the previous client array.
+ * Keep buffer reference changes and argument errors on the general path. */
+#ifndef CZ_USER_LIB
+/* A valid client projection holds the same layout for setters and draws.
+ * Always check the calling thread separately, even between adjacent calls. */
+static inline bool projected_ready(const cz_gl_ctx_t *c)
+{
+#if defined(__AARCH64EL__)
+    /* failure, buffers_only, lost and draining are all zero. */
+    _Static_assert(__builtin_offsetof(cz_gl_ctx_t, batch_xyz) ==
+                   __builtin_offsetof(cz_gl_ctx_t, failure) + 7, "layer flags");
+    u64 flags;
+    __builtin_memcpy(&flags, &c->failure, sizeof flags);
+    return flags == (1ull << 56) && !c->in_begin;
+#else
+    return c->batch_xyz && !c->failure && !c->buffers_only &&
+           !c->lost && !c->draining && !c->in_begin;
+#endif
+}
+#endif
+
+/* Resolve the current value on observation, including queries following
+ * a rejected triangle. A later setter can replace it without conversion. */
+static inline void resolve_rgb(cz_gl_ctx_t *c)
+{
+#ifndef CZ_USER_LIB
+    u32 rgb = c->pending_rgb;
+    if (!rgb) return;
+    float *v = c->arrays.current[1];
+    v[0] = color_byte[rgb & 255];
+    v[1] = color_byte[(rgb >> 8) & 255];
+    v[2] = color_byte[(rgb >> 16) & 255];
+    v[3] = 1.f;
+    c->pending_rgb = 0;
+#else
+    (void)c;
+#endif
+}
+
+static inline void replace_rgb(cz_gl_ctx_t *c, unsigned index)
+{
+#ifndef CZ_USER_LIB
+    if (index == 1) c->pending_rgb = 0;
+#else
+    (void)c; (void)index;
+#endif
+}
+
+static inline bool attrib_snapshot(const cz_gl_ctx_t *c)
+{
+    return c && c->batch_stride && c->batch_count && !c->in_begin &&
+           !c->lost && !c->failure && !c->draining;
+}
+
+void glVertexAttribPointer(u32 index, int size, int type, bool normalized,
+                           int stride, const void *pointer)
+{
+    cz_gl_ctx_t *c = gl_hot_context();
+    int packed = size == 2 && (type == GL_INT || type == GL_FLOAT) ? 8 :
+                 size == 3 && type == GL_SHORT ? 6 : 0;
+    if (index < ARR_ATTRIBUTES && packed &&
+        (stride == packed || !stride) && attrib_snapshot(c) && !c->buffers_only &&
+        !c->arrays.vertex && !c->arrays.attrib[index].buffer) {
+        gl_array_source_t *s = &c->arrays.attrib[index];
+        c->arrays.stream.buffer = NULL;
+        c->batch_int_xy = NULL;
+        /* The packed short case above proves size 3 and stride 6. Keep
+         * the layout only when replacing its base with a checked range.
+         * append_projected still reloads all six bytes of each point. */
+        c->batch_xyz = c->batch_xyz && index == 0 && type == GL_SHORT &&
+            !normalized && pointer && (uintptr_t)pointer <= (uintptr_t)-1 - 65536u * 6u;
+        s->pointer = (uintptr_t)pointer;
+        s->components = size;
+        s->type = type;
+        s->requested_stride = stride;
+        s->stride = packed;
+        s->normalized = normalized;
+        return;
+    }
+    attrib_pointer_general(index, size, type, normalized, stride, pointer);
 }
 
 /* Prove the entire interval fits before computing an address. For raw
@@ -588,15 +707,37 @@ static bool arrays_attrib(unsigned index, unsigned element, float out[4])
     gl_array_source_t *s = &g_ctx->arrays.attrib[index];
     if (s->enabled)
         return arrays_read(s, s->divisor ? g_ctx->arrays.instance / s->divisor : element, out);
+    if (index == 1) resolve_rgb(g_ctx);
     memcpy(out, g_ctx->arrays.current[index], 4 * sizeof(float));
     return true;
 }
 
+static __attribute__((noinline)) void attrib_general(unsigned index, float x, float y, float z, float w)
+{
+    if (!outside_attributes()) return;
+    if (index >= ARR_ATTRIBUTES) return gl_error(GL_INVALID_VALUE);
+    replace_rgb(g_ctx, index);
+    memcpy(g_ctx->arrays.current[index], (float[]){x, y, z, w}, 4 * sizeof(float));
+}
+
+static inline void attrib_set(unsigned index, float x, float y, float z, float w)
+{
+    cz_gl_ctx_t *c = gl_hot_context();
+    if (index < ARR_ATTRIBUTES && c && !c->lost && !c->failure && (c->batch_int_xy || attrib_snapshot(c))) {
+        replace_rgb(c, index);
+        float *v = c->arrays.current[index];
+        v[0] = x;
+        v[1] = y;
+        v[2] = z;
+        v[3] = w;
+        return;
+    }
+    attrib_general(index, x, y, z, w);
+}
+
 void glVertexAttrib4f(unsigned index, float x, float y, float z, float w)
 {
-    if (!outside()) return;
-    if (index >= ARR_ATTRIBUTES) return gl_error(GL_INVALID_VALUE);
-    memcpy(g_ctx->arrays.current[index], (float[]){x, y, z, w}, 4 * sizeof(float));
+    attrib_set(index, x, y, z, w);
 }
 
 static void arrays_vertex(unsigned element)
@@ -619,6 +760,44 @@ static unsigned arrays_index(const u8 *indices, size_t width, unsigned i)
     return v;
 }
 
+#ifndef CZ_USER_LIB
+/* Keep the original VBOs live until the next barrier. Indices, unlike
+ * attributes, may be client memory and must be consumed at call time.
+ * Preflight each appended draw before publishing any of its indices. */
+static bool append_indices(cz_gl_ctx_t *c, unsigned first, unsigned count,
+                           const u8 *indices, size_t width)
+{
+    if (c->batch_count >= c->vert_max || count > c->vert_max - c->batch_count) return false;
+    /* stage_inputs can fetch declared inputs even if optimized away.
+     * Do not defer any client array past the call that supplied it. */
+    if (!c->batch_indexed) {
+        for (unsigned j = 0; j < ARR_ATTRIBUTES; ++j) {
+            const gl_array_source_t *a = &c->arrays.attrib[j];
+            if (a->enabled && (!a->buffer || a->divisor)) return false;
+        }
+    }
+    if (!c->batch_indices) {
+        c->batch_indices = cz_malloc(c->vert_max * sizeof(u32));
+        if (!c->batch_indices) return false;
+    }
+    u32 *dst = c->batch_indices + c->batch_count;
+    unsigned last = 0;
+    for (unsigned j = 0; j < count; ++j) {
+        dst[j] = indices ? arrays_index(indices, width, j) : first + j;
+        if (dst[j] > last) last = dst[j];
+    }
+    for (unsigned j = 0; j < ARR_ATTRIBUTES; ++j) {
+        const gl_array_source_t *a = &c->arrays.attrib[j];
+        if (a->enabled && !arrays_element(a, last)) return false;
+    }
+    if (!c->batch_count) c->batch_calls = 0;
+    ++c->batch_calls;
+    c->batch_count += count;
+    c->batch_indexed = true;
+    return true;
+}
+#endif
+
 static void arrays_draw(int mode, unsigned first, unsigned count,
                         const u8 *indices, size_t width, unsigned instances)
 {
@@ -626,6 +805,14 @@ static void arrays_draw(int mode, unsigned first, unsigned count,
     cz_gl_ctx_t *c = g_ctx;
     gl_arrays_t *a = &c->arrays;
     bool shader = shader_active();
+    if (a->feedback[a->tf_name].active && !a->feedback[a->tf_name].paused) {
+        if (!shader || indices || mode != a->feedback[a->tf_name].mode || a->feedback[a->tf_name].program != c->shader.current)
+            return gl_error(GL_INVALID_OPERATION);
+        unsigned primitive = mode == GL_POINTS ? 1 : mode == GL_LINES ? 2 : 3;
+        count -= count % primitive;
+        if (!count) return;
+        if (!tf_preflight((u64)count * instances)) return gl_error(GL_INVALID_OPERATION);
+    }
     if (!shader && !a->fixed[ARR_POSITION].enabled) return;
     /* Preflight all sources before glBegin, including a bad final index. */
     unsigned last = first + count - 1;
@@ -660,8 +847,28 @@ static void arrays_draw(int mode, unsigned first, unsigned count,
         glBegin(mode);
         if (!gl_inside()) break;
         bool ok = true;
-        if (!(shader && (mode == GL_TRIANGLES || mode == GL_POINTS) &&
-              native_draw(first, count, indices, width))) {
+        bool capture = a->feedback[a->tf_name].active && !a->feedback[a->tf_name].paused;
+        bool triangles = mode == GL_TRIANGLES || mode == GL_TRIANGLE_STRIP ||
+                         mode == GL_TRIANGLE_FAN || mode == GL_QUADS;
+        bool raster = triangles || mode == GL_POINTS;
+        /* Validate the framebuffer in glBegin even for side-effect-free draws. */
+        bool done = shader && !capture && (a->discard ||
+                    (!tex_draw_mask(&c->texture) && !c->depth_test && !c->stencil));
+#ifndef CZ_USER_LIB
+        raster |= mode == GL_LINES || mode == GL_LINE_STRIP || mode == GL_LINE_LOOP;
+#endif
+        if (!done && shader && !capture && c->layer && mode == GL_TRIANGLES)
+            done = layer_gather(c, first, count, indices, width);
+        if (!done && shader && !capture && raster)
+            done = native_draw(first, count, indices, width);
+#ifndef CZ_USER_LIB
+        if (shader && capture && (a->discard || raster))
+            done = native_feedback(first, count, !a->discard);
+#endif
+        if (!done) {
+#ifndef CZ_USER_LIB
+            if (shader && !c->reference) ++c->native.scalar_draws;
+#endif
             for (unsigned i = 0; i < count; ++i) {
                 unsigned element = indices ? arrays_index(indices, width, i) : first + i;
                 if (shader) {
@@ -687,8 +894,9 @@ void glDrawArraysInstanced(int mode, int first, int count, int instances)
 {
 #ifndef CZ_USER_LIB
     cz_gl_ctx_t *c = g_ctx;
-    if (c && c->batch_count && mode == GL_TRIANGLES && instances == 1 &&
-        first >= 0 && count > 0 && count % 3 == 0 && extend_stream(c, first, count))
+    if (c && c->batch_count && !c->batch_stride && mode == GL_TRIANGLES && instances == 1 &&
+        first >= 0 && count > 0 && count % 3 == 0 &&
+        (c->batch_indexed ? append_indices(c, first, count, NULL, 0) : extend_stream(c, first, count)))
         return;
 #endif
     if (!outside()) return;
@@ -704,6 +912,17 @@ void glDrawArrays(int mode, int first, int count)
 
 void glDrawElementsInstanced(int mode, int count, int type, const void *indices, int instances)
 {
+#ifndef CZ_USER_LIB
+    cz_gl_ctx_t *c = g_ctx;
+    if (c && c->batch_indexed && mode == GL_TRIANGLES && instances == 1 &&
+        count > 0 && count % 3 == 0 && (unsigned)count <= c->vert_max - c->batch_count &&
+        (type == GL_UNSIGNED_BYTE || type == GL_UNSIGNED_SHORT || type == GL_UNSIGNED_INT)) {
+        size_t step = arrays_width(type);
+        gl_buffer_t *ebo = c->arrays.vao->element;
+        const u8 *last = arrays_address(ebo, (uintptr_t)indices, step, count - 1, step);
+        if (last && append_indices(c, 0, count, last - (count - 1) * step, step)) return;
+    }
+#endif
     if (!outside()) return;
     if (!gl_valid_mode(mode) ||
         (type != GL_UNSIGNED_BYTE && type != GL_UNSIGNED_SHORT && type != GL_UNSIGNED_INT)) {
@@ -730,6 +949,16 @@ static inline bool layer_triangle(int mode, int count, int type, const void *ind
 
 static __attribute__((noinline)) void elements_general(int mode, int count, int type, const void *indices)
 {
+    /* Growth may block. Keep it out of the small-draw leaf routine. */
+    if (mode == GL_TRIANGLES && type == GL_UNSIGNED_SHORT && (count == 3 || count == 6)) {
+        cz_gl_ctx_t *c = gl_hot_context();
+        if (attrib_snapshot(c) && c->batch_first &&
+            (c->batch_count + (unsigned)count) * c->batch_stride >
+                c->layer_capacity * LAYER_WORDS * sizeof(float)) {
+            flush_stream(c);
+            if (!c->failure && !c->nverts) layer_make_room(c);
+        }
+    }
     /* Consecutive flat-colour client triangles can share a layer submission.
      * Prove pointer arithmetic for every possible u16 index without reading
      * the indices twice. Buffer-backed sources use normal range checks. */
@@ -754,15 +983,84 @@ static __attribute__((noinline)) void elements_general(int mode, int count, int 
     glDrawElementsInstanced(mode, count, type, indices, 1);
 }
 
-void glDrawElements(int mode, int count, int type, const void *indices)
+#ifndef CZ_USER_LIB
+static bool append_projected(cz_gl_ctx_t *c, const u8 *indices);
+#endif
+
+/* Keep first draws, XY quads and the other layout checks out of the
+ * repeated triangle path. Only count and indices vary at this point. */
+static __attribute__((noinline)) void elements_small(cz_gl_ctx_t *c, int count,
+                                                      const void *indices)
 {
-    if (layer_triangle(mode, count, type, indices)) {
-        cz_gl_ctx_t *c = gl_hot_context();
-        /* glBegin, client-state changes and buffers-only transitions
+    /* Both small-draw paths use the same checked binding. A failed
+     * append does not block or change context ownership. */
+    if (c && !c->lost) {
+        if (!c->failure &&
+            (c->batch_int_xy || (c->batch_stride == 20 && c->batch_count &&
+             !c->in_begin && !c->draining && c->mode == GL_TRIANGLES &&
+             !c->buffers_only && !c->arrays.vao->element)) &&
+            elf_append_xy(c, indices, count)) return;
+        if (c->batch_stride == 24 && attrib_snapshot(c) && c->mode == GL_TRIANGLES &&
+            !c->buffers_only && !c->arrays.vao->element &&
+            elf_append_xyz(c, indices, count)) return;
+        /* Client-state changes, glBegin and buffers-only transitions
          * all revoke layer_client before accepting more commands. */
-        if (c && c->layer_client && c->layer_ready && !c->lost &&
+        if (count == 3 && c->layer_client && c->layer_ready &&
             c->layer_count < c->layer_capacity)
             return layer_indexed(c, c->layer_client, indices);
     }
+    elements_general(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, indices);
+}
+
+void glDrawElements(int mode, int count, int type, const void *indices)
+{
+#ifndef CZ_USER_LIB
+    /* Test the fixed-size range before looking up the owner. Once the
+     * signature is known, only the index pointer must survive the call.
+     * Layout changes and drains revoke the XYZ layout proof. */
+    if (layer_triangle(mode, count, type, indices)) {
+        cz_gl_ctx_t *c = gl_hot_context();
+        if (c && projected_ready(c)) {
+            if (!append_projected(c, indices))
+                elements_general(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, indices);
+            return;
+        }
+        return elements_small(c, 3, indices);
+    }
+    if (count == 6 &&
+#else
+    if ((count == 3 || count == 6) &&
+#endif
+        mode == GL_TRIANGLES && type == GL_UNSIGNED_SHORT && indices &&
+        (uintptr_t)indices <= (uintptr_t)-1 - (unsigned)count * sizeof(u16))
+        return elements_small(gl_hot_context(), count, indices);
     elements_general(mode, count, type, indices);
+}
+
+/* Consecutive indexed draws share the current attributes. Do not keep
+ * client pointers or a checked context across a potentially blocking call. */
+void glMultiDrawElements(int mode, const int *counts, int type,
+                         const void *const *indices, int drawcount)
+{
+    if (drawcount < 0 || (drawcount && (!counts || !indices)))
+        return gl_error(GL_INVALID_VALUE);
+    if (!gl_valid_mode(mode) ||
+        (type != GL_UNSIGNED_BYTE && type != GL_UNSIGNED_SHORT && type != GL_UNSIGNED_INT))
+        return gl_error(GL_INVALID_ENUM);
+    for (int i = 0; i < drawcount; ++i)
+        if (counts[i] < 0) return gl_error(GL_INVALID_VALUE);
+#ifndef CZ_USER_LIB
+    cz_gl_ctx_t *c = gl_hot_context();
+#endif
+    for (int i = 0; i < drawcount; ++i) {
+        if (!counts[i]) continue;
+#ifndef CZ_USER_LIB
+        if (c && projected_ready(c) && layer_triangle(mode, counts[i], type, indices[i]) &&
+            append_projected(c, indices[i])) continue;
+#endif
+        glDrawElements(mode, counts[i], type, indices[i]);
+#ifndef CZ_USER_LIB
+        c = gl_hot_context();
+#endif
+    }
 }

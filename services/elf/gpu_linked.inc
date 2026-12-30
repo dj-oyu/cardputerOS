@@ -1,7 +1,7 @@
 /* Extended ELF GL: trusted kernel compiler and private program, with a
  * directly shared VBO and RGB565 destination. The only values fetched
  * from mutable app pages after submission are vertex data and colours. */
-extern int cz_webgl_elf_link(const char *vs, const char *fs, sl_native_t *out) CZ_WEAK;
+extern int cz_webgl_elf_link(const char *vs, const char *fs, sl_native_t *out, bool grid) CZ_WEAK;
 
 /* Cache the extent actually consumed by each FIFO. Driver-synthesized
  * width/height values do not require reading a user uniform bank. */
@@ -14,7 +14,7 @@ static unsigned linked_words(const sl_native_code_t *stage)
     return words;
 }
 
-static i64 link_program(uproc_t *p, u64 vs, u64 fs)
+static i64 link_program(uproc_t *p, u64 vs, u64 fs, bool grid)
 {
     /* The compiler can yield. Bound the temporary workspace across all
      * processes on core 0 without holding the V3D lock while compiling. */
@@ -36,7 +36,7 @@ static i64 link_program(uproc_t *p, u64 vs, u64 fs)
         copy_str(p, src + GPU_LINK_SOURCE, fs, GPU_LINK_SOURCE) < 0)
         goto done;
     memset(next, 0, sizeof(*next));
-    rc = cz_webgl_elf_link(src, src + GPU_LINK_SOURCE, next);
+    rc = cz_webgl_elf_link(src, src + GPU_LINK_SOURCE, next, grid);
     if (rc == -CZ_EINVAL) rc = -CZ_ENOSYS;
     if (rc) goto done;
 

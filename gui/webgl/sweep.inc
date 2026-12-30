@@ -133,15 +133,21 @@ static int sweep_run(cz_tty_t *tty, cz_gl_ctx_t *c, const sweep_case *s, u16 *re
                 glTexSubImage2D(GL_TEXTURE_2D,0,0,0,1,1,GL_RGBA,GL_UNSIGNED_BYTE,
                                 (u8[]){32+j*24,0,0,255});
             }
-            const u16 *out = cz_gl_output(c);
             u64 start = cz_time_us();
             glClear(GL_COLOR_BUFFER_BIT);
+            /* The direct fill bypasses GL. Resolve its deferred clear before
+             * writing pixels or end_frame will replace the entire rectangle.
+             * Keep this cost in total time and out of the fill-only timing. */
+            const u16 *out = path == 3 ? cz_gl_output(c) : NULL;
             u64 draw = cz_time_us();
+            if (path == 3 && !out) return 6;
             if (path == 3) sweep_fill((u16 *)out,s);
             else for (int j = 0; j < s->calls; ++j)
                 glDrawArrays(GL_TRIANGLES, j*count, count);
             int n = cz_gl_end_frame(c, NULL);
             u64 end = cz_time_us();
+            out = cz_gl_output(c);
+            if (!out) return 6;
             stat = cz_webgl_probe_native(c, false);
             if (n != (path == 3 ? 0 : s->strips*2) || glGetError()) return 6;
             if (stat.draws-prev != (path == 2 && !cz_is_emulated() ? (unsigned)s->calls : 0u))
@@ -249,7 +255,24 @@ static int sweep_barrier(cz_tty_t *tty, cz_gl_ctx_t *c)
     if (cz_gl_end_frame(c,NULL) != 4 || glGetError()) return 2;
     const u16 *out = cz_gl_output(c);
     for (int i = 0; i < 4096; ++i) if (out[i] != 0xf800) return 3;
-    return !cz_is_emulated() && cz_webgl_probe_native(c,false).submits != 2 ? 4 : 0;
+    gl_native_stats base = cz_webgl_probe_native(c,false);
+    if (!cz_is_emulated() && base.submits != 2) return 4;
+    /* Reuse only the right half of the VBO. Mixing index widths, changing
+     * a client array and failing a final range check must preserve order. */
+    cz_gl_begin_frame(c);
+    glClear(GL_COLOR_BUFFER_BIT);
+    u16 idx[] = {6,7,8};
+    glDrawElements(GL_TRIANGLES,3,GL_UNSIGNED_SHORT,idx);
+    idx[0] = idx[1] = idx[2] = 0;
+    glDrawElements(GL_TRIANGLES,3,GL_UNSIGNED_BYTE,(u8[]){9,10,11});
+    glDrawElements(GL_TRIANGLES,3,GL_UNSIGNED_INT,(u32[]){6,7,12});
+    if (glGetError() != GL_INVALID_OPERATION) return 5;
+    if (cz_gl_end_frame(c,NULL) != 2 || glGetError()) return 6;
+    out = cz_gl_output(c);
+    for (int i = 0; i < 4096; ++i) if (out[i] != (i%64 < 32 ? 0 : 0xf800)) return 7;
+    gl_native_stats st = cz_webgl_probe_native(c,false);
+    cz_tty_printf(tty,"indexed C41 draws=%u submits=%u\n",st.draws-base.draws,st.submits-base.submits);
+    return !cz_is_emulated() && (st.submits-base.submits != 1 || st.draws-base.draws != 2) ? 8 : 0;
 }
 
 static int sweep_test(cz_tty_t *tty, bool fast)

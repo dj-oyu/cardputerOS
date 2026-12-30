@@ -4,7 +4,19 @@ enum { GL_PAYLOAD_LIMIT = 8 * 1024 * 1024 };
 void cz_gl_set_limits(cz_gl_ctx_t *c, size_t bytes, u32 objects)
 {
     if (!c || c->worker) return;
-    c->max_bytes = CZ_MIN(bytes, (size_t)GL_PAYLOAD_LIMIT);
+    size_t ceiling = GL_PAYLOAD_LIMIT;
+#ifndef CZ_USER_LIB
+    /* Reserve extensions at configuration time. Lowering a limit cannot
+     * release a reservation still occupied by live objects. */
+    ceiling = 64u * 1024 * 1024;
+    for (cz_gl_ctx_t *p = contexts; p; p = p->next) {
+        if (p == c) continue;
+        size_t n = CZ_MAX(p->used_bytes, p->max_bytes);
+        if (n > GL_PAYLOAD_LIMIT)
+            ceiling -= CZ_MIN(n - GL_PAYLOAD_LIMIT, ceiling - GL_PAYLOAD_LIMIT);
+    }
+#endif
+    c->max_bytes = CZ_MIN(bytes, ceiling);
     c->max_objects = objects;
 }
 
@@ -12,6 +24,8 @@ static bool gl_objects_available_for(cz_gl_ctx_t *c, unsigned n)
 {
     if (c->max_objects == ~0u) return true;
     unsigned live = 0;
+    for (int i = 1; i <= TEX_COUNT; i++) live += !!c->texture.samplers[i];
+    for (int i = 1; i <= ARR_VAOS; i++) live += c->arrays.feedback[i].live;
     for (unsigned i = 0; i < CZ_ARRAY_SIZE(c->markers); ++i) live += !!c->markers[i].name;
     for (int i = 1; i <= ARR_VAOS; i++) live += !!c->arrays.vaos[i];
     for (int i = 0; i < ARR_BUFFERS; i++) live += !!c->arrays.pool[i].name;
@@ -43,6 +57,22 @@ static void *gl_payload(size_t n, size_t width, bool zero, bool dma)
     if (zero) memset(base + prefix, 0, bytes);
     return base + prefix;
 }
+/* A direct TMU request loads a complete little-endian word. The final
+ * R8, RG8, R16F or RGB16F texel can end inside it. Charge the padding
+ * only to texture storage and never expose bytes from an adjacent object. */
+static void *gl_image_payload(size_t n, size_t width, bool zero)
+{
+#ifdef CZ_USER_LIB
+    return gl_payload(n,width,zero,false);
+#else
+    if (!width || n > ((size_t)-1 - 3)/width) return NULL;
+    size_t bytes = n*width, padded = (bytes + 3) & ~(size_t)3;
+    u8 *data = gl_payload(padded,1,zero,false);
+    if (data && !zero && padded > bytes) memset(data+bytes,0,padded-bytes);
+    return data;
+#endif
+}
+
 /* Depth doubles as a cached Z/S DMA target. Own entire cache lines even
  * when the allocator puts another live object immediately next to us. */
 static float *gl_depth_plane(size_t n)

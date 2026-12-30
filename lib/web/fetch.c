@@ -4,6 +4,7 @@
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <cz/tls.h>
+#include <cz/services.h>
 #include <cz/vfs.h>
 #include <cz/vfont.h>
 #include <stdarg.h>
@@ -659,8 +660,16 @@ int web_fetch(const char *url, int kind, const char *from, const web_go_t *go, w
     int rc;
     if (kind == WEB_LOAD_FONT) {
         char path[96];
-        if (!url[0] && cz_vfont_cjk_path(path, sizeof path) && read_file(path, max_of[kind], r) == 0)
-            return 0;            /* the one on the card, for Japanese */
+        if (!strcmp(url, "card")) {
+            if (!cz_setting_get_int("web.card_font", 1) || !cz_vfont_cjk_path(path, sizeof path))
+                return -CZ_ENOENT;
+            /* at most a third of what the renderer may use */
+            const size_t third = ((size_t)CZ_MAX(8, cz_setting_get_int("web.memory_mb", 256)) << 20) / 3;
+            rc = read_file(path, CZ_MIN(max_of[kind], third), r);
+            if (rc < 0)
+                CZ_LOGW("web", "the font %s is not used: %s", path, rc == -CZ_ENOSPC ? "too large" : strerror(-rc));
+            return rc;
+        }
         r->data = web_font(!url[0] ? WEB_FONT_JAPANESE : !strcmp(url, "bold") ? WEB_FONT_LATIN_BOLD : WEB_FONT_LATIN, &r->len);
         return r->data ? 0 : -CZ_ENOMEM;
     }

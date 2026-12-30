@@ -3,7 +3,7 @@ namespace czweb
 
 // Numbers shared with lib/web/web.h.
 const API_MARKDOWN: u32 = 168  // the page as Markdown; b = 1: only its main part
-const API_JPEG: u32 = 169      // c rows of the page from row b on, as a JPEG file; answers the height of the page
+const API_JPEG: u32 = 169      // c rows of the page from row b and column a on, as a JPEG file; answers the height of the page
 
 /// A strip is painted as a whole: 640 KB.
 const MAX_ROWS: u32 = 512
@@ -17,7 +17,7 @@ priv fn save_call(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, arg: Ve
     }
     if arg[3] == 0 || arg[3] > MAX_ROWS { answer(REFUSED, ""); return }
     show_boards(mut p)
-    let clip = base.Rect { x: 0.0, y: arg[2].to_f32() / scr.scale, w: scr.w / scr.scale, h: arg[3].to_f32() / scr.scale }
+    let clip = base.Rect { x: arg[1].to_f32() / scr.scale, y: arg[2].to_f32() / scr.scale, w: scr.w / scr.scale, h: arg[3].to_f32() / scr.scale }
     let bm = paint_part(mut p, mut db, clip, scr)
     match try paint.jpeg_encode(move bm, QUALITY) {
         .Ok(file) => answer_bytes(px(p.tree.page.h + p.dock, scr), file)
