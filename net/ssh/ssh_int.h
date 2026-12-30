@@ -201,6 +201,7 @@ struct ssh_chan {
     int  exit_status;          /* -1 unknown */
     char *cmd;                 /* server: exec command */
     bool busy;                 /* a session thread / user still references it */
+    int  pins;                 /* messages being handled: a send may block meanwhile, so it must not be freed */
     int  req_state;            /* client: 0 idle, 1 pending, 2 success, 3 failure */
     bool sftp;                 /* server: "sftp" subsystem instead of shell/exec */
     bool raw_stderr;           /* extended data goes to the same tty */

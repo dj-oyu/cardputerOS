@@ -206,6 +206,11 @@ static int sock_read(ssh_io_t *io, void *buf, size_t n, int timeout_ms)
     return r;
 }
 
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0           /* there SO_NOSIGPIPE does it */
+#endif
+
+/* Without the flag, one peer that is gone ends the whole server on Linux (SIGPIPE). */
 static int sock_write(ssh_io_t *io, const void *buf, size_t n)
 {
     int fd = ((sock_io_t *)io)->fd;
@@ -213,7 +218,7 @@ static int sock_write(ssh_io_t *io, const void *buf, size_t n)
     size_t off = 0;
     host_unlock();
     while (off < n) {
-        ssize_t w = send(fd, p + off, n - off, 0);
+        ssize_t w = send(fd, p + off, n - off, MSG_NOSIGNAL);
         if (w < 0 && errno == EINTR)
             continue;
         if (w <= 0) {
