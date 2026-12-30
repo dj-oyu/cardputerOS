@@ -942,6 +942,26 @@ coordinates. An overflow on either axis still sends the triangle through
 the general path before testing for coincident vertices or a common
 outside plane.
 
+#### Parallel projection of short-index triangles
+
+A kernel layer with a proven screen transform can reserve a 512-face queue
+inside its charged compact allocation (about 67 KiB extra). A smaller
+allocation still supports the scalar path. The queue snapshots each draw's
+three signed-short positions, current RGB and transform before returning.
+Identical transforms are shared until a uniform change. The first primitive
+or the preceding XY layer supplies a nonempty prefix.
+
+At 128 faces or more, cz_parallel_for divides the work into 64-face groups.
+Each group projects and rejects triangles, resolves opaque UNORM colours
+and builds a local vertex stream and index list with screen-position reuse.
+Only the owning thread merges them, in API order, and submits to V3D.
+The last group can be partial. Bounds on position, zoom and offsets ensure
+that queued draws cannot require a late shader fallback. State changes,
+unsupported draws and capacity limits drain the pending prefix before
+switching paths. Discarding a whole batch also discards its queued faces.
+The host webgl_fragment suite exercises reverse completion, short-lived
+arrays, colour changes, reuse, range boundaries and the scalar tail.
+
 The projection storage case of `webgltest matrix` covers repeated draws,
 in-place edits without a setter, rebinding, colour changes and VBO updates
 through `glBufferSubData`. The internal counters `reuse_hits` and

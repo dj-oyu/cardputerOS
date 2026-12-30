@@ -448,6 +448,9 @@ static void flush_uniform_runs(cz_gl_ctx_t *c, unsigned count)
 static void flush_stream(cz_gl_ctx_t *c)
 {
     if (!c->batch_count) return;
+#ifndef CZ_USER_LIB
+    if (c->batch_projected) project_drain(c);
+#endif
     unsigned count = c->batch_count;
     c->batch_int_xy = NULL;
     c->batch_xyz = false;

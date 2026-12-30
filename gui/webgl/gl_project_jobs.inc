@@ -1,0 +1,144 @@
+/* Client pointers, VBO contents and uniforms can all change at the next
+ * draw. Workers only see the values consumed by this draw, never GL state. */
+enum { PROJECT_LIMIT = 512, PROJECT_GROUP = 64 };
+struct project_queue {
+    unsigned count, room;
+    struct project_input {
+        u32 xy[3];
+        i16 z[3];
+        u16 transform;
+        union { float rgb[3]; u32 packed; };
+    } in[PROJECT_LIMIT];
+    layer_projection transforms[PROJECT_LIMIT];
+    struct project_block {
+        unsigned vertices, count;
+        u16 indices[3*PROJECT_GROUP];
+        float stream[3*PROJECT_GROUP*5];
+    } blocks[PROJECT_LIMIT/PROJECT_GROUP];
+};
+
+static inline bool project_push(struct project_queue *q, const layer_projection *t,
+                                const u8 *src, const u8 *indices, const float *rgb, bool changed, u32 packed)
+{
+    /* No deferred failure: Q14 rotation has L1 norm <= 1.5. Bound either
+     * delta by 1.5*16384 + 4096 + 2048 = 30720 before dividing by >= 16.
+     * Larger transforms or coordinates use the exact synchronous check. */
+    if (q->count == PROJECT_LIMIT) return false;
+    if ((!q->count || changed) &&
+        (t->zoom < 4 || __builtin_abs(t->ox) > 8192 || __builtin_abs(t->oy) > 8192 ||
+         __builtin_abs(t->sx) > 2048 || __builtin_abs(t->sy) > 2048)) return false;
+    struct project_input *in = &q->in[q->count];
+    /* Read exactly six bytes per vertex even for the final element.
+     * In a signed 14-bit value bits 13, 14 and 15 are equal. Check both
+     * halves of each XY word before publishing the snapshot. */
+    u32 high = 0;
+    unsigned zrange = 0;
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC unroll 3
+#endif
+    for (int i = 0; i < 3; ++i) {
+        u16 id;
+        u32 xy;
+        i16 z;
+        __builtin_memcpy(&id, indices + 2*i, 2);
+        __builtin_memcpy(&xy, src + 6*id, 4);
+        __builtin_memcpy(&z, src + 6*id + 4, 2);
+        high |= xy ^ (xy >> 1);
+        zrange |= (unsigned)(z + 8192);
+        in->xy[i] = xy;
+        in->z[i] = z;
+    }
+    if ((high & 0x60006000u) || zrange >= 16384u) return false;
+    if (!q->count || changed) {
+        in->transform = q->count;
+        q->transforms[q->count] = *t;
+    } else {
+        in->transform = in[-1].transform & 0x7fffu;
+    }
+    if (packed) {
+        in->transform |= 0x8000u;
+        in->packed = packed;
+    } else {
+        __builtin_memcpy(in->rgb, rgb, sizeof in->rgb);
+    }
+    ++q->count;
+    return true;
+}
+
+static void project_group(void *arg, int item, int core)
+{
+    (void)core;
+    struct project_queue *q = arg;
+    unsigned first = item * PROJECT_GROUP;
+    unsigned end = first + PROJECT_GROUP;
+    if (end > q->count) end = q->count;
+    struct project_block *block = &q->blocks[item];
+    unsigned n = 0, count = 0, base = 0;
+    u64 rg = 0;
+    u32 blue = 0;
+    struct { i16 x, y; u16 id; } cache[32] = {0};
+    for (unsigned i = first; i < end; ++i) {
+        const struct project_input *in = &q->in[i];
+        const layer_projection *t = &q->transforms[in->transform & 0x7fffu];
+        layer_point xy[3];
+        unsigned common = 15;
+        for (int j = 0; j < 3; ++j) {
+            i16 x = (i16)in->xy[j], y = (i16)(in->xy[j] >> 16), z = in->z[j];
+            layer_point p = t->co == 16384 && !t->sn
+                ? layer_project_pixel(t, x+t->ox, y+t->oy, z)
+                : layer_project_exact(t, x, y, z);
+            xy[j] = p;
+            common &= (p.x < 0) | ((p.x >= 2*t->cx) << 1) |
+                      ((p.y < 0) << 2) | ((p.y >= 2*t->cy) << 3);
+        }
+        u64 a, b, d;
+        __builtin_memcpy(&a, xy, 8);
+        __builtin_memcpy(&b, xy+1, 8);
+        __builtin_memcpy(&d, xy+2, 8);
+        if (common || a == b || b == d || a == d) continue;
+        u64 next_rg;
+        u32 next_blue;
+        if (in->transform & 0x8000u) {
+            u32 rgb = in->packed;
+            float pair[] = {color_byte[rgb & 255], color_byte[(rgb >> 8) & 255]};
+            __builtin_memcpy(&next_rg, pair, 8);
+            __builtin_memcpy(&next_blue, &color_byte[(rgb >> 16) & 255], 4);
+        } else {
+            __builtin_memcpy(&next_rg, in->rgb, 8);
+            __builtin_memcpy(&next_blue, in->rgb+2, 4);
+        }
+        if (next_rg != rg || next_blue != blue) {
+            base = n;
+            rg = next_rg;
+            blue = next_blue;
+        }
+        for (int j = 0; j < 3; ++j) {
+            int x = xy[j].x - t->cx, y = xy[j].y - t->cy;
+            unsigned h = ((u32)x + 17u*(u32)y) & 31;
+            if (cache[h].id > base && cache[h].x == x && cache[h].y == y) {
+                block->indices[count++] = cache[h].id - 1;
+                continue;
+            }
+            float *dst = block->stream + n*5;
+            dst[0] = x*16.f + (x < 0 ? -.25f : .25f);
+            dst[1] = y*16.f + (y < 0 ? -.25f : .25f);
+            __builtin_memcpy(dst+2, &rg, 8);
+            __builtin_memcpy(dst+4, &blue, 4);
+            block->indices[count++] = n++;
+            cache[h].x = x;
+            cache[h].y = y;
+            cache[h].id = n;
+        }
+    }
+    block->vertices = n;
+    block->count = count;
+}
+
+static void project_run(struct project_queue *q)
+{
+    unsigned groups = (q->count + PROJECT_GROUP - 1) / PROJECT_GROUP;
+    if (q->count >= 2 * PROJECT_GROUP)
+        cz_parallel_for(groups, project_group, q);
+    else
+        for (unsigned i = 0; i < groups; ++i) project_group(q, i, 0);
+}

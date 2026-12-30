@@ -16,3 +16,6 @@ $CC $FLAGS $SANITIZE $EXTRA -Ilib/tgl -Idrivers/vc \
     lib/tgl/shader.c lib/tgl/shader_tidy.c lib/tgl/shader_cpu.c \
     lib/tgl/shader_qpu.c lib/tgl/shader_fragment.c drivers/vc/v3d_tex.c -lm -o "$OUT/test"
 "$OUT/test"
+$CC $FLAGS $SANITIZE -Ilib/tgl -Idrivers/vc \
+    tests/host/webgl_fragment/worker.c -lm -o "$OUT/worker"
+"$OUT/worker"
