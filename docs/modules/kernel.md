@@ -23,7 +23,7 @@ Contracts: `include/cz/kernel.h`, `mem.h`, `hal.h`, `pv_guest.h` (all changes ad
 | `kernel/core/panic.c` | panic screen with an original built-in 5x7 font |
 | `kernel/core/platform.c` | platform detection + ARM RAM size (mailbox tags 0x00010002 / 0x00010005) |
 | `kernel/core/dtb.c` | firmware DTB (x0) `/chosen` rng-seed + kaslr-seed -> `cz_random_add_entropy` (weak) |
-| `kernel/core/main.c` | boot sequence, init calls |
+| `kernel/core/main.c` | boot sequence, clearing `.bss`, init calls |
 | `kernel/core/selftest.c` | `-D CZ_SELFTEST` (+ `_CANARY`, `_PANIC`, `_CONSOLE` variants) |
 | `kernel/core/stallcheck.c` | `-D CZ_STALLCHECK`: FIQ watchdog for hangs that leave nothing behind (see "Stall check") |
 | `kernel/mm/heap.c` | TLSF allocator (main heap with up to 3 pools + DMA pool), `cz_heap_check` |
@@ -335,6 +335,33 @@ A53). QEMU timing jitter dominates worst-case numbers, so the O(1) bound is not 
   (`cores` counts their wakeups: 0 while idle).
 * Wakeup precision: 0-22 us late when the CPU is busy; 0.1-2.6 ms (rarely ~10 ms) when idle under
   QEMU on macOS - QEMU waking a halted vCPU with host timer slack, not the kernel.
+
+## Early boot
+`_start` does not clear `.bss`: `cz_kernel_main()` does, right after `cz_mmu_init()`, because several MiB
+of stores with the caches off are slow. **Nothing that runs before it may use `.bss`**: `cz_mmu_init()` keeps
+its tables in `.pagetables` and clears them itself. The zeros are written back and the lines dropped, so
+a driver that only invalidates a buffer after DMA finds no dirty line in it.
+
+`dmesg | grep "early boot"` (also in `boot.log`; debug level, so not on the UART) shows where the time before the init
+calls goes: the counter at `_start` (the firmware's stub before us), then the MMU setup, `.bss`, platform
+(mailbox), console (the banner is sent polled at 115200 baud) and core (heap, IRQ, scheduler, timers).
+The init calls log their own times (`init: NAME ok (N us)`).
+
+`_start` turns the instruction cache on at once (that needs no MMU). `cz_mmu_init()` still runs with the data cache off, so it writes
+each table entry once and reads none back.
+
+On the device (4.4 MiB of `.bss`, medians of six boots, 2026-12-30; details in HW_BRINGUP.md):
+
+| | `_start` to the end of the clear | of it, the MMU setup | `boot complete` |
+|---|---:|---:|---:|
+| `.bss` cleared in `_start` | 69.3 ms | not separate | 207.8 ms |
+| cleared with the caches on | 12.9 ms | 8.3 ms | 151.5 ms |
+| and the instruction cache on early, table entries written once | 4.9 ms | 0.26 ms | 143.5 ms |
+
+The first row is of an older main (9b07dd3). The banner takes 6.5 ms.
+
+QEMU's RAM starts as zeros, which hides a use of `.bss` before the clear. Fill it first, with a file of 0xFF bytes
+as long as `.bss`: `--qemu-arg=-device --qemu-arg=loader,file=ff.bin,addr=<__bss_start>,force-raw=on`.
 
 ## Testing
 ```
