@@ -185,6 +185,14 @@ static struct {
     cz_rect_t r;                 /* logical */
 } wov;
 
+/* the SKK box of overlay.c, shown at the caret of the window that is typed in */
+static struct {
+    wm_win_t *w;                 /* NULL: none */
+    char text[256];
+    int x, y, h;                 /* the caret, in the app's coordinates */
+    int size, tw;                /* of the text as last measured (logical) */
+} wim;
+
 /* the wallpaper (wallpaper.c), painted once per desktop size and theme;
  * composition copies rows from it */
 static struct {
@@ -793,6 +801,62 @@ void wm_overlay(const char *toast, const char *osd_label, int osd_pct)
     cz_mutex_unlock(&wm_mx);
 }
 
+/* The box (logical): above the caret, below it in the first rows, and always inside the client, so that
+ * whatever draws the window anew draws the box too. */
+static cz_rect_t ime_rect(void)
+{
+    const wm_win_t *w = wim.w;
+    cz_rect_t c = client_rect(w), v = view_rect(w);
+    int d = wm.D, rows = view_rows(w), y0 = app_y0(w);
+    int x = (v.x0 + wim.x * w->vw / w->aw) / d, top = (v.y0 + (wim.y - y0) * w->vh / rows) / d;
+    int end = (v.y0 + (wim.y + wim.h - y0) * w->vh / rows + d - 1) / d;
+    c = (cz_rect_t){ (c.x0 + d - 1) / d, (c.y0 + d - 1) / d, c.x1 / d, c.y1 / d };
+    int bw = CZ_MIN(wim.tw + 16, c.x1 - c.x0), bh = CZ_MIN(wim.size * 3 / 2 + 4, c.y1 - c.y0);
+    int y = top - 2 - bh >= c.y0 ? top - 2 - bh : end + 2;
+    return cz_rect_xywh(CZ_CLAMP(x - 8, c.x0, c.x1 - bw), CZ_CLAMP(y, c.y0, c.y1 - bh), bw, bh);
+}
+
+static void draw_ime(void)
+{
+    const cz_theme_t *t = cz_theme();
+    cz_rect_t r = ime_rect();
+    int w = r.x1 - r.x0, h = r.y1 - r.y0;
+    cz_gfx_fill_rect(r.x0, r.y0, w, h, t->accent);
+    cz_gfx_fill_rect(r.x0 + 1, r.y0 + 1, w - 2, h - 2, t->panel);
+    cz_gfx_vtext_fit(r.x0 + 8, r.y0 + (h - cz_gfx_vtext_height(CZ_VFONT_SANS, wim.size)) / 2, wim.text, w - 16,
+                     CZ_VFONT_SANS, wim.size, t->fg);
+}
+
+static void damage_ime(void)
+{
+    if (!wim.w || !visible(wim.w) || !wm.shown)
+        return;
+    cz_rect_t r = ime_rect();
+    int d = wm.D;
+    compose((cz_rect_t){ r.x0 * d, r.y0 * d, r.x1 * d, r.y1 * d });
+}
+
+void wm_ime(const char *text, int x, int y, int height)
+{
+    if (!wm.active)
+        return;
+    cz_mutex_lock(&wm_mx);
+    damage_ime();                    /* where it was */
+    wim.w = text ? wm.focus : NULL;
+    if (wim.w) {
+        strlcpy(wim.text, text, sizeof(wim.text));
+        wim.x = x;
+        wim.y = y;
+        wim.h = height;
+        wim.size = CZ_CLAMP(14 * wim.w->vh / view_rows(wim.w) / wm.D, 14, 28);       /* as large as the window's text */
+        cz_gfx_ctx_t *prev = cz_gfx_ctx_bind(NULL, &wm.gctx);
+        wim.tw = cz_gfx_vtext_width(wim.text, CZ_VFONT_SANS, wim.size);
+        cz_gfx_ctx_bind(NULL, prev);
+        damage_ime();
+    }
+    cz_mutex_unlock(&wm_mx);
+}
+
 #define MENU_EXTRA 3         /* rows after the apps */
 /* a row's height: less than MENU_ROW where so many apps would not fit above the taskbar */
 static int menu_row(void)
@@ -1011,6 +1075,8 @@ static void draw_area(cz_rect_t r)
         if (!(pr.x0 >= c.x0 && pr.y0 >= c.y0 && pr.x1 <= c.x1 && pr.y1 <= c.y1))
             draw_frame(w, w == wm.focus);
         draw_client(w, &pr);
+        if (w == wim.w)
+            draw_ime();
     }
     u64 t2 = cz_time_us();
     cz_gfx_set_clip(&lr);
@@ -1761,6 +1827,8 @@ void wm_win_destroy(wm_win_t *w)
         wm.title_w = NULL;
     if (wm.rs.w == w)
         wm.rs.w = NULL;
+    if (wim.w == w)
+        wim.w = NULL;
     w->used = false;
     view_free(w);
     cz_gfx_ctx_rebind_all(&w->gctx, &sink_ctx);   /* helpers of a closed app */
@@ -3199,6 +3267,7 @@ void wm_stop(void)
         return;
     cz_mutex_lock(&wm_mx);
     over_drop();
+    wim.w = NULL;
     wm.active = false;
     wm.shown = false;
     for (int i = 0; i < MAX_WIN; i++)

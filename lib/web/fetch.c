@@ -9,19 +9,19 @@
 #include <cz/vfont.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include "cookies.h"
 #include "csp.h"
 #include "load.h"
 
-static const char start_page[] =
+static const char start_page[] =          /* a format: %s is the line of key A */
     "<!doctype html><title>Web</title><style>body{font:13px sans-serif;margin:10px;background:#f6f7fb;color:#223}"
     "h1{font-size:18px;margin:2px 0 6px}b{color:#36c}li{margin:2px 0}ul{padding-left:18px;margin:4px 0}</style>"
     "<h1>Web</h1>Press <b>G</b> and type an address."
     "<ul><li><b>Left / Right</b> choose a link, <b>Enter</b> opens it</ul>"
-    "<ul><li><b>Up / Down</b>, <b>Space</b> scroll<li><b>Esc</b> goes back, <b>R</b> loads again"
-    "<li><b>I</b> loads the pictures of a page</ul>"
+    "<ul><li><b>Up / Down</b>, <b>Space</b> scroll<li><b>Esc</b> goes back, <b>R</b> loads again%s</ul>"
     "Settings: <b>web.scripts</b>, <b>web.memory_mb</b>.";
 
 static bool starts(const char *s, const char *with) { return !strncasecmp(s, with, strlen(with)); }
@@ -680,9 +680,11 @@ int web_fetch(const char *url, int kind, const char *from, const web_go_t *go, w
     snprintf(r->url, sizeof r->url, "%s", url);
     r->url[strcspn(r->url, "#")] = 0;
     if (starts(url, "web:")) {
-        r->data = (u8 *)strdup(start_page);
-        r->len = strlen(start_page);
-        return r->data ? 0 : -CZ_ENOMEM;
+        size_t n = sizeof start_page + 80;
+        if (!(r->data = malloc(n)))
+            return -CZ_ENOMEM;
+        r->len = (size_t)snprintf((char *)r->data, n, start_page, web_ask_ready() ? "<li><b>A</b> asks ZClaw about the page" : "");
+        return 0;
     }
     if (starts(url, "file:")) {
         char path[256];

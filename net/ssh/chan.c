@@ -88,7 +88,7 @@ void ssh_chan_reap(ssh_conn_t *c)
 {
     for (int i = 0; i < SSH_MAX_CHANS; i++) {
         ssh_chan_t *ch = c->chans[i];
-        if (ch && !ch->busy && ((ch->close_rx && ch->close_tx) || ch->open_failed || c->dead))
+        if (ch && !ch->busy && !ch->pins && ((ch->close_rx && ch->close_tx) || ch->open_failed || c->dead))
             ssh_chan_free(ch);
     }
 }
@@ -325,7 +325,7 @@ static int global_request(ssh_conn_t *c, ssh_rd_t *r)
     return 1;
 }
 
-int ssh_chan_dispatch(ssh_conn_t *c, int type)
+static int chan_message(ssh_conn_t *c, int type, ssh_chan_t **pin)
 {
     ssh_rd_t r;
     ssh_rd_init(&r, c->in + 1, c->in_len - 1);
@@ -366,6 +366,8 @@ int ssh_chan_dispatch(ssh_conn_t *c, int type)
         SSH_LOGD("message %d for unknown channel %u", type, lid);
         return 1;
     }
+    *pin = ch;
+    ch->pins++;                     /* a send below may block, and the session thread reaps when it ends */
     switch (type) {
     case SSH_MSG_CHANNEL_OPEN_CONFIRMATION:
         ch->rid = ssh_get_u32(&r);
@@ -450,6 +452,16 @@ int ssh_chan_dispatch(ssh_conn_t *c, int type)
         break;
     }
     ssh_wq_wake(&c->wq);
-    ssh_chan_reap(c);
     return 1;
+}
+
+int ssh_chan_dispatch(ssh_conn_t *c, int type)
+{
+    ssh_chan_t *pin = NULL;
+    int r = chan_message(c, type, &pin);
+    if (pin) {
+        pin->pins--;
+        ssh_chan_reap(c);
+    }
+    return r;
 }

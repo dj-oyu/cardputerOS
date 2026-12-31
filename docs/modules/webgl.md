@@ -1036,7 +1036,13 @@ A kernel layer with a proven screen transform can reserve a 512-face queue
 inside its charged compact allocation (about 67 KiB extra). A smaller
 allocation still supports the scalar path. The queue snapshots each draw's
 three signed-short positions, current RGB and transform before returning.
-Identical transforms are shared until a uniform change. The first primitive
+Each new transform occupies the next consecutive slot. Draws reuse that
+slot until a uniform change, independently of packed or floating-point
+colour. The first successful insertion after a drain resets the slot to
+zero. The queue writer combines the slot index and packed-colour flag in
+one store. Workers reuse decoded RGB for consecutive identical packed
+colours. A floating-point colour invalidates this reuse. Worker groups keep projected positions relative to the viewport
+centre for clipping, vertex reuse and packing. The first primitive
 or the preceding XY layer supplies a nonempty prefix.
 
 From 96 faces, cz_parallel_for runs four contiguous ranges with a stride
@@ -1050,6 +1056,15 @@ The last group can be partial. Bounds on position, zoom and offsets ensure
 that queued draws cannot require a late shader fallback. State changes,
 unsupported draws and capacity limits drain the pending prefix before
 switching paths. Discarding a whole batch also discards its queued faces.
+
+The projection queue tracks bursts per context. Completing 4096 queued
+faces within 100 ms twice, with no more than 100 ms between completions,
+requests a 180 ms CPU boost from the existing governor. Requests are
+spaced at least 100 ms apart. A single large frame can meet both thresholds.
+Only queue drains update this state, so an idle layer cannot renew the
+request. Power-save policy ignores the request. Repeated heavy frames can
+keep the CPU at the higher frequency and increase power consumption.
+
 The host webgl_fragment suite exercises reverse completion, short-lived
 arrays, colour changes, reuse, range boundaries and the scalar tail.
 

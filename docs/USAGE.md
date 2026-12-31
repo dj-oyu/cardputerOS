@@ -383,7 +383,8 @@ Space advances, `x` goes back, and Enter commits the candidate. Press Enter
 again to submit the command. Esc returns to the reading and a second Esc
 cancels it. Lowercase romaji commits kana directly. With no pending text,
 `q` switches between hiragana and katakana and `l` returns to ASCII.
-The upper-right overlay shows the mode and pending text locally.
+A box at the cursor shows the mode and pending text locally, with an HDMI monitor in the window on it as well as on the
+built-in screen.
 
 Password dialogs and the local shell's no-echo prompt bypass conversion.
 **Switch to ASCII before entering secrets in a remote shell.** The SSH client

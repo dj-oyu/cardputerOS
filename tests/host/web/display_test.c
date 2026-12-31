@@ -178,6 +178,8 @@ static const struct { const char *name, *with, *plain; } pairs[] = {
       "<p style='font-weight:bold'>Text in it<p>not<p><b>ABCabc</b>xyz" },
     { "sprites", "<style>body{margin:0;color:#080}svg{display:block}</style><svg width=30 height=20><use href='icons.svg#a'/></svg><svg width=10 height=10><use xlink:href='icons.svg#b'/></svg><svg><use href='icons.svg#none'/></svg>",
       "<style>body{margin:0}div{background:#080;width:30px;height:20px}</style><div></div><div style='width:10px;height:10px;background:#00f'></div>" },
+    { "tiles smaller than a pixel", "<style>body{margin:0}div{width:60px;height:20px;background:url(speck.svg)}</style><div></div><div style='background-size:.3px 7px'></div>",
+      "<style>body{margin:0}div{width:60px;height:40px;background:#0a0}</style><div></div>" },
     { "aspect ratio", "<style>body{margin:0}img{display:block}</style><img src=meet.svg width=40 height=20><img src=slice.svg width=40 height=20><img src=none.svg width=40 height=20>",
       "<style>body{margin:0}div{position:absolute;background:#00f}</style><div style='left:10px;top:0;width:20px;height:20px'></div><div style='top:20px;width:40px;height:40px'></div>" },
     { "content", "<style>body{margin:0;font-size:0}b:before{content:url(dot.svg) url(half.svg)}</style><b></b>",
@@ -194,6 +196,7 @@ static void looks(void)
     file("print.css", "p{display:none}");
     file("dot.svg", SVG "width='10' height='10' viewBox='0 0 1 1' preserveAspectRatio='none'><rect width='1' height='1' fill='#00f'/></svg>");
     file("half.svg", "<?xml version='1.0'?>" SVG "width='20' height='10'><rect width='10' height='10' fill='#0a0'/></svg>");
+    file("speck.svg", SVG "width='.01' height='.01'><rect width='9' height='9' fill='#0a0'/></svg>");
     file("icons.svg", SVG "><symbol id='a' viewBox='0 0 3 2'><path d='M0 0h3v2H0z' fill='currentColor'/></symbol><symbol id='b' viewBox='0 0 1 1'><rect width='1' height='1' fill='#00f'/></symbol></svg>");
     size_t nbold;
     char *bold = (char *)web_font(1, &nbold);
@@ -318,6 +321,14 @@ static void bombs(void)
     for (int i = 0; i < 30; i++) snprintf(s, sizeof s, "%surl(\"data:image/svg+xml,%%3Csvg xmlns='http://www.w3.org/2000/svg' width='.0%d' height='.01'%%3E%%3Crect width='1' height='1'/%%3E%%3C/svg%%3E\")", i ? "," : "", i + 1), put(&b, s);
     put(&b, "}</style><p>");
     harm("30 layers of them", &b);
+    static const char *const same[] = { ".01", "1", "1.37", "3" };
+    for (int k = 0; k < 4; k++) {
+        put(&b, "<style>p{height:140px;margin:0;background:");
+        for (int i = 0; i < 30; i++) snprintf(s, sizeof s, "%surl(\"data:image/svg+xml,%%3Csvg xmlns='http://www.w3.org/2000/svg' width='%s' height='%s'%%3E%%3Crect width='1' height='1'/%%3E%%3C/svg%%3E\")", i ? "," : "", same[k], same[k]), put(&b, s);
+        put(&b, "}</style><p>");
+        snprintf(s, sizeof s, "30 layers of one tile of %s pixels", same[k]);
+        harm(s, &b);
+    }
     put(&b, SVG "width=300 height=140>");
     for (int i = 0; i < 30000; i++) put(&b, "<circle cx=150 cy=70 r=300 stroke=red stroke-width=99 fill-opacity=.5 />");
     put(&b, "</svg>");

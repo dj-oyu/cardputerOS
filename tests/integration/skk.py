@@ -12,6 +12,7 @@ parser.add_argument("-B", type=Path, required=True)
 parser.add_argument("--dictionary", type=Path)
 parser.add_argument("--ssh", action="store_true")
 parser.add_argument("--editor", action="store_true")
+parser.add_argument("--hdmi", action="store_true", help="only: the box shows on the HDMI desktop, and goes")
 args = parser.parse_args()
 build = args.B
 shots = build / "skk-shots"
@@ -39,6 +40,22 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
     options = ["--set", "ssh.enabled=1", "--set", "ssh.password=emutest"] if args.ssh else []
     run("tools/mkimage.py", "--emu", "--no-music", "--no-firmware", "-B", build,
         "--extra", f"{dictionary}=zcode.skk", "-o", image, *options)
+    if args.hdmi:
+        run("tools/emu/czrun.py", "-k", build / "kernel8.img", "--sd", image, "--hdmi", "--timeout", "50", "--run", "; ".join([
+            r"wait boot complete; sleep 2; serial app terminal\n; sleep 1.5; type echo; key SPACE; key j+ctrl; type l; sleep 0.4; hshot @h-none.png",
+            "key j+ctrl; type Nihongo; sleep 0.4; hshot @h-reading.png; key SPACE; sleep 0.5; hshot @h-candidate.png",
+            "key ESC; key ESC; type l; sleep 0.4; hshot @h-gone.png"]).replace("@", str(shots)+"/"))
+        picture = {}
+        for name in ("none", "reading", "candidate", "gone"):
+            _, h, rows = read_png(shots / f"h-{name}.png")
+            picture[name] = [bytes(r) for r in rows[:h*9//10]]       # without the task bar and its clock
+
+        def differ(a, b):
+            return sum(p != q for p, q in zip(picture[a], picture[b]))
+        assert differ("none", "reading") > 10 and differ("reading", "candidate") > 5, "no SKK box on the monitor"
+        assert differ("reading", "gone") > 10, "the SKK box stays"
+        print("SKK verified on HDMI")
+        sys.exit()
     steps = [
         r"wait boot complete; sleep 1; serial app terminal\n; sleep 0.8",
         "type echo; key SPACE; sleep 0.2; shot @before.png",

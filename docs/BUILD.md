@@ -75,6 +75,39 @@ python3 tools/mkimage.py --release -B build/me --size 512M
 replace its `kernel8.img` and the ELF apps (`mkimage.py --emu --keep`), so files and settings you changed on the
 emulated card survive rebuilds. `make image` always writes a fresh card.
 
+### Japanese font
+
+The three DejaVu fonts (Latin letters on the HDMI desktop) are downloaded and put on every card. A Japanese font is
+not: without one, Japanese is drawn with the kernel's bitmap font. Download a `.ttf` or `.otf` yourself, for example
+[BIZ UDGothic](https://fonts.google.com/specimen/BIZ+UDGothic) (SIL Open Font License), and either copy it to
+`system/fonts/` on a finished card (`/sd/system/fonts/` on the device), or put it into the image:
+
+```sh
+python3 tools/mkimage.py --release -B build/default --extra BIZUDGothic-Regular.ttf=/system/fonts/BIZUDGothic-Regular.ttf
+```
+
+`--emu` takes the same option. `make image` and `make release` write fresh cards without it. Open the Web app again after
+copying a font; the HDMI desktop uses it after `font reload` or a restart. With several such fonts, the setting `font.cjk` names the one to use (docs/USAGE.md).
+
+### SKK dictionary
+
+Japanese input (`-D CZ_IME_SKK`, see [USAGE.md](USAGE.md#shared-skk-input)) types kana without a dictionary but cannot
+convert them: Space shows `No zcode.skk`. The cards are made without one, also those of the releases. Make it with
+
+```sh
+python3 apps/zcode/skk_pack.py build/skk/zcode.skk
+```
+
+This downloads the source archive of Debian's skkdic (pinned, SHA-256 checked) and packs its `SKK-JISYO.L` into a file
+of 4.5 MB. The dictionary is under the GPL, so it is not part of this repository. Copy the file to the card as
+`/sd/zcode.skk` (`python3 tools/czterm.py put build/skk/zcode.skk /sd/zcode.skk` over USB), or put it into the image:
+
+```sh
+python3 tools/mkimage.py --release -B build/default --extra build/skk/zcode.skk=/zcode.skk
+```
+
+It is used from the next conversion on. How to pack another dictionary: [modules/apps.md](modules/apps.md#shared-skk-input-optional-qemu).
+
 Card contents and layout: see [docs/modules/image.md](modules/image.md). Firmware settings:
 [config/config.txt](../config/config.txt) (every line is commented). Default settings:
 [config/settings.ini](../config/settings.ini).

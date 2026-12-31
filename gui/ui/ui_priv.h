@@ -134,6 +134,7 @@ bool wm_handle_key(const cz_key_event_t *ev);   /* input thread; true = consumed
 void wm_status_changed(void);            /* manager: taskbar values may have changed */
 void wm_power(bool on);                  /* display sleep / wake */
 void wm_overlay(const char *toast, const char *osd_label, int osd_pct);  /* NULL, NULL: none */
+void wm_ime(const char *text, int x, int y, int height);   /* the SKK box at the caret (app coordinates); NULL: none */
 /* callbacks into ui.c */
 void ui_wm_focus(void *owner);           /* the WM focused this app (Alt+Tab, ...) */
 void ui_wm_unfocus(const char *title);   /* no app has the focus (an empty workspace) */
