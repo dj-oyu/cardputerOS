@@ -86,10 +86,12 @@ int cz_vchiq_recv(unsigned handle, void *buf, size_t cap, u32 *msgid, int timeou
 
 /* ---- bulk transfers (M3) ---------------------------------------------------
  * A bulk message names a page list in coherent memory; the peer performs the
- * copy and answers with the actual byte count.  Only single contiguous ranges
- * are described, so every buffer must come from cz_dma_alloc(): on hardware the
- * address we publish is CZ_PHYS_TO_BUS(ptr), never anything inside the VideoCore
- * carve-out (formal/cbmc_addr_harness.c).  A transmit only needs 4-byte
+ * copy and answers with the actual byte count. Use a contiguous ARM range
+ * published via CZ_PHYS_TO_BUS(ptr). TX uses cz_dma_alloc(). RX also accepts
+ * cacheable kernel memory aligned and padded to 64 bytes. The caller must
+ * own all intersecting cache lines exclusively through completion. VCHIQ
+ * cleans and invalidates before cached RX and invalidates after DONE.
+ * A transmit only needs 4-byte
  * alignment; a RECEIVE must start on a whole firmware cache line (32 bytes) or
  * the peer stages its head line into the fragment pool, which we do not read -
  * cz_vchiq_bulk_read refuses such a buffer instead of losing those bytes.

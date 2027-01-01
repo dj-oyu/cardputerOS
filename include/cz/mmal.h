@@ -461,6 +461,7 @@ typedef struct {
     cz_mm_es_union_t es;
     u32 extradata_size;
     u8 extradata[CZ_MMAL_EXTRADATA_MAX];
+    bool zero_copy;         /* buffers are SMEM handles, nothing is copied   */
 } cz_mmal_port_t;
 
 struct cz_mmal_component {
@@ -506,6 +507,8 @@ int cz_mmal_deinit(void);          /* close when refs == 0 && no components   */
  * other's frames.  Calls cz_mmal_init() / cz_mmal_deinit() under the lock. */
 int  cz_mmal_session_acquire(void);
 void cz_mmal_session_release(void);
+/* Return cz_mmal_deinit()'s result when a caller needs proof of closure. */
+int  cz_mmal_session_release_checked(void);
 bool cz_mmal_is_open(void);
 /* Component-pool inspector for diagnostics (`mmal status`); NULL past the end. */
 cz_mmal_component_t *cz_mmal_slot(unsigned idx);
@@ -560,6 +563,14 @@ int cz_mmal_port_disconnect(cz_mmal_port_t *out_port);
 int cz_mmal_port_parameter_set(cz_mmal_port_t *port, u32 id, const void *value, u32 size);
 int cz_mmal_port_parameter_get(cz_mmal_port_t *port, u32 id, void *value, u32 *size);
 
+#define CZ_MMAL_PARAM_ZERO_COPY 4u      /* common group, a 32-bit boolean    */
+
+/* Let the VideoCore read and write the port's buffers itself instead of by bulk copies.  Only while the
+ * port is disabled.  From then on cz_mmal_buffer_t.data_bus is a handle of cz_smem_lend(), and
+ * cz_mmal_port_wait() returns the header alone: the picture is already in the lent memory, where the
+ * caller must invalidate the CPU cache before it reads.  <0: refused, the port still copies.        */
+int cz_mmal_port_zero_copy(cz_mmal_port_t *port, bool on);
+
 /* Bring-up diagnostics: send a PORT_ACTION of any type using either wire
  * shape (the port structure, or the two handles).  These exist because
  * firmware builds differ in what they answer; the normal verbs above stay
@@ -598,13 +609,15 @@ int cz_mmal_buf_send(cz_mmal_port_t *port, const cz_mmal_buffer_t *b,
                      const void *dma, int timeout_ms);
 
 /* Wait for one frame or event on `port`.  For CZ_MM_IN_FRAME the header lands
- * in *hdr and the payload in dst_dma (a DMA range of at least dst_alloc
- * bytes; a short payload inside the message is copied there instead of via
- * bulk).  For CZ_MM_IN_FORMAT_CHANGED *fmt holds the published geometry and
+ * in *hdr and the payload in dst_dma (at least dst_alloc bytes, following
+ * cz_vchiq_bulk_read's buffer contract). The payload is ready for CPU use.
+ * Do not invalidate it again. Short messages are copied by the CPU.
+ * For CZ_MM_IN_FORMAT_CHANGED *fmt holds the published geometry and
  * requirements, which this call also copies into the port cache so the caller
  * can push them with cz_mmal_port_info_set().  A zero-length buffer carrying
  * EOS keeps the bulk FIFO ordered with a dummy receive, like upstream.
- * Returns a cz_mm_incoming_t (>0) or -CZ_E* (-CZ_ETIMEDOUT means "nothing"). */
+ * -CZ_ESHUTDOWN after bulk RX requires holding the destination until service
+ * closure. Returns a cz_mm_incoming_t (>0) or -CZ_E* (-CZ_ETIMEDOUT means "nothing"). */
 int cz_mmal_port_wait(cz_mmal_port_t *port, cz_mmal_buffer_t *hdr, void *dst_dma,
                       unsigned dst_alloc, cz_mm_fmt_changed_t *fmt, int timeout_ms);
 

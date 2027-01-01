@@ -4,13 +4,13 @@
  * The wire format mirrors the Broadcom interface as used by both sides of the
  * current Raspberry Pi stack (BSD-licensed reference port studied under
  * build/; this file is our own original implementation - docs/modules/vc.md
- * records the facts and the open questions).  Only control traffic exists:
+ * records the facts and the open questions).  The transport handles:
  *   - slot-zero bring-up + VCHIQ_INIT through the property mailbox tag,
  *   - the ARM doorbell interrupt and remote events,
  *   - VCHIQ_MSG_CONNECT exchange, service OPEN / OPEN_ACK / CLOSE round trips,
- *     small DATA messages both ways, PAUSE answered with RESUME.
- * Bulk transfers, sync mode and quota accounting are intentionally absent
- * (M2 adds them).  While idle the receive thread sleeps on a wait queue that
+ *     small DATA messages both ways, PAUSE answered with RESUME,
+ *   - bulk transfers over contiguous ARM memory.
+ * While idle the receive thread sleeps on a wait queue that
  * only the doorbell IRQ wakes - no timers, no polling.
  *
  * We are the SLAVE; the firmware owns the master shared state.  Slot memory
@@ -998,7 +998,19 @@ int cz_vchiq_close(unsigned handle, int timeout_ms)
  * The message names a page list we filled in coherent memory just before the
  * peer is told anything, and carries the byte count; the DONE back says how
  * many bytes really moved.  Nothing on this path is ever read from a VideoCore
- * address, only from our own DMA pool (formal/cbmc_addr_harness.c).       */
+ * address. The pool holds page lists even for cacheable receive buffers. */
+static bool vc_cached_rx(void *dma, int dir)
+{
+    if (!dma || dir != VC_BULK_RX) return false;
+#ifdef CZ_VC_HOST_TEST
+    extern bool shim_dma_pointer(void *p);
+    return !shim_dma_pointer(dma);
+#else
+    uintptr_t a = (uintptr_t)dma;
+    return a < CZ_DMA_BASE || a >= CZ_DMA_BASE + CZ_DMA_SIZE;
+#endif
+}
+
 /* The checks a bulk request must pass before anything is claimed.         */
 static int vc_bulk_precheck(struct vc_svc *s, void *dma, u32 bytes, int dir)
 {
@@ -1024,7 +1036,7 @@ static int vc_bulk_precheck(struct vc_svc *s, void *dma, u32 bytes, int dir)
  * list and sends it without releasing, because a direction completes strictly
  * FIFO and two issuers must not interleave.  The lock always comes back off. */
 static int vc_bulk_claim_send(struct vc_svc *s, unsigned handle, void *dma, u32 bytes,
-                              int dir, int timeout_ms, struct vc_bulk_slot **out_e)
+                              int dir, bool cached, int timeout_ms, struct vc_bulk_slot **out_e)
 {
     cz_mutex_lock(&s->bulk_mx);
     while (s->bulk_ins[dir] - s->bulk_fin[dir] >= VC_BULK_MAX_INFLIGHT) {
@@ -1046,6 +1058,11 @@ static int vc_bulk_claim_send(struct vc_svc *s, unsigned handle, void *dma, u32 
         cz_mutex_unlock(&s->bulk_mx);
         return -CZ_EINVAL;              /* does not fit our page-list shape   */
     }
+    /* The CPU relinquishes all intersecting A53 lines before the peer
+     * sees this request. The firmware's final 32-byte line may cover
+     * only half an ARM line, so the caller also owns its padding. */
+    if (cached)
+        cz_dcache_clean_invalidate(dma, bytes);
     VC_WMB();                          /* page list visible before the peer  */
 
     struct vc_bulk_slot *e = &s->bulk[dir][slot];
@@ -1096,11 +1113,17 @@ static int vc_bulk_transfer(unsigned handle, void *dma, u32 bytes, int dir, int 
     int r = vc_bulk_precheck(s, dma, bytes, dir);
     if (r < 0)
         return r;
+    bool cached = vc_cached_rx(dma, dir);
+    if (cached && ((uintptr_t)dma & 63u))
+        return -CZ_EINVAL;
     struct vc_bulk_slot *e = NULL;
-    r = vc_bulk_claim_send(s, handle, dma, bytes, dir, timeout_ms, &e);
+    r = vc_bulk_claim_send(s, handle, dma, bytes, dir, cached, timeout_ms, &e);
     if (r < 0)
         return r;
-    return vc_bulk_await(s, handle, e, dir, bytes, timeout_ms);
+    r = vc_bulk_await(s, handle, e, dir, bytes, timeout_ms);
+    if (cached && r >= 0)
+        cz_dcache_invalidate(dma, bytes);  /* discard speculative reads after DONE */
+    return r;
 }
 
 int cz_vchiq_bulk_write(unsigned handle, const void *dma, u32 bytes, int timeout_ms)

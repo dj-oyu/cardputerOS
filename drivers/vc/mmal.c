@@ -43,7 +43,7 @@ static struct {
      * live H.264 session queues buffers and then waits, and losing a
      * BUFFER_TO_HOST would strand it.  Small static ring, newest dropped
      * (loudly) when full - the policy the VCHIQ receive ring already uses. */
-    struct { cz_mm_msg_t m; unsigned len; volatile int filled; } pend[8];
+    struct { cz_mm_msg_t m; unsigned len; volatile int filled; } pend[16];   /* a disabled port returns all its buffers at once */
     volatile int pend_head, pend_tail;
     volatile u32 last_event;  /* EVENT_TO_HOST fourcc that was not a fmt change */
 } mm;
@@ -172,10 +172,16 @@ int cz_mmal_session_acquire(void)
     return r;
 }
 
+int cz_mmal_session_release_checked(void)
+{
+    int rc = cz_mmal_deinit();
+    cz_mutex_unlock(&mm.session_lock);
+    return rc;
+}
+
 void cz_mmal_session_release(void)
 {
-    (void)cz_mmal_deinit();
-    cz_mutex_unlock(&mm.session_lock);
+    (void)cz_mmal_session_release_checked();
 }
 
 bool cz_mmal_is_open(void) { return mm_ready(); }
@@ -901,6 +907,17 @@ int cz_mmal_port_parameter_get(cz_mmal_port_t *port, u32 id, void *value, u32 *s
     return 0;
 }
 
+int cz_mmal_port_zero_copy(cz_mmal_port_t *port, bool on)
+{
+    if (!port || port->enabled)
+        return -CZ_EINVAL;
+    u32 v = on;
+    int r = cz_mmal_port_parameter_set(port, CZ_MMAL_PARAM_ZERO_COPY, &v, sizeof v);
+    if (r == 0)
+        port->zero_copy = on;
+    return r;
+}
+
 /* ---- buffer conversions prepared for M3 -------------------------------------- */
 void cz_mmal_buffer_fill_wire(const cz_mmal_buffer_t *b, cz_mm_buffer_header_t *out)
 {
@@ -1009,7 +1026,7 @@ int cz_mmal_buf_send(cz_mmal_port_t *port, const cz_mmal_buffer_t *b,
         return -CZ_EINVAL;
     bool out_port = port->type == CZ_MMAL_PORT_OUTPUT;
     u32 len = out_port ? 0u : b->length;
-    if (len && !dma)
+    if (len && !dma && !port->zero_copy)
         return -CZ_EINVAL;                /* the data has to travel too       */
     if (len > b->alloc_size)
         return -CZ_EINVAL;
@@ -1037,10 +1054,10 @@ int cz_mmal_buf_send(cz_mmal_port_t *port, const cz_mmal_buffer_t *b,
         m->buffer_header.pts = CZ_MMAL_TIME_UNKNOWN;
         m->buffer_header.dts = CZ_MMAL_TIME_UNKNOWN;
     }
-    bool short_path = !out_port && len <= CZ_MMAL_SHORT_DATA &&
+    bool short_path = !out_port && !port->zero_copy && len <= CZ_MMAL_SHORT_DATA &&
                       (port->type == CZ_MMAL_PORT_CLOCK ||
                        port->encoding == CZ_MMAL_ENC_OPAQUE);
-    m->is_zero_copy = 0;            /* our buffers are copied, never mapped  */
+    m->is_zero_copy = port->zero_copy;
     m->has_reference = 0;
     m->payload_in_message = short_path ? len : 0u;
     if (short_path && len)
@@ -1055,7 +1072,7 @@ int cz_mmal_buf_send(cz_mmal_port_t *port, const cz_mmal_buffer_t *b,
     /* A zero-length buffer is a flag-only message: upstream orders it behind
      * real data through VCHIQ FIFO anyway, so no dummy transfer travels.  */
     u32 xfer = len ? ((len + 3u) & ~3u) : 0u;
-    if (!short_path && xfer) {
+    if (!short_path && !port->zero_copy && xfer) {
         int n = cz_vchiq_bulk_write(mm.handle, dma, xfer,
                                    timeout_ms > 0 ? timeout_ms : MM_BULK_MS);
         if (n < (int)len) {
@@ -1107,6 +1124,13 @@ static int mm_take_buffer(cz_mmal_port_t *port, const cz_mm_msg_t *m,
         hdr->ts_pitch[i]  = b->buffer_header_type_specific.video.pitch[i];
     }
     u32 len = hdr->length;
+    if (port->zero_copy) {              /* the VPU wrote to the lent memory   */
+        if (len && (!b->is_zero_copy || b->payload_in_message)) {
+            CZ_LOGW(MM_TAG, "port 0x%x copies although it should not", port->handle);
+            return -CZ_EPROTO;
+        }
+        return CZ_MM_IN_FRAME;
+    }
     if (b->payload_in_message) {
         u32 n = b->payload_in_message > CZ_MMAL_SHORT_DATA ? CZ_MMAL_SHORT_DATA
                                                            : b->payload_in_message;
@@ -1131,6 +1155,10 @@ static int mm_take_buffer(cz_mmal_port_t *port, const cz_mm_msg_t *m,
     int got = cz_vchiq_bulk_read(mm.handle, dst,
                                  cz_vchiq_bulk_rx_aligned(len, dst_alloc),
                                  MM_BULK_MS);
+    /* Unlike an idle port, a missing BULK_RX_DONE leaves the peer able
+     * to write dst. The caller must hold it until service teardown. */
+    if (got == -CZ_ETIMEDOUT)
+        return -CZ_ESHUTDOWN;
     if (got < (int)len) {
         CZ_LOGW(MM_TAG, "output bulk moved %d of %u bytes", got, len);
         return got < 0 ? got : -CZ_EIO;

@@ -2360,8 +2360,12 @@ on the CPU.  In the shell:
 ```sh
 h264 bench /sd/test_320x176.h264   # decode-only timing: frames, us/frame, fps
 h264 play  /sd/clip.h264           # decode and show each frame on the panel
+h264 hash  /sd/clip.h264           # CRC-32 of all decoded pictures
 h264 info  /sd/clip.h264           # NAL census and access-unit split, no decode
 ```
+
+The VideoCore writes the pictures straight into the memory the CPU reads. `cfg set video.zero_copy 0`
+makes it send copies instead (slower), as does `copy` after the file name.
 
 There is no audio path for H.264 yet; use Music for MP3/FLAC/WAV.  The panel
 letterboxes or crops to fill 320x170.

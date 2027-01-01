@@ -889,7 +889,7 @@ static void mm_concurrent_sessions(void)
 /* One frame through a decoder, as services/video streams H.264: three input buffers, one in flight, which
  * come back while the output is waited for; a format change; then the picture, or the VPU's error. */
 #define MM_CHUNK 1024u
-static int mm_stream_once(unsigned *returned, unsigned *changes)
+static int mm_stream_once(unsigned *returned, unsigned *changes, bool cached, bool in_message)
 {
     *returned = *changes = 0;
     CHECK(cz_mmal_session_acquire() == 0, "stream: session");
@@ -899,7 +899,13 @@ static int mm_stream_once(unsigned *returned, unsigned *changes)
     cz_mmal_port_t *in = cz_mmal_port(c, CZ_MMAL_PORT_INPUT, 0), *out = cz_mmal_port(c, CZ_MMAL_PORT_OUTPUT, 0);
     CHECK(in && out && cz_mmal_component_enable(c) == 0, "stream: ports");
     CHECK(cz_mmal_port_enable(in) == 0 && cz_mmal_port_enable(out) == 0, "stream: enable");
-    u8 *tx = cz_dma_alloc(MM_CHUNK, 32), *rx = cz_dma_alloc(4096, 64);
+    u8 *tx = cz_dma_alloc(MM_CHUNK, 32);
+    u8 *rx = cached ? cz_memalign(64, 4096) : cz_dma_alloc(4096, 64);
+    memset(rx, 0xaa, 4096);
+    shim_rx_phase = 0;
+    shim_rx_base = cached ? rx : NULL;
+    shim_rx_bytes = 32u * 32u * 3u / 2u;
+    mmock_inline_frame(in_message);
     memset(tx, 0x5A, MM_CHUNK);
     cz_mmal_buffer_t b, hdr;
     memset(&b, 0, sizeof b);
@@ -925,14 +931,23 @@ static int mm_stream_once(unsigned *returned, unsigned *changes)
             CHECK(fc.es.video.width == 32 && out->es.video.width == 32, "stream: new geometry in the port");
         }
     }
-    if (r == CZ_MM_IN_FRAME)
-        CHECK(hdr.length == 32u * 32u * 3u / 2u, "stream: picture of %u bytes", (unsigned)hdr.length);
+    if (r == CZ_MM_IN_FRAME && in_message)
+        CHECK(hdr.length == 5 && !memcmp(rx, "frame", 5) && rx[5] == 0xaa,
+              "stream: CPU inline copy is intact");
+    else if (r == CZ_MM_IN_FRAME)
+        CHECK(hdr.length == shim_rx_bytes, "stream: picture of %u bytes", (unsigned)hdr.length);
+    unsigned expected_phase = (cached && !in_message && r == CZ_MM_IN_FRAME) ? 3u : 0u;
+    CHECK(shim_rx_phase == (mock_rx_drop_done ? 2u : expected_phase),
+          "stream: cache ownership order, cached=%d inline=%d phase=%u", cached, in_message, shim_rx_phase);
+    shim_rx_base = NULL;
+    mmock_inline_frame(false);
     cz_mmal_port_disable(out);
     cz_mmal_port_disable(in);
-    cz_dma_free(tx);
-    cz_dma_free(rx);
     cz_mmal_component_destroy(c);
-    cz_mmal_session_release();
+    CHECK(cz_mmal_session_release_checked() == 0, "stream: close before returning storage");
+    cz_dma_free(tx);
+    if (cached) cz_free(rx);
+    else cz_dma_free(rx);
     CHECK(!cz_mmal_is_open(), "stream: session closed");
     return r;
 }
@@ -940,13 +955,18 @@ static int mm_stream_once(unsigned *returned, unsigned *changes)
 static void mm_stream_e2e(void)
 {
     unsigned back, changes;
-    for (int fail = 0; fail < 3; fail++) {                 /* well, an error, well again */
+    for (int fail = 0; fail < 4; fail++) {    /* pool, error, cached bulk, cached inline */
         mmock_decode_sim(true, fail == 1);
-        int r = mm_stream_once(&back, &changes);
+        int r = mm_stream_once(&back, &changes, fail != 0, fail == 3);
         CHECK(fail == 1 ? r < 0 : r == CZ_MM_IN_FRAME, "stream %d ends with %d", fail, r);
         CHECK(mmock_decode_chunks_seen() == 3 && back == 3 && changes == 1, "stream %d: %u inputs, %u back, %u changes",
               fail, mmock_decode_chunks_seen(), back, changes);
     }
+    mmock_decode_sim(true, false);
+    mock_rx_drop_done = true;
+    CHECK(mm_stream_once(&back, &changes, true, false) == -CZ_ESHUTDOWN,
+          "a missing bulk DONE is not an idle output port");
+    mock_rx_drop_done = false;
     mmock_decode_sim(false, false);
 }
 

@@ -5,16 +5,19 @@
  * csc.c.  isp is not registered in this firmware (docs/modules/vc.md), so the
  * ARM does the colour conversion and the scaling.
  *
- * Buffers follow the house rules: everything that crosses to the VideoCore is
- * a cz_dma_alloc() range published through CZ_PHYS_TO_BUS(), and only our own
- * DMA memory is ever dereferenced - never a GPU carve-out address
- * (formal/cbmc_addr_harness.c).  Waiting sleeps on the VCHIQ doorbell inside
+ * Input uses the DMA pool. Output uses whole cache lines on the ARM heap.
+ * With zero copy each output buffer is lent to the VPU (drivers/vc/smem.c),
+ * which writes its pictures there; out_at_vpu then says who may touch it.
+ * Otherwise a picture arrives by bulk RX, for which VCHIQ does the cache work.
+ * Waiting sleeps on the VCHIQ doorbell inside
  * cz_mmal_port_wait(); there is no polling loop and no timer here.        */
 #include <cz/types.h>
 #include <cz/kernel.h>
 #include <cz/board.h>
 #include <cz/mem.h>
 #include <cz/mmal.h>
+#include <cz/services.h>
+#include <cz/smem.h>
 #include <cz/video.h>
 #include "csc_priv.h"
 #include <string.h>
@@ -33,7 +36,11 @@ struct cz_video_session {
     cz_mmal_port_t *in, *out;
     void *in_dma;                       /* bitstream scratch               */
     void *out_dma[VID_OUT_BUFS];        /* decoded frames                  */
+    void *pending_rx;                   /* no bulk DONE, held through close */
     u8 out_at_vpu;                      /* bit i: buffer i is queued there */
+    bool zero;                          /* zero copy                       */
+    u32 lent[VID_OUT_BUFS];             /* zero: the SMEM handles          */
+    int held;                           /* zero: what the caller looks at, or -1 */
     u32 out_size;                       /* bytes per output buffer         */
     cz_i420_t img;                      /* last frame, valid until next()  */
     const u8 *img_base;                 /* its DMA buffer                  */
@@ -70,6 +77,14 @@ static void vid_geom(cz_video_session_t *s)
 static void vid_free_out(cz_video_session_t *s)
 {
     for (unsigned i = 0; i < VID_OUT_BUFS; i++) {
+        if (s->lent[i]) {
+            int r = cz_smem_take_back(s->lent[i], VID_WAIT_MS);
+            if (r < 0) {                /* the VPU may still write there    */
+                CZ_LOGE(VID_TAG, "output buffer %u not released (%d): %u bytes stay reserved", i, r, s->out_size);
+                s->out_dma[i] = NULL;
+            }
+            s->lent[i] = 0;
+        }
         if (s->out_dma[i]) {
             cz_free(s->out_dma[i]);
             s->out_dma[i] = NULL;
@@ -77,6 +92,7 @@ static void vid_free_out(cz_video_session_t *s)
     }
     s->out_at_vpu = 0;
     s->out_size = 0;
+    s->held = -1;
 }
 
 static int vid_alloc_out(cz_video_session_t *s, u32 size)
@@ -84,21 +100,29 @@ static int vid_alloc_out(cz_video_session_t *s, u32 size)
     u32 want = size ? size : VID_MIN_OUT;
     /* Round up to 64-byte Cortex-A53 cache lines so cacheable output buffers
      * can be invalidated cleanly without sharing lines with adjacent heap. */
-    want = (want + 63u) & ~63u;
+    u32 unit = s->zero ? CZ_SMEM_ALIGN : 64u;
+    want = (want + unit - 1u) & ~(unit - 1u);
     if (want == s->out_size && s->out_dma[0])
         return 0;
     vid_free_out(s);
     for (unsigned i = 0; i < VID_OUT_BUFS; i++) {
         u32 align = s->out->buffer_alignment_min ? s->out->buffer_alignment_min : 64u;
-        if (align < 64u)
-            align = 64u;
+        if (align < unit)
+            align = unit;
         s->out_dma[i] = cz_memalign(align, want);
         if (!s->out_dma[i]) {
             CZ_LOGE(VID_TAG, "no memory for output buffer %u (%u bytes)", i, want);
             vid_free_out(s);
             return -CZ_ENOMEM;
         }
-        cz_dcache_invalidate(s->out_dma[i], want);
+        int r = s->zero ? cz_smem_lend(s->out_dma[i], want, &s->lent[i]) : 0;
+        if (r < 0) {
+            CZ_LOGW(VID_TAG, "output buffer %u not taken by the VPU (%d)", i, r);
+            if (r == -CZ_ETIMEDOUT)
+                s->out_dma[i] = NULL;   /* or was it: never reuse it       */
+            vid_free_out(s);
+            return r;
+        }
     }
     s->out_size = want;
     CZ_LOGI(VID_TAG, "%u cacheable output buffers of %u bytes", VID_OUT_BUFS, want);
@@ -113,7 +137,7 @@ static int vid_queue_one(cz_video_session_t *s, unsigned i)
 {
     cz_mmal_buffer_t b;
     memset(&b, 0, sizeof b);
-    b.data_bus = CZ_PHYS_TO_BUS(s->out_dma[i]);
+    b.data_bus = s->zero ? s->lent[i] : CZ_PHYS_TO_BUS(s->out_dma[i]);
     b.alloc_size = s->out_size;
     b.pts = b.dts = CZ_MMAL_TIME_UNKNOWN;
     int r = cz_mmal_buf_send(s->out, &b, NULL, VID_OPEN_MS);
@@ -127,6 +151,12 @@ static int vid_queue_one(cz_video_session_t *s, unsigned i)
  * into any of our equally-sized DMA ranges keeps the plane layout valid.  */
 static void vid_queue_out(cz_video_session_t *s)
 {
+    if (s->zero) {                      /* all but the one being looked at */
+        for (unsigned i = 0; i < VID_OUT_BUFS; i++)
+            if (!(s->out_at_vpu & (1u << i)) && (int)i != s->held)
+                (void)vid_queue_one(s, i);
+        return;
+    }
     unsigned at_vpu = 0;
     for (unsigned i = 0; i < VID_OUT_BUFS; i++)
         if (s->out_at_vpu & (1u << i))
@@ -136,6 +166,25 @@ static void vid_queue_out(cz_video_session_t *s)
             if (vid_queue_one(s, i) == 0)
                 at_vpu++;
         }
+}
+
+static void vid_release_buffers(cz_video_session_t *s)
+{
+    cz_mmal_component_destroy(s->comp);
+    int rc = cz_mmal_session_release_checked();
+    if (rc && s->pending_rx) {
+        /* No confirmation the peer stopped writing. Keep only that
+         * destination out of the allocator until reboot. */
+        for (unsigned i = 0; i < VID_OUT_BUFS; i++)
+            if (s->out_dma[i] == s->pending_rx)
+                s->out_dma[i] = NULL;
+        CZ_LOGW(VID_TAG, "bulk RX unresolved, retaining one output buffer");
+    }
+    vid_free_out(s);
+    if (s->zero)
+        cz_smem_close();
+    cz_dma_free(s->in_dma);
+    s->in_dma = NULL;
 }
 
 static void vid_free(void)
@@ -167,17 +216,63 @@ static int vid_configure_input(cz_video_session_t *s)
     return cz_mmal_port_enable(p);
 }
 
+static int vid_which(cz_video_session_t *s, const cz_mmal_buffer_t *hdr);
+
+/* After the port was disabled: wait until the VPU has returned every buffer. */
+static void vid_collect(cz_video_session_t *s, int ms)
+{
+    u64 end = cz_time_ms() + (u64)ms;
+    while (s->out_at_vpu) {
+        i64 left = (i64)(end - cz_time_ms());
+        cz_mmal_buffer_t hdr;
+        void *dst = s->zero ? NULL : s->out_dma[0];
+        int w = left > 0 ? cz_mmal_port_wait(s->out, &hdr, dst, s->out_size, NULL, (int)left) : -CZ_ETIMEDOUT;
+        if (w == -CZ_ESHUTDOWN)
+            s->pending_rx = dst;
+        if (w < 0) {
+            CZ_LOGW(VID_TAG, "buffers %02x not returned (%d)", s->out_at_vpu, w);
+            s->out_at_vpu = 0;          /* taking them back decides         */
+        } else if (w == CZ_MM_IN_FRAME) {
+            int j = vid_which(s, &hdr);
+            if (j >= 0)
+                s->out_at_vpu &= (u8)~(1u << j);
+        }
+    }
+}
+
+/* The port must be disabled to change its buffers.  Disabling re-reads
+ * the port and so loses the announced format, which has to be committed after it. */
+static int vid_stop_out(cz_video_session_t *s)
+{
+    if (s->out->buffer_size < s->out->buffer_size_min)      /* already the new minimum */
+        s->out->buffer_size = s->out->buffer_size_min;
+    cz_mmal_port_t want = *s->out;
+    int r = cz_mmal_port_disable(s->out);
+    if (r < 0)
+        return r;
+    want.enabled = false;
+    *s->out = want;
+    vid_collect(s, VID_OPEN_MS);
+    return s->pending_rx ? -CZ_ESHUTDOWN : 0;
+}
+
 /* The decoder reports its real geometry in an EVENT_FORMAT_CHANGED.  The port
  * is disabled by then, so push what it asked for and re-arm the buffers.   */
 static int vid_reconfig(cz_video_session_t *s)
 {
     s->st.events_format++;
+    int r = vid_stop_out(s);
+    if (r < 0)
+        return r;
+    s->held = -1;
     vid_geom(s);
     u32 size = s->out->buffer_size_recommended ? s->out->buffer_size_recommended
                                                : s->coded_w * s->coded_h * 3u / 2u;
-    int r = vid_alloc_out(s, size);
+    r = vid_alloc_out(s, size);
     if (r < 0)
         return r;
+    s->out->buffer_num = VID_OUT_BUFS;
+    s->out->buffer_size = s->out_size;
     /* Upstream pushes the announced format before re-enabling; without this the
      * worker keeps its old surface and never fills a picture.              */
     r = cz_mmal_port_info_set(s->out);
@@ -222,7 +317,45 @@ static int vid_configure_output(cz_video_session_t *s)
     return cz_mmal_port_enable(p);
 }
 
+extern __typeof__(cz_setting_get_int) cz_setting_get_int __attribute__((weak));
+
+/* Asks the firmware for zero copy; the output port is still disabled. */
+static int vid_zero_on(cz_video_session_t *s)
+{
+    int r = cz_smem_open();
+    if (r < 0)
+        return r;
+    r = cz_mmal_port_zero_copy(s->out, true);
+    if (r < 0)
+        cz_smem_close();
+    else
+        s->zero = true;
+    return r;
+}
+
+/* Back to copies, when the firmware took the mode but not the memory. */
+static int vid_zero_off(cz_video_session_t *s)
+{
+    vid_free_out(s);
+    int r = cz_mmal_port_disable(s->out);
+    if (r == 0)
+        r = cz_mmal_port_zero_copy(s->out, false);
+    s->zero = false;
+    cz_smem_close();
+    return r < 0 ? r : cz_mmal_port_enable(s->out);
+}
+
+cz_video_way_t cz_video_way(const cz_video_session_t *s)
+{
+    return s && s->zero ? CZ_VIDEO_WAY_ZERO : CZ_VIDEO_WAY_COPY;
+}
+
 int cz_video_open(cz_video_session_t **out, int present)
+{
+    return cz_video_open_way(out, present, CZ_VIDEO_WAY_AUTO);
+}
+
+int cz_video_open_way(cz_video_session_t **out, int present, cz_video_way_t way)
 {
     if (!out)
         return -CZ_EINVAL;
@@ -235,6 +368,10 @@ int cz_video_open(cz_video_session_t **out, int present)
     }
     memset(&g_sess, 0, sizeof g_sess);
     g_sess.present = present;
+    g_sess.held = -1;
+    bool must = way == CZ_VIDEO_WAY_ZERO;
+    if (way == CZ_VIDEO_WAY_AUTO && cz_setting_get_int && !cz_setting_get_int("video.zero_copy", 1))
+        way = CZ_VIDEO_WAY_COPY;
 
     int r = cz_mmal_session_acquire();
     if (r < 0) {
@@ -264,12 +401,18 @@ int cz_video_open(cz_video_session_t **out, int present)
         vid_free();
         return r;
     }
+    if (way != CZ_VIDEO_WAY_COPY) {
+        r = vid_zero_on(&g_sess);
+        if (r < 0) {
+            CZ_LOGW(VID_TAG, "no zero copy (%d)", r);
+            if (must)
+                goto fail;
+        }
+    }
     g_sess.in_dma = cz_dma_alloc(VID_IN_DMA, 32);
     if (!g_sess.in_dma) {
-        cz_mmal_component_destroy(g_sess.comp);
-        cz_mmal_session_release();
-        vid_free();
-        return -CZ_ENOMEM;
+        r = -CZ_ENOMEM;
+        goto fail;
     }
 
     /* Start from whatever the port reported; a FORMAT_CHANGED later replaces
@@ -282,6 +425,11 @@ int cz_video_open(cz_video_session_t **out, int present)
     if (r < 0)
         goto fail;
     r = vid_alloc_out(&g_sess, g_sess.out->buffer_size_recommended);
+    if (r < 0 && g_sess.zero && !must) {
+        r = vid_zero_off(&g_sess);
+        if (r == 0)
+            r = vid_alloc_out(&g_sess, g_sess.out->buffer_size_recommended);
+    }
     if (r < 0)
         goto fail;
     vid_queue_out(&g_sess);
@@ -297,28 +445,31 @@ int cz_video_open(cz_video_session_t **out, int present)
     /* Give the decoder a moment to announce its geometry before any data. */
     cz_mmal_buffer_t hdr;
     cz_mm_fmt_changed_t fc;
-    int w = cz_mmal_port_wait(g_sess.out, &hdr, g_sess.out_dma[0], g_sess.out_size,
+    int w = cz_mmal_port_wait(g_sess.out, &hdr, g_sess.zero ? NULL : g_sess.out_dma[0], g_sess.out_size,
                               &fc, VID_OPEN_MS / 3);
+    if (w == -CZ_ESHUTDOWN) {
+        g_sess.pending_rx = g_sess.out_dma[0];
+        r = w;
+        goto fail;
+    }
     if (w == CZ_MM_IN_FORMAT_CHANGED) {
         if (vid_reconfig(&g_sess) < 0) {
             r = -CZ_EIO;
             goto fail;
         }
     } else if (w == CZ_MM_IN_FRAME) {
-        vid_queue_one(&g_sess, 0);      /* nothing changed: put it back     */
+        int j = g_sess.zero ? vid_which(&g_sess, &hdr) : 0;
+        if (j >= 0)
+            vid_queue_one(&g_sess, (unsigned)j);    /* nothing changed: put it back */
     }
     g_sess.in_use = true;
     *out = &g_sess;
-    CZ_LOGI(VID_TAG, "session open: coded %ux%u, csc=%s", g_sess.coded_w,
-            g_sess.coded_h, cz_video_csc_name());
+    CZ_LOGI(VID_TAG, "session open: coded %ux%u, csc=%s, %s", g_sess.coded_w,
+            g_sess.coded_h, cz_video_csc_name(), g_sess.zero ? "zero copy" : "bulk copies");
     return 0;
 
 fail:
-    vid_free_out(&g_sess);
-    cz_dma_free(g_sess.in_dma);
-    g_sess.in_dma = NULL;
-    cz_mmal_component_destroy(g_sess.comp);
-    cz_mmal_session_release();
+    vid_release_buffers(&g_sess);
     vid_free();
     return r;
 }
@@ -327,16 +478,11 @@ void cz_video_close(cz_video_session_t *s)
 {
     if (!s || s != &g_sess || !s->in_use)
         return;
-    s->in_use = false;                  /* release the slot first           */
     (void)cz_mmal_port_disable(s->out);
+    vid_collect(s, VID_OPEN_MS / 3);
     (void)cz_mmal_port_disable(s->in);
-    vid_free_out(s);
-    if (s->in_dma) {
-        cz_dma_free(s->in_dma);
-        s->in_dma = NULL;
-    }
-    cz_mmal_component_destroy(s->comp);
-    cz_mmal_session_release();
+    vid_release_buffers(s);
+    s->in_use = false;
     CZ_LOGI(VID_TAG, "session closed after %u frames", s->st.frames);
 }
 
@@ -345,6 +491,8 @@ int cz_video_feed(cz_video_session_t *s, const u8 *data, u32 len, u32 flags,
 {
     if (!s || s != &g_sess || !s->in_use)
         return -CZ_EINVAL;
+    if (s->pending_rx)
+        return -CZ_ESHUTDOWN;
     if (len && (!data || len > VID_IN_DMA))
         return -CZ_EINVAL;
     cz_mmal_buffer_t b;
@@ -394,6 +542,12 @@ static void vid_view(cz_video_session_t *s, const cz_mmal_buffer_t *hdr, const u
 /* Which of our own buffers the VPU echoed back; -1 when it did not match. */
 static int vid_which(cz_video_session_t *s, const cz_mmal_buffer_t *hdr)
 {
+    if (s->zero) {                      /* the bytes are in that one, no other */
+        for (unsigned i = 0; i < VID_OUT_BUFS; i++)
+            if ((s->out_at_vpu & (1u << i)) && s->lent[i] == hdr->data_bus)
+                return (int)i;
+        return -1;
+    }
     for (unsigned i = 0; i < VID_OUT_BUFS; i++)
         if ((s->out_at_vpu & (1u << i)) && CZ_PHYS_TO_BUS(s->out_dma[i]) == hdr->data_bus)
             return (int)i;
@@ -411,12 +565,18 @@ static int vid_take_frame(cz_video_session_t *s, cz_i420_t *img, bool *eos, int 
     cz_mmal_buffer_t hdr;
     cz_mm_fmt_changed_t fc;
     unsigned free_i = VID_OUT_BUFS;
-    for (unsigned i = 0; i < VID_OUT_BUFS; i++)
+    if (s->zero && s->held >= 0) {      /* the caller is done with it       */
+        s->held = -1;
+        vid_queue_out(s);
+    }
+    for (unsigned i = 0; i < VID_OUT_BUFS && !s->zero; i++)
         if (!(s->out_at_vpu & (1u << i))) { free_i = i; break; }
     void *dst = free_i < VID_OUT_BUFS ? s->out_dma[free_i] : NULL;
-    if (dst)
-        cz_dcache_invalidate(dst, s->out_size);
     int w = cz_mmal_port_wait(s->out, &hdr, dst, s->out_size, &fc, left_ms);
+    if (w == -CZ_ESHUTDOWN) {
+        s->pending_rx = dst;
+        return w;
+    }
     if (w == 0 || w == CZ_MM_IN_OTHER_PORT)
         return 1;                       /* traffic for another port           */
     if (w == CZ_MM_IN_FORMAT_CHANGED) {
@@ -443,10 +603,21 @@ static int vid_take_frame(cz_video_session_t *s, cz_i420_t *img, bool *eos, int 
         vid_queue_out(s);
         return 0;
     }
-    void *recv_mut = free_i < VID_OUT_BUFS ? s->out_dma[free_i] : s->out_dma[j];
-    cz_dcache_invalidate(recv_mut, s->out_size);
-    const u8 *recv = (const u8 *)recv_mut;
-    vid_view(s, &hdr, recv);
+    if (s->zero) {
+        if (!hdr.length) {              /* given back unused                */
+            vid_queue_out(s);
+            return 1;
+        }
+        if (hdr.offset > s->out_size || hdr.length > s->out_size - hdr.offset) {
+            CZ_LOGE(VID_TAG, "a picture of %u bytes at %u in a buffer of %u", hdr.length, hdr.offset, s->out_size);
+            return -CZ_EPROTO;
+        }
+        dst = s->out_dma[j];
+        s->held = j;
+        cz_dcache_invalidate(dst, hdr.offset + hdr.length);   /* lines read ahead while it was lent */
+    }
+    /* Otherwise MMAL returns CPU-visible bytes, including short inline messages. */
+    vid_view(s, &hdr, dst ? dst : s->out_dma[j]);
     *img = s->img;
     s->st.frames++;
     s->st.src_w = s->coded_w;
@@ -465,6 +636,8 @@ int cz_video_next(cz_video_session_t *s, cz_i420_t *img, bool *eos, int timeout_
 {
     if (!s || s != &g_sess || !s->in_use || !img || !eos)
         return -CZ_EINVAL;
+    if (s->pending_rx)
+        return -CZ_ESHUTDOWN;
     *img = s->img;
     *eos = false;
     if (timeout_ms == 0) {
@@ -492,7 +665,7 @@ int cz_video_next(cz_video_session_t *s, cz_i420_t *img, bool *eos, int timeout_
 
 /* A view of just the visible region, so presentation maths uses the display
  * size rather than the coded one.                                          */
-static cz_i420_t vid_visible(const cz_video_session_t *s, const cz_i420_t *full)
+cz_i420_t cz_video_visible(const cz_video_session_t *s, const cz_i420_t *full)
 {
     cz_i420_t v = *full;
     u32 x = s->disp_x & ~1u, y = s->disp_y & ~1u;
@@ -512,7 +685,7 @@ int cz_video_render(cz_video_session_t *s, const cz_i420_t *img, u16 *fb,
 {
     if (!s || s != &g_sess || !img || !img->width || !fb || dst_w <= 0 || dst_h <= 0)
         return -CZ_EINVAL;
-    cz_i420_t vis = vid_visible(s, img);
+    cz_i420_t vis = cz_video_visible(s, img);
     switch (s->present) {
     case CZ_VIDEO_PRESENT_LETTERBOX:
         return cz_video_i420_letterbox_rgb565(&vis, fb, dst_w, dst_h, dst_stride, 0);
@@ -615,8 +788,9 @@ int cz_video_run_mem(cz_video_session_t *s, const u8 *annexb, size_t size,
         if (r < 0)
             break;
         /* Keep up to 2 AUs in flight so the VPU decodes frame N+1 while the
-         * ARM converts frame N; poll non-blocking for extra buffered frames. */
-        int first_ms = (i < 2) ? 0 : 120;
+         * ARM converts frame N; poll non-blocking for extra buffered frames.
+         * Those shorten the lead, so the next AUs must not wait for a picture. */
+        int first_ms = (u32)i + 1u - s->st.frames < 3u ? 0 : 120;
         r = vid_drain(s, cb, arg, cancel, cancel_arg, first_ms, 0, &eos);
         if (r < 0 || eos)
             break;

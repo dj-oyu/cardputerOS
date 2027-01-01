@@ -22,6 +22,8 @@ size_t shim_dma_bytes(void);
 
 /* The MMAL client suite (tests/host/vc/test_mmal.c). */
 void test_mmal(void);
+/* Zero copy through services/video (tests/host/vc/test_zero.c). */
+void test_zero(void);
 
 /* CHECK / drive() come from tcheck.h so the MMAL worker mock can report
  * through the same counters; this file still owns them.                  */
@@ -511,6 +513,7 @@ int main(int argc, char **argv)
     SEC(services); test_services();
     SEC(negative_emulated); test_negative_and_emulated();
     SEC(mmal); test_mmal();          /* tests/host/vc/test_mmal.c        */
+    SEC(zero); test_zero();
 
     printf("vc host tests: %d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

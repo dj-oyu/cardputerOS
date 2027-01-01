@@ -205,8 +205,44 @@ void cz_free(void *p)
     free(p);
 }
 
-void cz_dcache_invalidate(void *addr, size_t len) { (void)addr; (void)len; }
+/* Firmware side of zero copy: the heap block at a bus address. */
+void *shim_heap_by_bus(u32 bus)
+{
+    void *p = NULL;
+    pthread_mutex_lock(&g_alloc_lock);
+    for (int i = 0; i < SHIM_MAX_PTRS && !p; i++)
+        if (g_heap_ptrs[i] && CZ_PHYS_TO_BUS(g_heap_ptrs[i]) == bus)
+            p = g_heap_ptrs[i];
+    pthread_mutex_unlock(&g_alloc_lock);
+    return p;
+}
+unsigned shim_heap_live(void)
+{
+    unsigned n = 0;
+    for (int i = 0; i < SHIM_MAX_PTRS; i++)
+        n += g_heap_ptrs[i] != NULL;
+    return n;
+}
+
+bool shim_dma_pointer(void *p) { return ptr_has(g_dma_ptrs, p); }
+
+void *shim_rx_base;
+size_t shim_rx_bytes;
+unsigned shim_rx_phase;
+void cz_dcache_invalidate(void *addr, size_t len)
+{
+    if (shim_rx_phase == 2 && addr == shim_rx_base && len == shim_rx_bytes)
+        shim_rx_phase = 3;
+    else
+        shim_rx_phase = 99;
+}
 void cz_dcache_clean(const void *addr, size_t len) { (void)addr; (void)len; }
-void cz_dcache_clean_invalidate(const void *addr, size_t len) { (void)addr; (void)len; }
+void cz_dcache_clean_invalidate(const void *addr, size_t len)
+{
+    if (!shim_rx_phase && addr == shim_rx_base && len == shim_rx_bytes)
+        shim_rx_phase = 1;
+    else
+        shim_rx_phase = 99;
+}
 
 size_t shim_dma_bytes(void) { return dma_bytes; }
