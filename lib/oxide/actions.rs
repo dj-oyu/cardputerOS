@@ -32,8 +32,9 @@ fn expression(program: &str, state: i32) -> Option<String> {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn oxide_step(p: *const u8, n: usize, x: i32, out: *mut i32) -> bool {
-    let top = 0u8;
-    frontend::set_floor(core::ptr::from_ref(&top).addr().saturating_sub(512 * 1024));
+    // This runs inside a native call of the app's VM, on the same thread: keep
+    // that VM's parser floor. Integer expressions never re-enter the VM, so
+    // this runtime needs no stack budget of its own.
     let Ok(program) = core::str::from_utf8(unsafe { core::slice::from_raw_parts(p, n) }) else {
         return false;
     };

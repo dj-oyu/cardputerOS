@@ -3,7 +3,7 @@
 #include <cz/types.h>
 #include <cz/resident.h>
 
-#define WEB_SIDE_STACK (1u << 20)        /* page.rs counts on it */
+#define WEB_SIDE_STACK (1u << 20)        /* lib/oxide/lib.rs counts on it */
 extern uintptr_t web_side_stack;         /* where it is; 0: no scripts */
 extern cz_group_t web_cores;             /* the cores of a page: the scripts, and those that parse */
 

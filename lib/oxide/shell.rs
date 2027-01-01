@@ -344,11 +344,12 @@ fn run_entry(rt: &mut Runtime, bytes: &[u8], pinned: Option<&[u8]>) -> Result<Va
 #[unsafe(no_mangle)]
 unsafe extern "C" fn oxide_execute(ptr: *const u8, len: usize, cached: bool, gui: bool, emit: bool) -> i32 {
     let top = 0u8;
-    frontend::set_floor(core::ptr::from_ref(&top).addr().saturating_sub(512 * 1024));
+    frontend::set_floor(core::ptr::from_ref(&top).addr().saturating_sub(crate::PARSER_STACK));
     // Let Oxide collect before refusing arena growth. Returning null from
     // GlobalAlloc for an infallible Rust allocation would panic the kernel.
     let mut config = RuntimeConfig::low_memory();
     config.options.heap.max_bytes = unsafe { oxide_memory(2) };
+    config.options.native_stack_budget = crate::NATIVE_STACK;
     let Ok(mut rt) = Runtime::with_config(config) else {
         return error("Oxide initialization failed");
     };

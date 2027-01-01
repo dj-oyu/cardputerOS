@@ -581,9 +581,9 @@ fn bytes_function(rt: &mut Runtime) -> Option<Value> {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn oxide_page() -> i32 {
     let top = 0u8;
-    frontend::set_floor(core::ptr::from_ref(&top).addr().saturating_sub(512 * 1024));
+    frontend::set_floor(core::ptr::from_ref(&top).addr().saturating_sub(crate::PARSER_STACK));
     let mut config = RuntimeConfig::low_memory();
-    config.options.native_stack_budget = 640 * 1024; // of the thread's 1 MB
+    config.options.native_stack_budget = crate::NATIVE_STACK;
     config.options.heap.max_bytes = unsafe { oxide_memory(2) };
     // Repeated animation allocations otherwise cause frequent full collections.
     // Allow one live set of headroom within the existing page budget.

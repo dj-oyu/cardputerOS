@@ -160,6 +160,13 @@ QEMU raspi3ap、CZ_FRAME_STATS 有効。両構成で同一の avatar_sora.js.oxc
   SDK の型宣言と組み込み JS の変更は .oxc のポリシー照合で検出する。
 - Date.now() はシステムの時刻をミリ秒単位で返す（cz_wallclock_us）。SNTP や手動の時刻合わせで
   前後に飛ぶため、経過時間は performance.now() で測る。テストは oxide.clock。
+- VM を動かすスレッドのスタックは 1 MiB 以上（shell.c の OXIDE_STACK、view.c の jsapp、
+  Worker は workers.h の OW_STACK、Web ページは lib/web/beside.h の WEB_SIDE_STACK）。
+  Rust から JS への再入は 448 KiB で InternalError、構文解析は 512 KiB で SyntaxError になる
+  （lib.rs の NATIVE_STACK と PARSER_STACK）。エンジンの既定値 1 MiB はスタックと同じ大きさで、
+  上限より先にスタックがあふれる。NATIVE_STACK は PARSER_STACK より小さく保つ。
+  構文解析の下限より深い位置で eval を始めると、下限は無視され、さらに 1 MiB 使えるとみなされる。
+  再入の種類ごとの確認は tests/oxide/stack.mjs と stack-worker.mjs、ページは web.runaway。
 - タイマーは既存の優先度キューを共有し、各コールバック後に process.nextTick と
   Promise ジョブを処理する。AbortSignal と EventTarget も既存の実装を共有する。
   依存先を含むトップレベル await の完了を待って GUI を開始する。

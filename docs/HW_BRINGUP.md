@@ -6341,3 +6341,10 @@ GLで4096面を100 ms以内に処理する負荷が繰り返されたとき、�
 ホスト webgl_fragment の負荷判定・逆順完了試験とQEMU shell.glcompat、ui.maps 合格。
 空SDの3画面を確認。任意イメージ未指定の ui.maps-tokyo は省略。
 通常版 25d2f2c48c509361 をスロット B に確定。東京駅で模擬移動停止中に power で ondemand 600 MHz、SDエラー0を確認。
+
+### JS の深い再帰（2027-01-02）
+
+CardputerZero-1、ビルド 20498ca21e300ef8（スロット B、committed、4c4cdaf に修正を載せた作業ツリー）。
+修正前は、Rust から JS へ戻る再帰（`[1].map(f)` など）が 1 MiB のスタックをあふれさせてカーネルが落ちた（QEMU で再現、実機では試していない）。
+再入の上限を 448 KiB にした版で、`node -e`、`node` のファイル、Worker、`jsapp`、Web ページの 5 経路とも例外になって続行した。
+`stack.mjs` は 11 種類すべて、ページは深い位置での `eval` も含む。再起動なし。
