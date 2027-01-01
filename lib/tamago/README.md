@@ -378,6 +378,30 @@ Total 2,546,925 µs. The arena high-water offset was 24 MiB including
 the 7,420,544-byte image. HeapAlloc at build completion was 3,043,752
 bytes. This single emulator sample does not predict device throughput.
 
+### Garbage collection
+
+`tools/tamago.py` links every Go image with `gcstoptheworld=1`, so a
+collection finishes in one pause. Nothing else runs on the worker core that
+the pause could delay, except cancellation, which waits for its end.
+
+The default collector marks concurrently and relies on the allocating
+goroutine to help. With one P, no sysmon and a compiler that never blocks,
+two cases leave the mark phase open while the heap keeps growing:
+
+* The GC CPU limiter turns this help off and is not updated again. Go 1.28
+  handles that for wasm only.
+* One assist near the end of marking can earn credit for hundreds of MiB of
+  allocations, and no further assist runs.
+
+A 111 KB TypeScript file filled the 128 MiB arena in QEMU and on the device,
+with at most 23 MiB of live data. A lower `GOGC` or memory limit did not help.
+
+The setting is internal to the Go runtime. The build stops if the image does
+not contain it. After a toolchain update, also run
+`python3 tests/integration/tsgo_heap.py -B build/ox` on an `--oxide` build:
+it compiles such a file three times. The same file also compiles on the device
+(docs/HW_BRINGUP.md, 2027-01-02).
+
 ### Device comparison with Rollup
 
 The benchmark build retains the editor, SKK, the regular TypeScript tool

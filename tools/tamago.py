@@ -383,7 +383,11 @@ if tsgo:
         sources.extend(["oxide_hints.go", "oxide_editor.go"])
     else:
         sources.append("tsgo.go")
-ldflags = f"-T {base+65536:#x} -R 0x1000"
+# Finish every collection in one pause. With one P, no sysmon and a compiler
+# that never blocks, a concurrent mark phase can stay open until the arena is
+# full (lib/tamago/README.md, "Garbage collection").
+godebug = "gcstoptheworld=1"
+ldflags = f"-T {base+65536:#x} -R 0x1000 -X runtime.godebugDefault={godebug}"
 if "-DCZ_OXIDE_SHELL" in sys.argv:
     ldflags += " -X main.shellBundle=1"
 cwd = Path("lib/tamago")
@@ -408,6 +412,9 @@ if inspect("nm", "-u").strip() or re.search(r"\bsvc\s+", inspect("objdump", "-d"
 
 # Flatten PT_LOAD in the build, never interpret arbitrary ELF metadata in the OS.
 raw = elf.read_bytes()
+# The linker ignores -X for a variable that a newer runtime no longer has.
+if godebug.encode() not in raw:
+    sys.exit("The Go runtime did not take " + godebug)
 entry, phoff = struct.unpack_from("<QQ", raw, 24)
 stride, count = struct.unpack_from("<HH", raw, 54)
 image = bytearray()
