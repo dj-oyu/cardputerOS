@@ -78,6 +78,9 @@ class _Site(http.server.SimpleHTTPRequestHandler):
         elif p == "/deep":
             self.reply(b"<title>Deep</title><p>x</p><script>try { (function f() { f() })() } catch (e) { console.log('caught', e.name) }"
                        b"try { (function f() { [1].map(f) })() } catch (e) { console.log('nested', e.name) }"
+                       # the parser begins at every depth of the nested calls
+                       b"const src = '('.repeat(20000) + 1 + ')'.repeat(20000); let refused = 0; function g() { try { (0, eval)(src) } catch { refused++ } [1].map(g) }"
+                       b"try { g() } catch (e) { console.log('both', e.name, refused > 0) }"
                        b"try { eval('('.repeat(100000)) } catch (e) { console.log('parsed', e.name) }</script>")
         elif p == "/nodes":
             self.reply(b"<title>Nodes</title><p>x</p><script>try { for (;;) document.body.append(document.createElement('p')) }"
@@ -1085,7 +1088,9 @@ def web_runaway(ctx):
         b.open("/eat", r"scripts end: stopped|script error: [^\n]*", 40)
         b.shot("eat")
         m0 = b.g.mark()
-        b.open("/deep", r"script: caught [^\n]*[\s\S]*?script: parsed [^\n]*", 40)
+        m = b.open("/deep", r"script: caught [^\n]*[\s\S]*?script: parsed [^\n]*", 40)
+        for line in ("nested InternalError", "both InternalError true"):
+            check(line in m.group(0), f"/deep: {m.group(0)}")
         b.open("/nodes", r"script: stopped [^\n]*|scripts end: stopped", 60)
         time.sleep(3)
         b.shot("nodes")

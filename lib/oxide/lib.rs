@@ -69,6 +69,18 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 
 extern crate alloc;
 
+/// What runs a VM has at least 1 MiB of stack: OXIDE_STACK in shell.c, the jsapp
+/// processes of lib/node/view.c, OW_STACK in workers.h and WEB_SIDE_STACK in
+/// lib/web/beside.h. The parser may use the first 512 KiB.
+#[cfg(any(feature = "shell", not(any(feature = "zclaw", feature = "el0"))))]
+const PARSER_STACK: usize = 512 * 1024;
+/// Stack that nested calls from Rust into JavaScript may use before they throw
+/// (the engine's default is the whole 1 MiB). Keep it below PARSER_STACK: a
+/// compile that starts under the parser's floor ignores the floor and assumes
+/// another 1 MiB. The rest is for the natives called at the limit.
+#[cfg(any(feature = "shell", not(any(feature = "zclaw", feature = "el0"))))]
+const NATIVE_STACK: usize = 448 * 1024;
+
 #[cfg(all(feature = "el0", any(feature = "shell", feature = "zclaw")))]
 compile_error!("Build the EL0 library separately from the kernel shell");
 #[cfg(feature = "el0")]

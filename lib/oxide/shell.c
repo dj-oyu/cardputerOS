@@ -12,7 +12,7 @@
 #include "../node/stdin.h"
 #include "../node/limit.h"
 
-#define OXIDE_STACK (1u << 20)
+#define OXIDE_STACK (1u << 20)         /* lib.rs derives the limits of a VM from it */
 extern int oxide_execute(const u8 *data, size_t size, bool cached, bool gui, bool emit);
 
 typedef struct {

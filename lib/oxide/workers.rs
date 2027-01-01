@@ -385,8 +385,9 @@ pub(super) fn setup(rt: &mut Runtime, child: Option<(&Stores, &str)>) -> Result<
 
 fn worker(stores: &Stores, source: &[u8], data: &str, pinned: Option<&[u8]>) -> Result<(), i32> {
     let top = 0u8;
-    frontend::set_floor(core::ptr::from_ref(&top).addr().saturating_sub(512 * 1024));
+    frontend::set_floor(core::ptr::from_ref(&top).addr().saturating_sub(crate::PARSER_STACK));
     let mut config = RuntimeConfig::low_memory();
+    config.options.native_stack_budget = crate::NATIVE_STACK;
     config.options.heap.max_bytes = 2 * 1024 * 1024;
     let mut rt = Runtime::with_config(config).map_err(|_| error("worker VM"))?;
     rt.set_host(Box::new(Terminal));

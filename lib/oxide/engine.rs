@@ -15,8 +15,10 @@ struct App {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn start_app(ptr: *const u8, len: usize, mode: i32) -> *mut u8 {
     let top = 0u8;
-    frontend::set_floor(core::ptr::from_ref(&top).addr().saturating_sub(512 * 1024));
-    let mut rt = Runtime::with_config(RuntimeConfig::low_memory()).unwrap();
+    frontend::set_floor(core::ptr::from_ref(&top).addr().saturating_sub(crate::PARSER_STACK));
+    let mut config = RuntimeConfig::low_memory();
+    config.options.native_stack_budget = crate::NATIVE_STACK;
+    let mut rt = Runtime::with_config(config).unwrap();
     install_dynamic_compiler(&mut rt);
     rt.backend_mode(1);
 

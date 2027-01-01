@@ -380,6 +380,7 @@ bitmap fonts, see "Fonts".
 1000 modules a page, about 200 or more deep. Compiling takes about 4 s for 1 MB of source in QEMU, and nothing can stop it: `web.script_seconds` and
 leaving the page wait for its end (a page that is left does not wait for workers; they end on their own). A script of 5.5 MB needs about 12 s on the device before it shows something, more than the default of `web.script_seconds`.
 The engine has no `with`, and `eval()` in a function does not see the variables of that function (webpack bundles made with `devtool: eval` need that). The time to compile grows with the square of the exports of one module (1700: 0.3 s, 17000: 40 s).
+Scripts that recurse through the engine (`[1].map(f)`, getters, `toString()`) get an `InternalError` after 448 KB of stack, and the parser a `SyntaxError` after 512 KB (`lib/oxide/lib.rs`); the scripts have 1 MB.
 
 The first script of a page starts 0.1-0.3 s after it is shown (QEMU; 0.5 s before, there and on the device). `page.js`, `canvas.js`, `webgl.js` and the files of node are compiled when the kernel is built.
 `fetch()`: 64 at once, 4 MB an answer, bodies up to 1 MB and 4 MB together (`sendBeacon` 64 KB), 10 redirects, 12 s for a silent server. `import()` in a running script and

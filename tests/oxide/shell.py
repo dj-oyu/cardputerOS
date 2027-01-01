@@ -19,6 +19,8 @@ with tempfile.TemporaryDirectory() as tmp:
     dep.write_text("export const n: number = 40;")
     put(Path(__file__).with_name("storage.ts"), "storage.ts")
     put(Path(__file__).with_name("events.ts"), "events.ts")
+    put(Path(__file__).with_name("stack.mjs"), "stack.mjs")
+    put(Path(__file__).with_name("stack-worker.mjs"), "stack-worker.mjs")
     hold = Path(tmp) / "hold.ts"
     hold.write_text("""
         import fs from "node:fs/promises";
@@ -55,6 +57,16 @@ with tempfile.TemporaryDirectory() as tmp:
             serial node -e 'import {n} from "./value.ts"\x3bconsole.log("eval-ok",await Promise.resolve(n+2),process.argv[1],import.meta.main)' hello\r; waitnew eval-ok 42 hello true; sleep 0.3""")
     run(r"""serial node -e 'Promise.resolve(20).then(n=>console.log(n+22))'\r; wait \b42\b;
             serial node -e 'Promise.reject(1)'\r; wait Unhandled promise rejection; sleep 0.3""")
+    # Native recursion ends in an exception on every kind of VM thread: node -e,
+    # a file, a background job and an app. The app writes its result to a file.
+    run(r"""serial node -e 'try{(function f(){[1].map(f)})()}catch(e){console.log("nested",e.name)}'\r; waitnew nested InternalError; sleep 0.3;
+            serial node /sd/stack.mjs\r; waitnew stack-ok 11; sleep 0.3;
+            serial node /sd/stack.mjs > /sd/job.txt &\r; waitnew Done +node; sleep 0.3;
+            serial cat /sd/job.txt\r; waitnew stack-ok 11; sleep 0.3; serial rm /sd/stack.txt\r; sleep 0.3;
+            serial jsapp /sd/stack.mjs\r; waitnew UI mounted; sleep 0.3;
+            serial cat /sd/stack.txt\r; waitnew stack-ok 11; sleep 0.3""")
+    if b"worker VM" in (build / "kernel8.elf").read_bytes():  # -D CZ_OXIDE_WORKERS
+        run(r"""serial node /sd/stack-worker.mjs\r; waitnew stack-worker-ok; sleep 0.3""")
     run(r"""
             serial node /sd/smoke.ts\r; waitnew typed 42; sleep 0.2;
             serial node /sd/smoke.ts\r; waitnew typed 42; sleep 0.2;
