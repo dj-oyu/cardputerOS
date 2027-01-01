@@ -6,6 +6,7 @@
 #include <string.h>
 #include <cz/mmal.h>            /* just the service fourcc for OPEN counting */
 #include "mock_vpu.h"
+#include "mock_zero.h"
 
 
 /* ---- fake hardware hooks (declared by vc_priv.h host branch) ------------- */
@@ -87,6 +88,9 @@ static u8 last_data[MOCK_DATA_CAP];
 static unsigned last_data_len, data_count;
 static unsigned open_mmal_n;                 /* OPENs for lowercase 'mmal'   */
 static mock_data_fn data_handler;             /* worker side of an MMAL peer  */
+bool mock_rx_drop_done;
+int mock_smem_port = -1;                      /* the ARM's port of 'SMEM'     */
+bool mock_refuse_smem;
 static unsigned reply_errs;                  /* stalled mock_send_data calls  */
 
 void mock_set_data_handler(mock_data_fn fn) { data_handler = fn; }
@@ -263,6 +267,13 @@ int mock_step(void)
                         open_t2_n++;
                     if ((u32)p.fourcc == CZ_MMAL_SERVICE_FOURCC)
                         open_mmal_n++;   /* the MMAL client opened its service */
+                    if ((u32)p.fourcc == CZ_VCHIQ_FOURCC('S', 'M', 'E', 'M')) {
+                        if (mock_refuse_smem) {          /* as the firmware: a CLOSE */
+                            mock_send(VC_MAKE_MSG(VC_MSG_CLOSE, 0, src), NULL, 0);
+                            break;
+                        }
+                        mock_smem_port = (int)src;
+                    }
                     cz_vc_openack_payload_t ack;
                     ack.version = VC_VERSION;
                     mock_send(VC_MAKE_MSG(VC_MSG_OPENACK, MOCK_PORT, src), &ack,
@@ -270,6 +281,8 @@ int mock_step(void)
                 }
                 break;
             case VC_MSG_CLOSE:
+                if ((int)src == mock_smem_port)
+                    mock_smem_port = -1;
                 if (dst == MOCK_PORT) {
                     arm_close_n++;       /* our service close from the ARM  */
                     /* The acknowledge is a second CLOSE going back.       */
@@ -288,7 +301,10 @@ int mock_step(void)
                 data_count++;
                 /* Reply to the port that asked (src), like OPEN_ACK does.  We
                  * are mid-walk but a reply only moves master TX fields.    */
-                if (data_handler && size)
+                if ((int)src == mock_smem_port && size)
+                    mzero_smem_data(src, (const u8 *)m_rx_slot + (m_rx_pos & VC_SLOT_MASK) +
+                                    sizeof(cz_vc_header_t), size);
+                else if (data_handler && size)
                     data_handler(src,
                                  (const u8 *)m_rx_slot + (m_rx_pos & VC_SLOT_MASK) +
                                  sizeof(cz_vc_header_t), size);
@@ -299,6 +315,10 @@ int mock_step(void)
                     u32 pl[2];
                     memcpy(pl, m_rx_slot + (m_rx_pos & VC_SLOT_MASK) + sizeof(cz_vc_header_t), 8);
                     int actual = (int)pl[1];
+                    if (type == VC_MSG_BULK_RX && shim_rx_base)
+                        shim_rx_phase = (shim_rx_phase == 1 && pl[1] == shim_rx_bytes) ? 2 : 99;
+                    if (type == VC_MSG_BULK_RX && mock_rx_drop_done)
+                        break;
                     unsigned rtype = (type == VC_MSG_BULK_TX) ? VC_MSG_BULK_TX_DONE
                                                               : VC_MSG_BULK_RX_DONE;
                     mock_send(VC_MAKE_MSG(rtype, MOCK_PORT, src), &actual, sizeof(actual));

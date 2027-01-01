@@ -238,7 +238,7 @@ void vc_hw_irq_attach(void (*h)(int, void *));
 
 /* Service bookkeeping (also used by the host tests)                        */
 #define VC_NUM_SVC      8        /* our local port namespace                   */
-#define VC_RX_RING      8        /* buffered messages per service              */
+#define VC_RX_RING      16       /* messages per service: a disabled MMAL port returns all at once */
 #define VC_SVC_MSG_MAX  768      /* buffer cap per received message            */
 
 /* One-time transport bring-up: DMA allocation + slot-zero fields + mailbox

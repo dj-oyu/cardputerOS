@@ -8,9 +8,9 @@
  * isp component is not registered in this firmware, so the scaling lives on
  * ARM (docs/modules/vc.md records that measurement).
  *
- * Every buffer that crosses to the GPU comes from cz_dma_alloc() and is
- * published as CZ_PHYS_TO_BUS(); nothing here dereferences a carve-out address
- * (formal/cbmc_addr_harness.c).  Writes into the frame buffer are bounded by
+ * Input uses the DMA pool. VCHIQ synchronizes bulk writes into cacheable
+ * ARM output buffers. Nothing here dereferences a VideoCore carve-out
+ * address. Writes into the frame buffer are bounded by
  * the geometry in formal/cbmc_video_frame.c: crop-to-fill inside the source,
  * letterbox inside 320x170, destination offsets never past 320*170 pixels.
  *
@@ -99,6 +99,14 @@ typedef enum {
 /* Open 'video_decode' with its DMA buffers (lazily opens VCHIQ + MMAL).
  * -CZ_ENODEV on emulated platforms, <0 when the firmware refuses.        */
 int cz_video_open(cz_video_session_t **out, int present);
+
+/* How pictures reach ARM memory.  ZERO: the VideoCore writes into memory lent to it (include/cz/smem.h);
+ * COPY: it decodes into its own memory and sends each picture over VCHIQ.  cz_video_open() takes AUTO:
+ * ZERO, or COPY where the firmware refuses that or the setting video.zero_copy is 0.  An explicit ZERO
+ * fails instead of falling back. */
+typedef enum { CZ_VIDEO_WAY_AUTO = 0, CZ_VIDEO_WAY_COPY, CZ_VIDEO_WAY_ZERO } cz_video_way_t;
+int cz_video_open_way(cz_video_session_t **out, int present, cz_video_way_t way);
+cz_video_way_t cz_video_way(const cz_video_session_t *s);      /* COPY or ZERO */
 void cz_video_close(cz_video_session_t *s);
 
 /* One Annex-B chunk toward the decoder (one access unit at a time is what the
@@ -111,6 +119,9 @@ int cz_video_feed(cz_video_session_t *s, const u8 *data, u32 len, u32 flags,
  * stays valid until the next call.  Returns 0, CZ_E* status, or
  * -CZ_ETIMEDOUT.  EOS arrives as *eos = true with img->width == 0.        */
 int cz_video_next(cz_video_session_t *s, cz_i420_t *img, bool *eos, int timeout_ms);
+
+/* The visible part of a picture of this session. */
+cz_i420_t cz_video_visible(const cz_video_session_t *s, const cz_i420_t *img);
 
 /* Draw the current frame onto `fb` (dst_stride pixels per row) honouring the
  * presentation mode this session was opened with.                        */

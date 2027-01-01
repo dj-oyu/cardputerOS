@@ -8,6 +8,7 @@
 #include <string.h>
 #include "mock_vpu.h"
 #include "mock_mmal.h"
+#include "mock_zero.h"
 #include "tcheck.h"
 
 #define MAX_COMPS   8
@@ -116,6 +117,7 @@ unsigned mmock_injected_frames(void) { return W.injected; }
 
 static bool g_dec_sim;
 static bool g_dec_fail;
+static bool g_inline;
 static unsigned g_dec_chunks;
 static bool g_dec_fmt_sent;
 
@@ -126,6 +128,7 @@ void mmock_decode_sim(bool enable, bool fail_midway)
     g_dec_chunks = 0;
     g_dec_fmt_sent = false;
 }
+void mmock_inline_frame(bool on) { g_inline = on; }
 unsigned mmock_decode_chunks_seen(void) { return g_dec_chunks; }
 const u8 *mmock_extradata_pattern(unsigned *len)
 {
@@ -551,6 +554,13 @@ static void h_action(unsigned dst, u32 ctx, const cz_mm_msg_t *m, unsigned size)
             p->enabled = true;
         else if (p && st == CZ_MM_STATUS_SUCCESS && action == CZ_MM_ACTION_DISABLE)
             p->enabled = false;
+        struct comp_rec *c = comp_find(comp);
+        if (p && c && !strcmp(c->name, "video_decode") && st == CZ_MM_STATUS_SUCCESS) {
+            if (action == CZ_MM_ACTION_DISABLE)
+                mzero_port_disabled(dst, port);
+            else if (action == CZ_MM_ACTION_ENABLE && p->type == CZ_MMAL_PORT_OUTPUT)
+                mzero_port_enabled(port);
+        }
     }
     cz_mm_simple_reply_t r = { st };
     wreply(dst, CZ_MM_MSG_PORT_ACTION, ctx, st, &r, sizeof r);
@@ -606,6 +616,11 @@ static void h_param_set(unsigned dst, u32 ctx, const cz_mm_msg_t *m, unsigned si
     /* Upstream counts the id and size words inside the value size. */
     CHECK(q->size >= 8u, "PARAMETER_SET size %u below its own header", q->size);
     W.param_set_count++;
+    if (!mzero_param(q->port_handle, q->id, q->value[0])) {
+        cz_mm_simple_reply_t no = { CZ_MM_STATUS_ENOSYS };
+        wreply(dst, CZ_MM_MSG_PORT_PARAMETER_SET, ctx, no.status, &no, sizeof no);
+        return;
+    }
     wsimple(dst, CZ_MM_MSG_PORT_PARAMETER_SET, ctx);
 }
 
@@ -659,6 +674,10 @@ static void h_post(unsigned dstport, const cz_mm_msg_t *m, unsigned size)
     memcpy(W.post_short, b->short_data, sizeof W.post_short);
     W.have_post = true;
 
+    if (c && p && !strcmp(c->name, "video_decode")) {
+        mzero_post(dstport, m, p->type == CZ_MMAL_PORT_OUTPUT);
+        return;
+    }
     if (g_dec_sim && c && p && strcmp(c->name, "ril.image_decode") == 0 &&
         p->type == CZ_MMAL_PORT_INPUT) {
         g_dec_chunks++;
@@ -712,6 +731,11 @@ static void h_post(unsigned dstport, const cz_mm_msg_t *m, unsigned size)
             frm.u.buffer_from_host.drvbuf.component_handle = c->handle;
             frm.u.buffer_from_host.drvbuf.port_handle = out_h;
             frm.u.buffer_from_host.buffer_header.length = g_dec_fail ? 0u : (32u * 32u * 3u / 2u);
+            if (g_inline) {
+                frm.u.buffer_from_host.buffer_header.length = 5;
+                frm.u.buffer_from_host.payload_in_message = 5;
+                memcpy(frm.u.buffer_from_host.short_data, "frame", 5);
+            }
             mock_send_data(dstport, &frm, sizeof(frm.h) + sizeof(frm.u.buffer_from_host));
         }
     }

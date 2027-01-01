@@ -5,6 +5,12 @@
 #include <cz/types.h>
 #include "vc_priv.h"
 
+/* CPU release, mock firmware RX, CPU acquire. */
+extern void *shim_rx_base;
+extern size_t shim_rx_bytes;
+extern unsigned shim_rx_phase;
+extern bool mock_rx_drop_done;
+
 /* Model control */
 void mock_reset_records(void);                 /* counters only              */
 void mock_mbox_fail(int rc);                   /* next VCHIQ_INIT fails      */

@@ -347,7 +347,8 @@ Two further hypotheses were measured and rejected:
   probed directly too: uppercase `'MMAL'`, `'vcsm'`, `'vcos'`, `'khrn'` answer
   OPEN with ENOENT, `'ril!'` and `'maxl'` come back EAGAIN (-104), and exotic
   component spellings (`ril_isp`, `isp0`, `image_write`) are refused like the
-  isp itself.  No worker but the lowercase `'mmal'` control plane answers.
+  isp itself.  Of these only the lowercase `'mmal'` control plane answers.
+  Shared memory was asked for by the wrong name here: see below.
   The upstream connect path was audited too: `mmal_vc_port_connect()` builds
   the same handle-variant PORT_ACTION we build (`component_handle`,
   `port_handle`, `action`, `param.connect.component_handle`,
@@ -369,6 +370,33 @@ On emulated platforms everything prints cleanly with state
   code is our own C11.  The Linux kernel's `mmal-vchiq.c/.h` (GPL-2.0) was
   consulted only for *behaviour facts* during bring-up (which verbs answer);
   no text or structure was copied from GPL files into this tree.
+
+### Shared memory: the SMEM service
+
+The firmware can take a range of our RAM as a memory object of its own (the service behind Linux's `vc-sm-cma`, "vcsm").
+Its name is `'SMEM'`, version 1. A refusal (-104) says only that the name or the versions do not fit: `vchiq open FOURCC VERSION MINIMUM`
+asks with others than 8 and 3, and a minimum of 0 is sent as 3.
+
+`drivers/vc/smem.c` (`include/cz/smem.h`) is the client: open, lend a range, take it back. `vchiq smem` tries it with 64 KB.
+The exchange, as seen on a Cardputer Zero (2027-01-02):
+
+| Request (`type`, id, body) | Answer |
+|---|---|
+| 9, client version 2 | `80000009`: it will say when memory is free again |
+| 8, import: type 1 (not cached), bus address, size, our tag, allocator, name[32] | the id, and a handle |
+| 4, free: handle, 0 | `8000000b`: bus address, size, our tag, handle |
+
+* **The memory belongs to the firmware until that last answer**, also after the handle was given up: MMAL holds a reference of
+  its own. `cz_smem_take_back()` waits for it; when it fails, the memory has to stay allocated.
+* Ranges are whole 4 KB pages. They may be cacheable heap: `cz_smem_lend()` writes the CPU cache back and empties it, and whoever
+  reads what the VideoCore wrote invalidates it first. The CPU must not write there meanwhile.
+* The service stays open while anything is lent. A firmware that does not announce releases is refused.
+* The firmware may ask for memory itself (type 12); that is always declined (type 10 with address 0). It has not asked yet.
+
+**Zero copy in MMAL.** `cz_mmal_port_zero_copy()` sets the port parameter ZERO_COPY (4, a 32-bit boolean) while the port is
+disabled. Buffer messages then carry `is_zero_copy` and the SMEM handle in the data field of their header, and no bulk transfer
+follows, in either direction. A returned buffer says with offset and length where the picture is. `services/video` uses it
+(docs/modules/video.md); for an input port it has not been tried.
 
 ## Testing
 
@@ -413,7 +441,10 @@ On emulated platforms everything prints cleanly with state
   `drvbuf`, `payload_in_message` and the short payload; the worker answers
   nothing because buffers return filled).  Destroying a component frees its
   port records as firmware does, so the tables cannot fill up out of order.
-  Total 1008 checks, all pass.
+* **Zero copy** is covered by `test_zero.c`: `services/video` and `smem.c` against `mock_zero.c`, a firmware model that writes
+  into the lent memory and checks who owns it. It plays whole streams, changes the picture size, stops in the middle, refuses at
+  each step (service, protocol, parameter, a single range) and releases late or never.
+  Total 6235 checks with the two MMAL parts, all pass, under ASan/UBSan and TSan.
 * **Integration**: boot under QEMU headless and run `serial vchiq status` plus
   `serial mmal version` - both commands exist and report cleanly (`mmal version`
   prints the protocol it speaks, labelled `emulated: ... nothing answered`) and
@@ -442,6 +473,23 @@ On emulated platforms everything prints cleanly with state
 * **Hardware**: after deploy, `hwinfo` must show `GPU 0x1c000000 (64 MiB)` and
   `vchiq status` must reach `connected`; doorbell counters move when messages
   travel.  Each device round is recorded in docs/HW_BRINGUP.md.
+
+## Bulk receive cache ownership
+
+Page lists live in the non-cacheable DMA pool. A bulk receive can also
+target contiguous kernel heap memory. The caller owns whole 64-byte ARM
+cache lines, including any padding after the last 32-byte firmware line.
+VCHIQ cleans and invalidates the range before publishing the request and
+invalidates it after a successful DONE. The pool skips both operations.
+MMAL copies inline payloads with the CPU. Callers can consume either kind
+of frame immediately and must not unconditionally invalidate it again.
+
+An idle MMAL port returns `-CZ_ETIMEDOUT`. A missing bulk RX completion
+returns `-CZ_ESHUTDOWN` and the destination must remain allocated until the
+service acknowledges closure. The VC host suite checks cache operation
+order on cached RX, the pool and inline paths, and a missing DONE. On the
+device the pictures match those of zero copy; the timeout recovery path has
+not run there.
 
 ## Not done yet (later milestones)
 

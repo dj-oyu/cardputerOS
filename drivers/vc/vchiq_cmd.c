@@ -2,6 +2,8 @@
 #include <cz/kernel.h>
 #include <cz/tty.h>
 #include <cz/board.h>
+#include <cz/mem.h>
+#include <cz/smem.h>
 #include <cz/vchiq.h>
 #include <stdlib.h>
 #include <string.h>
@@ -171,9 +173,11 @@ static int sub_fw(cz_tty_t *tty)
 static int sub_open(cz_tty_t *tty, int argc, char **argv)
 {
     if (argc < 3 || strlen(argv[2]) != 4) {
-        cz_tty_printf(tty, "usage: vchiq open FOURCC (4 characters)\n");
+        cz_tty_printf(tty, "usage: vchiq open FOURCC [VERSION [MINIMUM]] (4 characters)\n");
         return 1;
     }
+    /* A service whose version does not fit refuses like one that is not there. */
+    short ver = argc > 3 ? (short)atoi(argv[3]) : 8, min = argc > 4 ? (short)atoi(argv[4]) : argc > 3 ? ver : 3;
     u32 fourcc = CZ_VCHIQ_FOURCC(argv[2][0], argv[2][1], argv[2][2], argv[2][3]);
     int r = cz_vchiq_connect();
     if (r == -CZ_ENODEV) {
@@ -182,15 +186,43 @@ static int sub_open(cz_tty_t *tty, int argc, char **argv)
     }
     unsigned h = 0; short pv = 0;
     cz_tty_printf(tty, "opening %s (%08x)...\n", argv[2], fourcc);
-    int ro = cz_vchiq_open(fourcc, 8, 3, &h, &pv, 15000);
-    if (ro == 0)
+    int ro = cz_vchiq_open(fourcc, ver, min, &h, &pv, 15000);
+    if (ro == 0) {
         cz_tty_printf(tty, "open ok: handle %u peer version %d\n", h, (int)pv);
+        (void)cz_vchiq_close(h, 2000);
+    }
     else
         cz_tty_printf(tty, "open failed (%d)\n", ro);
     cz_vchiq_status_t st;
     cz_vchiq_get_status(&st);
     print_status(tty, &st);
     return ro == 0 ? 0 : 1;
+}
+
+/* Lends the firmware's SMEM service (drivers/vc/smem.c) a buffer and takes it back. */
+static int sub_smem(cz_tty_t *tty)
+{
+    enum { BYTES = 64 << 10 };
+    int r = cz_smem_open();
+    if (r < 0) {
+        cz_tty_printf(tty, "smem: no service (%d)\n", r);
+        return 1;
+    }
+    u32 handle = 0;
+    u8 *buf = cz_memalign(CZ_SMEM_ALIGN, BYTES);
+    r = buf ? cz_smem_lend(buf, BYTES, &handle) : -CZ_ENOMEM;
+    cz_tty_printf(tty, "smem: %u KB lent: %d, handle %08x\n", BYTES >> 10, r, handle);
+    bool keep = r == -CZ_ETIMEDOUT;
+    if (r == 0) {
+        r = cz_smem_take_back(handle, 3000);
+        keep = r < 0;
+        cz_tty_printf(tty, "smem: taken back: %d\n", r);
+    }
+    if (!keep)
+        cz_free(buf);
+    cz_smem_close();
+    cz_tty_printf(tty, "smem: %s, %u ranges still lent\n", r == 0 ? "PASS" : "FAIL", cz_smem_lent());
+    return r == 0 ? 0 : 1;
 }
 
 static int sub_connect(cz_tty_t *tty)
@@ -243,13 +275,15 @@ static int cmd_vchiq(cz_tty_t *tty, int argc, char **argv)
         return sub_fw(tty);
     if (!strcmp(sub, "open"))
         return sub_open(tty, argc, argv);
+    if (!strcmp(sub, "smem"))
+        return sub_smem(tty);
     if (!strcmp(sub, "init") || !strcmp(sub, "connect"))
         return sub_connect(tty);
     if (!strcmp(sub, "status"))
         return sub_status(tty);
-    cz_tty_printf(tty, "usage: vchiq [status|peek|init|open FOURCC] - VideoCore IV VCHIQ transport\n");
+    cz_tty_printf(tty, "usage: vchiq [status|peek|init|open FOURCC [VERSION [MINIMUM]]|smem] - VideoCore IV VCHIQ transport\n");
     return 1;
 }
 
-CZ_SHELL_CMD(vchiq, "vchiq [status|peek|init|open FOURCC] - VideoCore IV VCHIQ transport",
+CZ_SHELL_CMD(vchiq, "vchiq [status|peek|init|open FOURCC|smem] - VideoCore IV VCHIQ transport",
              cmd_vchiq);
